@@ -2,7 +2,7 @@ name: Publish PAIGE Cloud owner view
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, cloud-proof/source-delivery]
   push:
     tags: [ant-177-owner-view-*]
 
