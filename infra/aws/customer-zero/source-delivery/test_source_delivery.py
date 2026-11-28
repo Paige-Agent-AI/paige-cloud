@@ -7,7 +7,7 @@ import unittest
 from zipfile import ZipFile
 
 from archive import exact_archive, git, require_digest, sha256
-from identity import require_identity
+from identity import require_identity, require_publisher_target
 
 
 APPROVED = json.loads(Path(__file__).with_name("approved.json").read_text(encoding="utf-8"))
@@ -42,6 +42,15 @@ class ArchiveTest(unittest.TestCase):
 
 
 class IdentityTest(unittest.TestCase):
+    def test_publisher_values_cannot_redirect_the_workflow(self):
+        original = ("123456789012", "approved-bucket", "arn:aws:iam::123456789012:role/approved")
+        proof = {"publisher_target_sha256": sha256(("\n".join(original) + "\n").encode())}
+        require_publisher_target(proof, *original)
+        with self.assertRaisesRegex(ValueError, "publisher destination"):
+            require_publisher_target(proof, original[0], "", original[2])
+        with self.assertRaisesRegex(ValueError, "publisher destination"):
+            require_publisher_target(proof, "999999999999", "other-bucket", "arn:aws:iam::999999999999:role/other")
+
     def test_only_the_expected_runner_identity_admits(self):
         sha = "a" * 40
         repo = APPROVED["repository"]

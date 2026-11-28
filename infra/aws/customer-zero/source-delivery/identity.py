@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 import time
 
+from archive import sha256
+
 
 def require_identity(claims, approved, workflow_sha):
     repository = approved["repository"]
@@ -36,11 +38,22 @@ def require_identity(claims, approved, workflow_sha):
     return subject
 
 
+def require_publisher_target(approved, account, bucket, role_arn):
+    configured = (account, bucket, role_arn)
+    if not all(configured) or sha256(("\n".join(configured) + "\n").encode("utf-8")) != approved["publisher_target_sha256"]:
+        raise ValueError("AWS publisher destination differs from the reviewed approval")
+
+
 def main():
     approved = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     payload = json.load(sys.stdin)["value"].split(".")[1]
     claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     subject = require_identity(claims, approved, os.environ["GITHUB_SHA"])
+    destination = [os.environ.get(name, "") for name in ("SOURCE_ACCOUNT", "SOURCE_BUCKET", "SOURCE_ROLE_ARN")]
+    if any(destination):
+        require_publisher_target(approved, *destination)
+    else:
+        print("AWS publisher is unbound. This run records GitHub identity only.")
     print(json.dumps({"subject": subject, "repository_id": claims["repository_id"],
                       "ref": claims["ref"], "workflow_sha": claims["workflow_sha"]}))
 

@@ -6,5 +6,6 @@
   "commit": "fc6243f3ec9e846d911c082222d02972873a4b39",
   "tree": "5889aa1424ac7c22731938ae63bc4c77ba5a906d",
   "archive_sha256": "33ea009a68e5bef4588a469d447f88cc5a765d2e8d3b0e61581db26f6f0f8178",
-  "object_key": "paige-cloud-srcproof/approved-input/fc6243f3ec9e846d911c082222d02972873a4b39/oidc-source.zip"
+  "object_key": "paige-cloud-srcproof/approved-input/fc6243f3ec9e846d911c082222d02972873a4b39/oidc-source.zip",
+  "publisher_target_sha256": "ce46ff5123bf8021d3eec7c5d132cbe5613ea879ae339d8b7f53bc7db75eb8d4"
 }

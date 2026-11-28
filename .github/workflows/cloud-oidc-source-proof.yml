@@ -61,11 +61,6 @@ jobs:
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" |
             python3 "$SOURCE_CONTRACT/identity.py" "$SOURCE_CONTRACT/approved.json"
-          if [[ -n "${SOURCE_ROLE_ARN}${SOURCE_BUCKET}${SOURCE_ACCOUNT}" ]]; then
-            test -n "$SOURCE_ROLE_ARN" && test -n "$SOURCE_BUCKET" && test -n "$SOURCE_ACCOUNT"
-          else
-            echo 'AWS publisher is unbound. This run records GitHub identity only.'
-          fi
       - name: Assume the dedicated source upload role
         id: credentials
         if: env.SOURCE_ROLE_ARN != ''
@@ -87,7 +82,7 @@ jobs:
           tree="$(jq -er .tree "$SOURCE_CONTRACT/approved.json")"
           key="$(jq -er .object_key "$SOURCE_CONTRACT/approved.json")"
           checksum="$(openssl dgst -sha256 -binary "$bundle" | openssl base64 -A)"
-          put=(aws s3api put-object --bucket "$SOURCE_BUCKET" --key "$key" --body "$bundle"
+          put=(aws s3api put-object --output json --bucket "$SOURCE_BUCKET" --key "$key" --body "$bundle"
                --expected-bucket-owner "$SOURCE_ACCOUNT" --content-type application/zip
                --if-none-match '*' --checksum-sha256 "$checksum"
                --metadata "commit=$commit,tree=$tree,workflow-sha=$GITHUB_SHA,run-id=$GITHUB_RUN_ID")

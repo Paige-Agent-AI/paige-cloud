@@ -14,6 +14,7 @@ Resources:
   SourcePublisher:
     Type: AWS::IAM::Role
     Properties:
+      RoleName: PaigeCloudSourceProofPublisher
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
