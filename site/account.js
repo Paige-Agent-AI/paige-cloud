@@ -157,10 +157,20 @@ credentials?.addEventListener("submit", event => {
   const revision = screenRevision;
   const isCurrent = () => screenRevision === revision;
   run(event.submitter, async () => {
-    let result;
     try {
-      result = await request(submitted, "POST", values);
+      await request(submitted, "POST", values);
     } catch (error) {
+      if (isCurrent() && submitted === "/sign-in" && error.code === "authenticator_required") {
+        const code = credentials.elements.code;
+        code.required = true;
+        code.disabled = false;
+        find("[data-code-field]").hidden = false;
+        find("[data-code-label]")?.replaceChildren("Authenticator code");
+        find("[data-account-submit]").textContent = "Verify and sign in";
+        status.textContent = "Enter the current six-digit code from your authenticator app.";
+        code.focus();
+        return;
+      }
       if (isCurrent() && submitted === "/sign-in" && error.code === "verification_required") {
         advance("/verify-email", values.email, "Verify your email before signing in.");
         return;
@@ -171,18 +181,6 @@ credentials?.addEventListener("submit", event => {
         error.message = "Enter the current six-digit code from your authenticator app.";
       }
       throw error;
-    }
-    if (submitted === "/sign-in" && result?.next === "authenticator_code") {
-      if (!isCurrent()) return;
-      const code = credentials.elements.code;
-      code.required = true;
-      code.disabled = false;
-      find("[data-code-field]").hidden = false;
-      find("[data-code-label]")?.replaceChildren("Authenticator code");
-      find("[data-account-submit]").textContent = "Verify and sign in";
-      status.textContent = "Enter the current six-digit code from your authenticator app.";
-      code.focus();
-      return;
     }
     if (submitted === "/sign-in" || submitted === "/reset-password") sessionUpdates?.postMessage("changed");
     if (!isCurrent()) return;

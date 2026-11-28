@@ -366,7 +366,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
         const code = body.code === undefined ? undefined : requireCode(body.code);
         if (!allowsAccount(email)) throw new RequestError(401, "invalid_credentials");
         const session = await openVerifiedSession(email, password, code);
-        if (session.challenge) return reply(202, { next: session.challenge });
+        if (session.challenge) return reply(409, { error: "authenticator_required" });
         const { token, user, lifetime } = session;
         const account = await records.recordIdentity(user);
         if (!account) throw new RequestError(503, "account_service_unavailable");

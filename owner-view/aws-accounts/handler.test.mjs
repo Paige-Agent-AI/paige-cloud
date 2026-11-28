@@ -106,8 +106,8 @@ test("authenticator continuation only opens a session after provider verificatio
     body: { email, password, ...(code === undefined ? {} : { code }) }, ...options
   });
   const started = await submit();
-  assert.equal(started.statusCode, 202);
-  assert.deepEqual(JSON.parse(started.body), { next: "authenticator_code" });
+  assert.equal(started.statusCode, 409);
+  assert.deepEqual(JSON.parse(started.body), { error: "authenticator_required" });
   assert.equal(started.cookies, undefined);
   assert.equal((await request("GET", "/account")).statusCode, 401);
   assert.equal((await submit("123456", { from: "https://untrusted.example.test" })).statusCode, 403);
