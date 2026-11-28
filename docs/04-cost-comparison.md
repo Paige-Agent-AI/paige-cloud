@@ -2,7 +2,7 @@
 
 ## Cloud-first, reuse-first AWS intelligence and economics
 
-**Decision.** Prioritize PAIGE-owned DevOps on AWS primitives. Run routine work deterministically, add canonical Model Fabric inference only for measured improvement, and qualify AWS specialists selectively. Cloud owns infrastructure services while PAIGE Agent AI's existing source and tests supply reusable IP and compatibility evidence. Original owners retain the shared intelligence and business Experiences. No new service activation, inference provider, or spending follows from this assessment. The $150/month gross development envelope remains controlling.
+**Decision.** Prioritize PAIGE-owned DevOps on AWS primitives. Run routine work deterministically, add canonical Model Fabric inference only for measured improvement, and qualify AWS specialists selectively. Cloud owns infrastructure services while PAIGE Agent AI's existing source and tests supply reusable IP and compatibility evidence. Original owners retain the shared intelligence and business Experiences. This assessment used the earlier $150/month gross development envelope. Use the current [Owner spending authority and capacity criteria](02-architecture.md#capital-efficiency-and-elastic-capacity) for new decisions. Service activation, inference providers and infrastructure spending follow their existing approval requirements.
 
 ### Foundation and ownership
 
