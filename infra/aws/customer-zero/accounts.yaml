@@ -17,6 +17,10 @@ Parameters:
     Type: String
     Default: evaluator-only
     AllowedValues: [evaluator-only, members, public]
+  AuthenticatorMfaMode:
+    Type: String
+    Default: 'OFF'
+    AllowedValues: ['OFF', OPTIONAL]
   VerifiedEmailSenderDomain:
     Type: String
     Default: ''
@@ -83,6 +87,7 @@ Rules:
 
 Conditions:
   UseVerifiedSesSender: !Not [!Equals [!Ref VerifiedEmailSenderDomain, '']]
+  EnableAuthenticatorMfa: !Equals [!Ref AuthenticatorMfaMode, OPTIONAL]
   PublishEvaluatorRoutes: !Equals [!Ref EvaluatorApiEnabled, 'true']
   EnableInspection: !Not [!Equals [!Ref InspectionAliasArn, '']]
   EnableReleaseInventory: !And [!Condition EnableInspection, !Equals [!Ref ReleaseInventoryEnabled, 'true']]
@@ -92,9 +97,17 @@ Resources:
     Type: AWS::Cognito::UserPool
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Optional software authenticators allow the existing account service to verify an enrolled evaluator while ordinary password sign-in stays available.
+        must:
+          - Verify the account package and sign-in assets before enabling authenticator challenges.
+          - Preserve verified-email recovery and the existing user pool during rollout and rollback.
     Properties:
       UserPoolTier: ESSENTIALS
       DeletionProtection: ACTIVE
+      MfaConfiguration: !Ref AuthenticatorMfaMode
+      EnabledMfas: !If [EnableAuthenticatorMfa, [SOFTWARE_TOKEN_MFA], !Ref 'AWS::NoValue']
       EmailConfiguration: !If
         - UseVerifiedSesSender
         - EmailSendingAccount: DEVELOPER
