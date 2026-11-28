@@ -11,7 +11,6 @@ import {
   ForgotPasswordCommand,
   GetUserCommand,
   GlobalSignOutCommand,
-  InitiateAuthCommand,
   ResendConfirmationCodeCommand,
   SignUpCommand
 } from "@aws-sdk/client-cognito-identity-provider";
@@ -19,6 +18,7 @@ import { ExecuteStatementCommand, RDSDataClient } from "@aws-sdk/client-rds-data
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { FetchError, JwksValidationError, JwtBaseError } from "aws-jwt-verify/error";
 import { createAccountHandler } from "./handler.mjs";
+import { createPasswordSignIn } from "./cognito-sign-in.mjs";
 import { createWorkloadObservation, parseInspectionScope, parseInspectionRecoveryPoint } from "./workload-observation.mjs";
 
 function createCognitoIdentity({ userPoolId, clientId }) {
@@ -77,18 +77,7 @@ function createCognitoIdentity({ userPoolId, clientId }) {
         ClientId: clientId, SecretHash: await secretHash(email), Username: email
       }));
     },
-    async signIn(email, password) {
-      const response = await cognito.send(new InitiateAuthCommand({
-        ClientId: clientId,
-        AuthFlow: "USER_PASSWORD_AUTH",
-        AuthParameters: { USERNAME: email, PASSWORD: password, SECRET_HASH: await secretHash(email) }
-      }));
-      if (response.ChallengeName) throw new Error("Unexpected Cognito sign-in challenge");
-      return {
-        token: response.AuthenticationResult?.AccessToken,
-        lifetimeSeconds: response.AuthenticationResult?.ExpiresIn
-      };
-    },
+    signIn: createPasswordSignIn({ clientId, cognito: new CognitoIdentityProviderClient({ maxAttempts: 1 }), secretHash }),
     async verify(token) {
       const claims = await signedToken(token);
       if (!claims) return null;

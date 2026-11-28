@@ -127,6 +127,7 @@ function showScreen(path, email = "", message = "", moveFocus = false) {
   find("[data-password-note]").hidden = screen.password !== "new-password";
   credentials.elements.code.required = Boolean(screen.code);
   credentials.elements.code.disabled = !screen.code;
+  find("[data-code-label]")?.replaceChildren("Six-digit code");
   find("[data-code-field]").hidden = !screen.code;
   find("[data-resend]").hidden = path !== "/verify-email";
   find("[data-account-submit]").textContent = screen.action;
@@ -156,14 +157,32 @@ credentials?.addEventListener("submit", event => {
   const revision = screenRevision;
   const isCurrent = () => screenRevision === revision;
   run(event.submitter, async () => {
+    let result;
     try {
-      await request(submitted, "POST", values);
+      result = await request(submitted, "POST", values);
     } catch (error) {
       if (isCurrent() && submitted === "/sign-in" && error.code === "verification_required") {
         advance("/verify-email", values.email, "Verify your email before signing in.");
         return;
       }
+      if (isCurrent() && submitted === "/sign-in" && ["invalid_code", "expired_code"].includes(error.code)) {
+        credentials.elements.code.value = "";
+        credentials.elements.code.focus();
+        error.message = "Enter the current six-digit code from your authenticator app.";
+      }
       throw error;
+    }
+    if (submitted === "/sign-in" && result?.next === "authenticator_code") {
+      if (!isCurrent()) return;
+      const code = credentials.elements.code;
+      code.required = true;
+      code.disabled = false;
+      find("[data-code-field]").hidden = false;
+      find("[data-code-label]")?.replaceChildren("Authenticator code");
+      find("[data-account-submit]").textContent = "Verify and sign in";
+      status.textContent = "Enter the current six-digit code from your authenticator app.";
+      code.focus();
+      return;
     }
     if (submitted === "/sign-in" || submitted === "/reset-password") sessionUpdates?.postMessage("changed");
     if (!isCurrent()) return;

@@ -91,6 +91,45 @@ function fixture(overrides = {}) {
   return { handle, request, register, calls, recordLookups };
 }
 
+test("authenticator continuation only opens a session after provider verification", async () => {
+  const signIns = [];
+  const { request } = fixture({ identity: {
+    async signIn(email, enteredPassword, code) {
+      signIns.push({ email, enteredPassword, code });
+      if (!code) return { challenge: "authenticator_code" };
+      if (code !== "123456") throw authError("CodeMismatchException");
+      return { token: tokens[0], lifetimeSeconds: 900 };
+    }
+  } });
+  const email = allowedEmails[0];
+  const submit = (code, options) => request("POST", "/sign-in", {
+    body: { email, password, ...(code === undefined ? {} : { code }) }, ...options
+  });
+  const started = await submit();
+  assert.equal(started.statusCode, 202);
+  assert.deepEqual(JSON.parse(started.body), { next: "authenticator_code" });
+  assert.equal(started.cookies, undefined);
+  assert.equal((await request("GET", "/account")).statusCode, 401);
+  assert.equal((await submit("123456", { from: "https://untrusted.example.test" })).statusCode, 403);
+  assert.equal((await submit("invalid")).statusCode, 400);
+  assert.equal(signIns.length, 1);
+  assert.deepEqual(JSON.parse((await submit("000000")).body), { error: "invalid_code" });
+  const completed = await submit("123456");
+  assert.equal(completed.statusCode, 204);
+  assert.match(completed.cookies[0], /HttpOnly/);
+  assert.equal((await request("GET", "/account", { token: tokens[0] })).statusCode, 200);
+  assert.deepEqual(signIns.map(entry => entry.code), [undefined, "000000", "123456"]);
+});
+
+test("authenticator validation denies a verified token for a different account", async () => {
+  const { request } = fixture({ identity: {
+    async signIn() { return { token: tokens[1], lifetimeSeconds: 900 }; }
+  } });
+  const response = await request("POST", "/sign-in", { body: { email: allowedEmails[0], password, code: "123456" } });
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.cookies, undefined);
+});
+
 test("public enrollment and recovery use email ownership and scoped accounts regardless of network", async () => {
   const email = "new-owner@example.test";
   const token = "public.owner.token";

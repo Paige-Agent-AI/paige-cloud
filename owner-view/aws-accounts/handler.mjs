@@ -155,9 +155,11 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return account;
   }
 
-  async function openVerifiedSession(email, password) {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const result = await identity.signIn(email, password);
+  async function openVerifiedSession(email, password, code) {
+    const attempts = code ? 1 : 2;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const result = await identity.signIn(email, password, code);
+      if (!code && result?.challenge === "authenticator_code") return result;
       const token = result?.token;
       if (typeof token !== "string" || token.length > 3800 || !jwt.test(token) ||
           !Number.isSafeInteger(result.lifetimeSeconds) || result.lifetimeSeconds <= 0) break;
@@ -170,7 +172,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
 
       // Cognito can reject a token minted immediately after global sign-out.
       // Mint a fresh token once after the provider's timestamp has advanced.
-      if (attempt === 0) await delay(1250);
+      if (attempt + 1 < attempts) await delay(1250);
     }
     throw new RequestError(503, "account_service_unavailable");
   }
@@ -358,11 +360,14 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
         return reply(202);
       }
       case "POST /sign-in": {
-        const body = readJson(event, ["email", "password"]);
+        const body = readJson(event, ["email", "password", "code"]);
         const email = requireEmail(body.email);
         const password = requirePassword(body.password);
+        const code = body.code === undefined ? undefined : requireCode(body.code);
         if (!allowsAccount(email)) throw new RequestError(401, "invalid_credentials");
-        const { token, user, lifetime } = await openVerifiedSession(email, password);
+        const session = await openVerifiedSession(email, password, code);
+        if (session.challenge) return reply(202, { next: session.challenge });
+        const { token, user, lifetime } = session;
         const account = await records.recordIdentity(user);
         if (!account) throw new RequestError(503, "account_service_unavailable");
         return reply(204, undefined, [cookieName + "=" + token + "; " + cookieAttributes + "; Max-Age=" + lifetime]);
