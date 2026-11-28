@@ -1,13 +1,11 @@
-import { InitiateAuthCommand, RespondToAuthChallengeCommand } from "@aws-sdk/client-cognito-identity-provider";
-
-export function createPasswordSignIn({ clientId, cognito, secretHash }) {
+export function createPasswordSignIn({ clientId, initiateAuth, respondToAuthChallenge, secretHash }) {
   return async (email, password, code) => {
     const secret = await secretHash(email);
-    let response = await cognito.send(new InitiateAuthCommand({
+    let response = await initiateAuth({
       ClientId: clientId,
       AuthFlow: "USER_PASSWORD_AUTH",
       AuthParameters: { USERNAME: email, PASSWORD: password, SECRET_HASH: secret }
-    }));
+    });
 
     if (response.ChallengeName === "SOFTWARE_TOKEN_MFA" && typeof response.Session === "string" && response.Session) {
       if (!code) return { challenge: "authenticator_code" };
@@ -15,7 +13,7 @@ export function createPasswordSignIn({ clientId, cognito, secretHash }) {
       // Recheck the password on the code submission. Keep the fresh Cognito session
       // inside this request, so the browser never receives an upstream session handle.
       const username = response.ChallengeParameters?.USERNAME || email;
-      response = await cognito.send(new RespondToAuthChallengeCommand({
+      response = await respondToAuthChallenge({
         ClientId: clientId,
         ChallengeName: "SOFTWARE_TOKEN_MFA",
         Session: response.Session,
@@ -24,7 +22,7 @@ export function createPasswordSignIn({ clientId, cognito, secretHash }) {
           SECRET_HASH: username === email ? secret : await secretHash(username),
           SOFTWARE_TOKEN_MFA_CODE: code
         }
-      }));
+      });
     } else if (code) {
       throw new Error("Expected a Cognito authenticator challenge");
     }

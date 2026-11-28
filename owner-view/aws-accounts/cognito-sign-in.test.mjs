@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { InitiateAuthCommand, RespondToAuthChallengeCommand } from "@aws-sdk/client-cognito-identity-provider";
 import { createPasswordSignIn } from "./cognito-sign-in.mjs";
 
 const email = "evaluator@example.test";
@@ -11,12 +10,14 @@ const success = { AuthenticationResult: { AccessToken: "test.access.token", Expi
 
 function fixture(responses) {
   const calls = [];
+  function respond(operation, input) {
+    calls.push({ operation, input });
+    assert.ok(responses.length);
+    return responses.shift();
+  }
   const signIn = createPasswordSignIn({ clientId, secretHash: async username => "hash:" + username,
-    cognito: { async send(command) {
-      calls.push(command);
-      assert.ok(responses.length);
-      return responses.shift();
-    } }
+    initiateAuth: input => respond("initiate", input),
+    respondToAuthChallenge: input => respond("challenge", input)
   });
   return { signIn, calls };
 }
@@ -24,7 +25,7 @@ function fixture(responses) {
 test("password-only login keeps the original Cognito result", async () => {
   const { signIn, calls } = fixture([success]);
   assert.deepEqual(await signIn(email, password), { token: "test.access.token", lifetimeSeconds: 900 });
-  assert.ok(calls[0] instanceof InitiateAuthCommand);
+  assert.equal(calls[0].operation, "initiate");
   assert.deepEqual(calls[0].input, {
     ClientId: clientId, AuthFlow: "USER_PASSWORD_AUTH",
     AuthParameters: { USERNAME: email, PASSWORD: password, SECRET_HASH: "hash:" + email }
@@ -36,8 +37,8 @@ test("Cognito supplies the private continuation session for the fresh password p
   const { signIn, calls } = fixture([challenge, second, success]);
   assert.deepEqual(await signIn(email, password), { challenge: "authenticator_code" });
   assert.deepEqual(await signIn(email, password, "123456"), { token: "test.access.token", lifetimeSeconds: 900 });
-  assert.ok(calls[1] instanceof InitiateAuthCommand);
-  assert.ok(calls[2] instanceof RespondToAuthChallengeCommand);
+  assert.equal(calls[1].operation, "initiate");
+  assert.equal(calls[2].operation, "challenge");
   assert.deepEqual(calls[2].input, {
     ClientId: clientId, ChallengeName: "SOFTWARE_TOKEN_MFA", Session: "fresh-test-session",
     ChallengeResponses: { USERNAME: "verified-subject", SECRET_HASH: "hash:verified-subject", SOFTWARE_TOKEN_MFA_CODE: "123456" }

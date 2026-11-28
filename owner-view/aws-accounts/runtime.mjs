@@ -11,7 +11,9 @@ import {
   ForgotPasswordCommand,
   GetUserCommand,
   GlobalSignOutCommand,
+  InitiateAuthCommand,
   ResendConfirmationCodeCommand,
+  RespondToAuthChallengeCommand,
   SignUpCommand
 } from "@aws-sdk/client-cognito-identity-provider";
 import { ExecuteStatementCommand, RDSDataClient } from "@aws-sdk/client-rds-data";
@@ -25,6 +27,7 @@ function createCognitoIdentity({ userPoolId, clientId }) {
   const cognito = new CognitoIdentityProviderClient({});
   // A reserved email attempt can be spent at most once, even if the provider response is lost.
   const emailCognito = new CognitoIdentityProviderClient({ maxAttempts: 1 });
+  const signInCognito = new CognitoIdentityProviderClient({ maxAttempts: 1 });
   const jwt = CognitoJwtVerifier.create({ userPoolId, clientId, tokenUse: "access" });
   let clientSecret;
 
@@ -77,7 +80,12 @@ function createCognitoIdentity({ userPoolId, clientId }) {
         ClientId: clientId, SecretHash: await secretHash(email), Username: email
       }));
     },
-    signIn: createPasswordSignIn({ clientId, cognito: new CognitoIdentityProviderClient({ maxAttempts: 1 }), secretHash }),
+    signIn: createPasswordSignIn({
+      clientId,
+      secretHash,
+      initiateAuth: input => signInCognito.send(new InitiateAuthCommand(input)),
+      respondToAuthChallenge: input => signInCognito.send(new RespondToAuthChallengeCommand(input))
+    }),
     async verify(token) {
       const claims = await signedToken(token);
       if (!claims) return null;
