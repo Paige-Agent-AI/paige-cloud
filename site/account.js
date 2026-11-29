@@ -247,6 +247,8 @@ const compactMission = missionMenu && matchMedia("(max-width: 760px)");
 const missionObservation = find("[data-mission-observation]");
 const missionObservationLink = find("[data-mission-observation-link]");
 let attentionScope;
+let pendingReleaseEvidence;
+let missionRouteRevision = 0;
 const missionViews = {
   overview: ["Mission Control", ""],
   projects: ["Projects", ""],
@@ -338,18 +340,21 @@ function reportObservedAttention(scope, result) {
 }
 
 missionObservationLink?.addEventListener("click", event => {
-  if (!attentionScope) {
+  if (!attentionScope?.canReadReleases) {
     event.preventDefault();
     return;
   }
-  // Resolve the project through the current organization registry before reopening it.
-  void loadProjects(attentionScope.project);
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  pendingReleaseEvidence = attentionScope;
 });
 
 function renderMissionRoute(moveFocus = false) {
   if (!missionViewsReady || workspaceClosed) return;
   const requested = location.hash.slice(1);
   const view = Object.hasOwn(missionViews, requested) ? requested : "overview";
+  const routeRevision = ++missionRouteRevision;
+  const releaseTarget = pendingReleaseEvidence;
+  pendingReleaseEvidence = undefined;
   const [label, description] = missionViews[view];
   workspace.dataset.missionView = view;
   missionHeading.textContent = label;
@@ -374,11 +379,20 @@ function renderMissionRoute(moveFocus = false) {
     setMissionMenu(false);
     missionHeading.focus();
   }
+  if (view === "deployments" && releaseTarget?.organization === organizationControl.value) {
+    void loadProjects(releaseTarget.project, "", { ...releaseTarget, routeRevision });
+  }
+}
+
+function isReleaseNavigationCurrent(target) {
+  return target.routeRevision === missionRouteRevision && location.hash === "#deployments" &&
+    target.organization === organizationControl.value;
 }
 
 function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
+  pendingReleaseEvidence = undefined;
   clearObservedAttention();
   setMissionMenu(false, false);
   projectRevision++;
@@ -909,7 +923,7 @@ function repositoryBindingPanel(app, applicationsPath, projectGeneration) {
   return panel;
 }
 
-function renderProject(project, registryPath, revision) {
+function renderProject(project, registryPath, revision, pendingRelease) {
   const row = document.createElement("li");
   const details = document.createElement("details");
   const summary = document.createElement("summary");
@@ -947,7 +961,10 @@ function renderProject(project, registryPath, revision) {
     item.append(configuration);
     if (app.inspectionEnvironment) {
       item.append(workloadInspection(app, applicationsPath, revision, settings.get(app.inspectionEnvironment), {
+        organization: organizationControl.value,
         project: project.id,
+        application: app.id,
+        environment: app.inspectionEnvironment,
         label: app.name + " · " + app.inspectionEnvironment,
         canReadReleases: releaseInventoryReady && app.releaseInventoryEnvironment === app.inspectionEnvironment
       }));
@@ -991,7 +1008,7 @@ function renderProject(project, registryPath, revision) {
   }
 
   let applicationRevision = 0;
-  async function loadApplications(announcement = "", appId) {
+  async function loadApplications(announcement = "", appId, releaseTarget) {
     if (revision !== projectRevision) return;
     const read = ++applicationRevision;
     if (applicationEditor) applicationEditor.hidden = true;
@@ -1006,6 +1023,16 @@ function renderProject(project, registryPath, revision) {
       resetEditor(applicationEditor);
       if (applicationEditor) applicationEditor.hidden = false;
       message.textContent = announcement || (records.length ? "" : "No applications registered.");
+      if (releaseTarget && details.open && isReleaseNavigationCurrent(releaseTarget)) {
+        const index = records.findIndex(app => app.id === releaseTarget.application &&
+          app.releaseInventoryEnvironment === releaseTarget.environment);
+        const control = items[index]?.querySelector('[data-mission-feature="release-inventory"] button');
+        if (!control || control.hidden) {
+          message.textContent = "Release evidence is unavailable in your current scope.";
+        } else if (document.activeElement === missionHeading) {
+          control.focus();
+        }
+      }
       const target = items[records.findIndex(app => app.id === appId)]?.querySelector("strong");
       if (target && details.open) {
         target.tabIndex = -1;
@@ -1024,7 +1051,9 @@ function renderProject(project, registryPath, revision) {
     }
   }
   details.addEventListener("toggle", () => {
-    if (details.open) void loadApplications();
+    const releaseTarget = pendingRelease;
+    pendingRelease = undefined;
+    if (details.open) void loadApplications("", undefined, releaseTarget);
   });
   return row;
 }
@@ -1051,7 +1080,7 @@ function showMissionScope(organization, message, action = "") {
   if (overview) overview.hidden = false;
 }
 
-async function loadProjects(openProject, announcement = "") {
+async function loadProjects(openProject, announcement = "", releaseTarget) {
   const revision = ++projectRevision;
   clearObservedAttention();
   const organization = organizationControl.value;
@@ -1075,7 +1104,8 @@ async function loadProjects(openProject, announcement = "") {
   try {
     const projects = await readRegistryList(path);
     if (revision !== projectRevision) return;
-    const rows = projects.map(project => renderProject(project, path, revision));
+    const rows = projects.map(project => renderProject(project, path, revision,
+      project.id === openProject ? releaseTarget : undefined));
     projectList.replaceChildren(...rows);
     projectStatus.textContent = announcement || (projects.length ? "" : "No projects are available in this organization.");
     showMissionScope(selected, projects.length
@@ -1092,9 +1122,12 @@ async function loadProjects(openProject, announcement = "") {
       projectEditor.hidden = false;
     }
     const target = rows[projects.findIndex(project => project.id === openProject)]?.querySelector("details");
+    if (releaseTarget && !isReleaseNavigationCurrent(releaseTarget)) return;
     if (target) {
       target.open = true;
-      target.querySelector("summary").focus();
+      if (!releaseTarget) target.querySelector("summary").focus();
+    } else if (releaseTarget) {
+      projectStatus.textContent = "Release evidence is unavailable in your current scope.";
     }
   } catch (error) {
     if (revision !== projectRevision) return;
