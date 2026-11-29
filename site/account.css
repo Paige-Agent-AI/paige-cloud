@@ -107,6 +107,7 @@
 [data-mission-view]:not([data-mission-view="deployments"]) [data-mission-feature="release-inventory"],
 [data-mission-view="projects"] [data-mission-feature="configuration"],
 [data-mission-view="projects"] [data-mission-feature="observation"],
+[data-mission-view="project"] [data-mission-feature="observation"],
 [data-mission-view="infrastructure"] [data-mission-feature="configuration"],
 [data-mission-view="deployments"] [data-mission-feature="configuration"],
 [data-mission-view]:not([data-mission-view="overview"]):not([data-mission-view="projects"]) [data-mission-feature="registry"] {
@@ -115,7 +116,55 @@
 .mission-description { max-width: 65ch; margin-block-end: 1rem; color: var(--ink-muted); }
 [data-mission-view="developer"] :is(.mission-organization, #projects, .account-facts) { display: none; }
 
-.mission-surface .account-workspace { --mission-workspace-map: 1; }
+.mission-surface .account-workspace { --mission-workspace-map: 1; --mission-focused-project: 1; }
+[data-mission-view="project"] :is(.mission-organization, .account-facts) { display: none; }
+[data-mission-view="project"] .mission-context h1 { min-width: 0; overflow-wrap: anywhere; }
+[data-mission-view]:not([data-mission-view="projects"]):not([data-mission-view="overview"]) .project-workspace-link { display: none; }
+.mission-back { flex-basis: 100%; min-height: 2.75rem; align-content: center; color: var(--orb-gold); font-size: 0.88rem; }
+.project-workspace-link { float: inline-end; margin-block: 0; margin-inline-start: 0.7rem; }
+.project-list > li { display: flow-root; }
+.mission-setup {
+  margin-block-start: 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  overflow: clip;
+  background: var(--white);
+}
+.mission-setup > header { padding: 1rem; border-block-end: 1px solid var(--line); }
+.mission-setup h2, .mission-setup h3, .mission-setup h4 { font-size: 0.98rem; }
+.mission-setup p { max-width: 64ch; margin-block-start: 0.25rem; font-size: 0.89rem; overflow-wrap: anywhere; }
+.mission-setup-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
+.mission-setup .mission-setup-layout > form { align-content: start; justify-items: start; gap: 0.65rem; margin: 0; padding: 1rem; }
+.mission-setup form label { width: 100%; }
+.mission-setup input { min-width: 0; background: var(--paper); }
+.mission-setup-choices { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.mission-plan { grid-column: 2; min-width: 0; padding: 1rem; border-inline-start: 1px solid var(--line); background: var(--paper); }
+.mission-setup-layout:has(> form[hidden]) .mission-plan { grid-column: 1 / -1; border-inline-start: 0; }
+.mission-plan > ol { list-style: none; padding: 0; margin: 0.75rem 0; }
+.mission-plan > ol > li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.35rem 0.85rem;
+  padding: 0.35rem 0;
+  border-block-start: 1px solid var(--line);
+}
+.mission-plan > ol > li::before { content: ""; flex: 0 0 0.55rem; width: 0.55rem; height: 0.55rem; border-radius: 100%; border: 1px solid var(--ink-muted); }
+.mission-plan > ol > li[data-complete="true"]::before { background: var(--orb-gold); border-color: var(--orb-gold); }
+.mission-plan > ol > li[draggable="true"] { cursor: grab; }
+.mission-plan > ol > li > span { flex: 1; min-width: 0; }
+.mission-plan > ol :is(strong, small) { display: block; overflow-wrap: anywhere; }
+.mission-plan > ol small { color: var(--ink-muted); }
+.mission-plan > ol > li > div { display: flex; flex-wrap: wrap; gap: 0 0.55rem; }
+.mission-setup .plain-button { min-height: 2.75rem; color: var(--orb-gold); }
+.mission-plan-review { margin-block-start: 0.8rem; padding-block-start: 0.8rem; border-block-start: 1px solid var(--line); }
+.mission-plan-review ol { padding-inline-start: 1.3rem; margin-block: 0.45rem 0; overflow-wrap: anywhere; }
+.mission-setup > .mission-setup-response:not(:empty) { border-block-start: 1px solid var(--line); max-width: none; margin: 0; padding: 0.65rem 1rem; }
+@media (max-width: 720px) {
+  .mission-setup-layout { grid-template-columns: minmax(0, 1fr); }
+  .mission-plan { grid-column: auto; border-inline-start: 0; border-block-start: 1px solid var(--line); }
+  .mission-setup-layout:has(> form[hidden]) .mission-plan { border-block-start: 0; }
+}
 .mission-atlas {
   --atlas-line: #344454;
   --atlas-muted: #b6c6d8;

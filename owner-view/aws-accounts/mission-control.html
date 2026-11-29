@@ -39,6 +39,7 @@
       <p role="status" data-account-status>Checking your account…</p>
       <div data-account-content hidden>
         <div class="mission-context">
+          <a class="mission-back" href="#projects" data-project-back hidden>All projects</a>
           <span data-mission-scope hidden></span>
           <h1 data-mission-heading tabindex="-1">Mission Control</h1>
           <label class="mission-scope-picker" data-organization-picker hidden>
@@ -71,7 +72,7 @@
               <p data-atlas-status role="status"></p>
               <ul class="mission-atlas-apps" data-atlas-apps aria-label="Registered applications"></ul>
               <div class="mission-atlas-actions">
-                <button class="button button-dark" type="button" data-atlas-open hidden>Open project</button>
+                <button class="button button-dark" type="button" data-atlas-open hidden>Open workspace</button>
                 <button class="plain-button" type="button" data-atlas-retry hidden>Retry</button>
               </div>
             </section>
@@ -138,6 +139,31 @@
           <p role="status" data-project-status></p>
           <button class="plain-button" type="button" data-project-retry hidden>Retry projects</button>
           <ul class="project-list" data-projects></ul>
+        </section>
+        <section class="mission-setup" aria-labelledby="setup-heading" data-project-setup hidden>
+          <header>
+            <h2 id="setup-heading">Set up with PAIGE</h2>
+            <p>Describe the app, then edit the plan. AWS launch requires a reviewed release and an authorized preview target.</p>
+          </header>
+          <div class="mission-setup-layout">
+            <form data-setup-compose autocomplete="off">
+              <button class="plain-button" type="button" data-setup-edit hidden>Back to the current question</button>
+              <label><span data-setup-question></span><input name="answer" maxlength="160" required spellcheck="false"></label>
+              <div class="mission-setup-choices" data-setup-choices hidden></div>
+              <button class="button button-dark" type="submit">Send</button>
+            </form>
+            <div class="mission-plan">
+              <h3>Preview plan</h3>
+              <ol data-setup-steps></ol>
+              <button class="plain-button" type="button" data-setup-review hidden>Review draft</button>
+              <div class="mission-plan-review" data-setup-snapshot hidden>
+                <h4 tabindex="-1">Private preview draft</h4>
+                <p data-setup-scope></p>
+                <ol></ol>
+              </div>
+            </div>
+          </div>
+          <p class="mission-setup-response" role="status" data-setup-response></p>
         </section>
         <section class="account-section" data-developer-reference aria-labelledby="developer-api-heading" hidden>
           <h2 id="developer-api-heading">API reference</h2>
