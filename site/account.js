@@ -243,7 +243,7 @@ const developerReady = developerPage && developerLink && missionViewsReady && ge
 let developerRevision = 0;
 const missionMenu = find("[data-mission-menu]");
 const missionNavigation = find("#mission-navigation");
-const compactMission = missionMenu && matchMedia("(max-width: 760px)");
+const legacyCompactMission = missionMenu && matchMedia("(max-width: 760px)");
 const missionObservation = find("[data-mission-observation]");
 const missionObservationLink = find("[data-mission-observation-link]");
 let attentionScope;
@@ -276,6 +276,17 @@ const commandFilter = find("[data-mission-command-filter]");
 const railSetup = find("[data-mission-setup-entry]");
 const catalogReady = Boolean(commandReady && companyDashboard && companyDirectory && commandDialog &&
   getComputedStyle(workspace).getPropertyValue("--mission-company-dashboard").trim() === "1");
+const companyTopology = find("[data-company-topology]");
+const topologyReady = Boolean(catalogReady && companyTopology && find("[data-atlas-destination]") &&
+  getComputedStyle(workspace).getPropertyValue("--mission-company-topology").trim() === "1");
+const compactMission = topologyReady ? matchMedia("(max-width: 639px)") : legacyCompactMission;
+const mapFocus = find("[data-map-focus]");
+const mapLegend = find("[data-map-legend]");
+const mapArrange = find("[data-map-arrange]");
+const mapMinimap = find("[data-map-minimap]");
+const atlasFacts = find("[data-atlas-facts]");
+const atlasDestination = find("[data-atlas-destination]");
+if (topologyReady) workspace.classList.add("mission-command-room");
 const missionCatalog = [
   [["overview", "Mission Control"], ["organization", "Organizations & members"], ["projects", "Projects & applications"], ["environments", "Environments"], ["workspaces", "Workspaces", "Engineering workspace leases are unavailable here. Use Projects & applications to manage registered Cloud resources."]],
   [["repositories", "Repository connections"], ["deployments", "Deployments"], ["infrastructure", "Infrastructure / compute"], ["domains", "Domains & Edge", "Domain management is unavailable in this workspace."]],
@@ -333,8 +344,12 @@ function projectWorkspaceHash(organization, project, section = "overview") {
 
 function projectWorkspaceRoute() {
   if (!focusedProjectsReady) return null;
-  const match = location.hash.match(/^#projects\/([a-f0-9-]{36})\/([a-z0-9][a-z0-9-]{0,47})(?:\/(applications|repositories|environments))?$/);
-  return match && (catalogReady || !match[3]) && { organization: match[1], project: match[2], section: match[3] ?? "overview" };
+  const match = location.hash.match(/^#projects\/([a-f0-9-]{36})\/([a-z0-9][a-z0-9-]{0,47})(?:\/([a-z-]+))?$/);
+  if (!match) return null;
+  const section = match[3] ?? "overview";
+  const recognized = (catalogReady && Object.hasOwn(companySections, section)) ||
+    (topologyReady && companySectionForRoute(section) === section);
+  return (!match[3] || recognized) && { organization: match[1], project: match[2], section };
 }
 
 function showCompanyDashboard(scope, status = "") {
@@ -351,7 +366,14 @@ function showCompanyDashboard(scope, status = "") {
 }
 
 function companySectionForRoute(route) {
-  return ({ overview: "overview", projects: "applications", repositories: "repositories", environments: "environments" })[route];
+  if (route === "projects") return "applications";
+  if (Object.hasOwn(companySections, route)) return route;
+  if (topologyReady && (["deployments", "infrastructure", "configuration", "observability"].includes(route) ||
+      (unavailablePages.has(route) && !["workspaces", "security"].includes(route)))) return route;
+}
+
+function companySectionLabel(section) {
+  return companySections[section] ?? missionCatalog.flat().find(([route]) => route === section)?.[1];
 }
 
 const setupFields = {
@@ -608,6 +630,15 @@ function resetAtlasInspector(message = "") {
   atlasOpen.hidden = true;
   atlasOpen.textContent = "Open workspace";
   atlasRetry.hidden = true;
+  if (atlasFacts) {
+    atlasFacts.hidden = true;
+    atlasFacts.replaceChildren();
+  }
+  if (topologyReady) atlasRetry.onclick = null;
+  if (atlasDestination) {
+    atlasDestination.hidden = true;
+    atlasDestination.removeAttribute("href");
+  }
   for (const button of missionAtlas.querySelectorAll("[data-atlas-node]")) button.setAttribute("aria-pressed", "false");
 }
 
@@ -664,7 +695,7 @@ function clearCommandActivity(scope) {
       const node = [...missionAtlas.querySelectorAll("[data-observed-state]")].find(button => button.dataset.atlasNode === scope.application);
       if (node) {
         delete node.dataset.observedState;
-        node.querySelector("small").textContent = "Application";
+        updateAtlasCaption(node, companyTopology?.contains(node) ? "Registered" : "Application");
       }
     }
     refreshEnvironmentEvidence(scope.application, scope.environment);
@@ -697,9 +728,17 @@ function recordWorkloadCheck(scope, result) {
   const node = [...missionAtlas.querySelectorAll("[data-atlas-node]")].find(button => button.dataset.atlasNode === scope.application);
   if (node) {
     node.dataset.observedState = result.state;
-    node.querySelector("small").textContent = `${result.state === "healthy" ? "Last checked healthy" : "Attention at last check"} · v${result.release.version}`;
+    updateAtlasCaption(node, `${result.state === "healthy" ? "Last checked healthy" : "Attention at last check"} · v${result.release.version}`);
   }
   refreshEnvironmentEvidence(scope.application, scope.environment);
+}
+
+function updateAtlasCaption(node, caption) {
+  node.querySelector("small").textContent = caption;
+  if (companyTopology?.contains(node) && node.getAttribute("aria-pressed") === "true") {
+    const fact = atlasFacts?.lastElementChild?.querySelector("dd");
+    if (fact) fact.textContent = caption;
+  }
 }
 
 function drawAtlasLinks() {
@@ -707,12 +746,14 @@ function drawAtlasLinks() {
   cancelAnimationFrame(atlasFrame);
   atlasFrame = requestAnimationFrame(() => {
     const board = atlasLinks.getBoundingClientRect();
+    if (topologyReady) drawMapMinimap();
     if (!board.width || !board.height) return;
     const density = Math.min(window.devicePixelRatio || 1, 2);
     atlasLinks.width = Math.round(board.width * density);
     atlasLinks.height = Math.round(board.height * density);
     const context = atlasLinks.getContext("2d");
     if (!context) return;
+    if (missionAtlas.classList.contains("mission-company-map")) return;
     context.scale(density, density);
     const hub = find(".mission-atlas-hub").getBoundingClientRect();
     const compact = matchMedia("(max-width: 550px)").matches;
@@ -742,12 +783,141 @@ function drawAtlasLinks() {
   });
 }
 
-function paintAtlas(organization, projects = [], registryPath, revision, project, applications = []) {
+function drawMapMinimap() {
+  if (!mapMinimap || mapMinimap.hidden) return;
+  const canvas = mapMinimap.querySelector("canvas");
+  const context = canvas.getContext("2d");
+  const board = companyTopology.getBoundingClientRect();
+  if (!context || !board.width || !board.height) return;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  for (const node of companyTopology.querySelectorAll("button")) {
+    const bounds = node.getBoundingClientRect();
+    context.fillStyle = node.getAttribute("aria-pressed") === "true" ? "#f0c579" : "#9cc4e9";
+    context.fillRect(18 + (bounds.left - board.left) / board.width * (canvas.width - 36),
+      15 + (bounds.top - board.top) / board.height * (canvas.height - 30),
+      bounds.width / board.width * (canvas.width - 36), Math.max(5, bounds.height / board.height * 25));
+  }
+}
+
+function setMapArrange(enabled) {
+  if (!mapArrange) return;
+  mapArrange.setAttribute("aria-pressed", String(enabled));
+  companyTopology.classList.toggle("is-arranging", enabled);
+  for (const node of companyTopology.querySelectorAll("button")) node.draggable = enabled;
+}
+
+function paintCompanyTopology(organization, project, applications) {
+  const ready = applications !== undefined;
+  const environments = applications?.reduce((total, app) => total + app.environments.length, 0);
+  const scope = section => projectWorkspaceHash(organization.id, project.id, section);
+  const source = [
+    ["Repository connections", "Per application", "Select an application and environment to review its repository binding.", "repositories"],
+    ["Domains & Edge", "Unavailable", "Domain and edge management is unavailable in this release."]
+  ];
+  const workload = applications?.length ? applications.map(app => {
+    const observation = mapObservations.get(environmentKey(app.id, app.inspectionEnvironment));
+    const state = observation ? `${observation.state === "healthy" ? "Last checked healthy" : "Attention at last check"} · v${observation.release.version}` : "Registered";
+    const detail = app.environments.length ? `Environments: ${app.environments.join(", ")}` : "No environments registered.";
+    return [app.name, state, detail, undefined, app.id, observation?.state];
+  }) : [["Application", "Not registered", project.role === "owner"
+    ? "Register an application and its first environment for this company."
+    : "This company has no registered applications.", "applications"]];
+  const data = [
+    ["Environments", environments ? `${environments} registered` : "Not registered", "View the environments registered to this company’s applications.", "environments"],
+    ["Configuration", "Per environment", "Choose a registered environment to see its saved configuration and any observed runtime revision.", "configuration"]
+  ];
+  companyTopology.hidden = !ready;
+  companyTopology.replaceChildren();
+  const hasMap = ready && !mapViewport.classList.contains("mission-map-as-list");
+  if (mapArrange) mapArrange.hidden = !hasMap;
+  if (mapMinimap) mapMinimap.hidden = !hasMap;
+  find("[data-atlas-count]").textContent = ready
+    ? `${applications.length} ${applications.length === 1 ? "application" : "applications"} · ${environments} ${environments === 1 ? "environment" : "environments"}`
+    : "Loading inventory…";
+  mapLegend.textContent = ready && applications.length ? "Registered inventory" : ready ? "Setup map · No connected resources shown" : "Registry read pending";
+  const activityScope = find("[data-activity-scope]");
+  if (activityScope) {
+    activityScope.textContent = project.name;
+    activityScope.hidden = false;
+  }
+  const select = (button, name, detail, section, app) => {
+    resetAtlasInspector(detail);
+    button.setAttribute("aria-pressed", "true");
+    atlasSelection.textContent = name;
+    if (atlasFacts) {
+      renderEvidenceFacts(atlasFacts, [["Company", project.name], ["Connection", button.querySelector("small").textContent]]);
+      atlasFacts.hidden = false;
+    }
+    if (app) {
+      atlasApplication = app;
+      atlasOpen.textContent = "Show application details";
+      atlasOpen.hidden = false;
+    } else if (section) {
+      atlasDestination.href = scope(section);
+      atlasDestination.textContent = ({
+        repositories: "Open repository connections",
+        applications: project.role === "owner" ? "Register an application" : "View applications",
+        environments: "Open environments",
+        configuration: "Open configuration"
+      })[section];
+      atlasDestination.hidden = false;
+    }
+    drawMapMinimap();
+  };
+  resetAtlasInspector(ready ? "" : "Checking applications and environments for this company.");
+  atlasSelection.textContent = ready ? project.name : "Company inventory";
+  if (!ready) return;
+  for (const [label, resources] of [["Source & Edge", source], ["Application", workload], ["Data & Configuration", data]]) {
+    const lane = document.createElement("section");
+    const heading = document.createElement("h3");
+    const list = document.createElement("ul");
+    heading.textContent = label;
+    lane.append(heading, list);
+    for (const [name, state, detail, section, app, observation] of resources) {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      const title = document.createElement("strong");
+      const status = document.createElement("small");
+      button.type = "button";
+      button.dataset.atlasNode = app ?? "";
+      if (observation) button.dataset.observedState = observation;
+      button.setAttribute("aria-pressed", "false");
+      title.textContent = name;
+      status.textContent = state;
+      button.append(title, status);
+      item.append(button);
+      list.append(item);
+      button.addEventListener("click", () => select(button, name, detail, section, app));
+      if (resources === workload && item === list.firstChild) select(button, name, detail, section, app);
+    }
+    companyTopology.append(lane);
+  }
+  drawAtlasLinks();
+}
+
+function paintAtlas(organization, projects = [], registryPath, revision, project, applications) {
   if (!atlasReady) return;
   missionAtlas.classList.remove("mission-environment-map");
   if (catalogReady) find(".mission-topology-lanes").hidden = true;
   missionAtlas.hidden = !organization;
-  const records = project ? applications : projects;
+  if (topologyReady) {
+    const company = Boolean(organization && project);
+    missionAtlas.classList.toggle("mission-company-map", company);
+    companyTopology.hidden = true;
+    if (mapMinimap) mapMinimap.hidden = true;
+    if (mapArrange) mapArrange.hidden = true;
+    setMapArrange(false);
+    companyTopology.replaceChildren();
+    mapLegend.textContent = "Registered relationships";
+    find("[data-activity-scope]").hidden = true;
+    if (company) {
+      for (const list of missionAtlas.querySelectorAll("[data-atlas-projects]")) list.replaceChildren();
+      workspace.classList.toggle("mission-atlas-populated", Boolean(applications?.length));
+      paintCompanyTopology(organization, project, applications);
+      return;
+    }
+  }
+  const records = project ? applications ?? [] : projects;
   const kind = project ? "application" : "project";
   workspace.classList.toggle("mission-atlas-populated", records.length > 0);
   find("[data-atlas-organization]").textContent = project?.name ?? organization?.name ?? "";
@@ -825,18 +995,23 @@ function paintReleaseTrail() {
   const key = target && environmentKey(target.application.id, target.environment);
   const result = mapObservations.get(key);
   const saved = mapSavedConfigurations.get(key);
-  panel.hidden = !result && saved === undefined;
+  const companyOverview = topologyReady && mapProject && workspace.dataset.companyView === "overview";
+  panel.hidden = !companyOverview && !result && saved === undefined;
   const facts = [
     ["Observed release", result && `v${result.release.version}`],
     ["Consumed configuration", result?.consumedConfiguration && `r${result.consumedConfiguration.revision}`],
     ["Saved configuration", saved === undefined ? undefined : `r${saved}`]
   ];
-  panel.querySelector("dl").replaceChildren(...facts.map(([label, value]) => {
+  renderEvidenceFacts(panel.querySelector("dl"), facts, companyOverview ? "Not observed" : "Unverified");
+}
+
+function renderEvidenceFacts(list, facts, unknown) {
+  list.replaceChildren(...facts.map(([label, value]) => {
     const row = document.createElement("div");
     const term = document.createElement("dt");
     const description = document.createElement("dd");
     term.textContent = label;
-    description.textContent = value ?? "Unverified";
+    description.textContent = value ?? unknown;
     row.append(term, description);
     return row;
   }));
@@ -844,6 +1019,14 @@ function paintReleaseTrail() {
 
 function paintEnvironmentAtlas({ application, environment }) {
   missionAtlas.classList.add("mission-environment-map");
+  if (topologyReady) {
+    missionAtlas.classList.remove("mission-company-map");
+    companyTopology.hidden = true;
+    if (mapMinimap) mapMinimap.hidden = true;
+    if (mapArrange) mapArrange.hidden = true;
+    setMapArrange(false);
+    mapLegend.textContent = "Registered relationships and observed evidence";
+  }
   if (catalogReady) find(".mission-topology-lanes").hidden = false;
   const key = environmentKey(application.id, environment);
   const result = mapObservations.get(key);
@@ -891,6 +1074,15 @@ function paintEnvironmentAtlas({ application, environment }) {
     }));
   }
   select(environment, `${status}. ${notes.join(" ")}`);
+  if (topologyReady && atlasFacts) {
+    renderEvidenceFacts(atlasFacts, [
+      ["Environment", environment],
+      ["Observed release", result && `v${result.release.version}`],
+      ["Consumed configuration", result?.consumedConfiguration && `r${result.consumedConfiguration.revision}`],
+      ["Saved configuration", saved === undefined ? undefined : `r${saved}`]
+    ], "Not observed");
+    atlasFacts.hidden = false;
+  }
   paintReleaseTrail();
 }
 
@@ -996,6 +1188,47 @@ if (commandReady) {
   const zoomFit = find('[data-map-zoom="fit"]');
   const list = find("[data-map-list]");
   const viewport = mapViewport;
+  if (topologyReady) {
+    mapMinimap?.addEventListener("click", () => zoomFit.click());
+    mapArrange?.addEventListener("click", () => setMapArrange(mapArrange.getAttribute("aria-pressed") !== "true"));
+    let dragged;
+    companyTopology.addEventListener("dragstart", event => {
+      if (!event.target.closest("button")?.draggable || !event.dataTransfer) return;
+      dragged = event.target.closest("li");
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", "map-node");
+    });
+    companyTopology.addEventListener("dragend", () => { dragged = undefined; });
+    companyTopology.addEventListener("dragover", event => {
+      if (dragged?.parentElement === event.target.closest("ul")) event.preventDefault();
+    });
+    companyTopology.addEventListener("drop", event => {
+      const target = event.target.closest("li");
+      if (!dragged || !target || dragged.parentElement !== target.parentElement || dragged === target) return;
+      event.preventDefault();
+      if (event.clientY < target.getBoundingClientRect().top + target.offsetHeight / 2) target.before(dragged);
+      else target.after(dragged);
+      drawMapMinimap();
+    });
+    companyTopology.addEventListener("keydown", event => {
+      const button = event.target.closest("button");
+      if (!button?.draggable || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+      const item = button.closest("li");
+      const previous = event.key === "ArrowUp";
+      const sibling = previous ? item.previousElementSibling : item.nextElementSibling;
+      if (!sibling) return;
+      event.preventDefault();
+      if (previous) sibling.before(item);
+      else sibling.after(item);
+      button.focus();
+      drawMapMinimap();
+    });
+    const assistant = find("[data-mission-assistant]");
+    if (assistant) {
+      assistant.hidden = false;
+      assistant.addEventListener("click", () => commandSetup.click());
+    }
+  }
   for (const button of missionAtlas.querySelectorAll("[data-map-zoom]")) {
     button.addEventListener("click", () => {
       mapScale = button === zoomFit ? 100 : Math.max(75, Math.min(160, mapScale + (button.dataset.mapZoom === "in" ? 15 : -15)));
@@ -1005,12 +1238,35 @@ if (commandReady) {
       drawAtlasLinks();
     });
   }
+  if (topologyReady && mapFocus && document.fullscreenEnabled) {
+    mapFocus.hidden = false;
+    mapFocus.addEventListener("click", async () => {
+      try {
+        if (document.fullscreenElement === missionAtlas) await document.exitFullscreen();
+        else await missionAtlas.requestFullscreen();
+      } catch {
+        // The other map controls remain available when the host denies fullscreen.
+      }
+    });
+    document.addEventListener("fullscreenchange", () => {
+      const focused = document.fullscreenElement === missionAtlas;
+      mapFocus.setAttribute("aria-pressed", String(focused));
+      mapFocus.textContent = focused ? "Exit focus" : "Focus map";
+      drawAtlasLinks();
+    });
+  }
   list.addEventListener("click", () => {
     const enabled = list.getAttribute("aria-pressed") !== "true";
+    if (enabled && document.fullscreenElement === missionAtlas) void document.exitFullscreen().catch(() => {});
     list.setAttribute("aria-pressed", String(enabled));
     list.textContent = enabled ? "Map view" : "List view";
     viewport.classList.toggle("mission-map-as-list", enabled);
     find("[data-map-tools]").hidden = enabled;
+    if (topologyReady && !companyTopology.hidden) {
+      setMapArrange(false);
+      if (mapArrange) mapArrange.hidden = enabled;
+      if (mapMinimap) mapMinimap.hidden = enabled;
+    }
     drawAtlasLinks();
   });
   activeProject.addEventListener("change", () => {
@@ -1064,6 +1320,7 @@ if (catalogReady) {
       group.append(link);
     }
   }
+  if (topologyReady) commandActivity.after(companyDirectory);
   const results = find("[data-mission-command-results]");
   function filterPages() {
     const query = commandFilter.value.trim().toLowerCase();
@@ -1234,7 +1491,7 @@ function renderMissionRoute(moveFocus = false) {
     capability.hidden = !unavailable;
     find("[data-mission-capability-state]").textContent = unavailable ?? "";
   }
-  if (commandReady) commandActivity.hidden = targetProject ? targetProject.section !== "overview" : !["overview", "observability"].includes(view);
+  if (commandReady) commandActivity.hidden = targetProject ? !["overview", "observability"].includes(targetProject.section) : !["overview", "observability"].includes(view);
   if (view !== "overview") resetAtlasInspector("Select a project to see its applications and environments.");
   else drawAtlasLinks();
   missionHeading.textContent = label;
@@ -1242,7 +1499,7 @@ function renderMissionRoute(moveFocus = false) {
   const intro = find("[data-mission-description]");
   intro.textContent = description;
   intro.hidden = !description;
-  find("#projects-heading").textContent = targetProject ? (targetProject.section === "overview" ? "Applications" : companySections[targetProject.section]) : view === "overview" ? "Projects" : "Project scope";
+  find("#projects-heading").textContent = targetProject ? (targetProject.section === "overview" ? "Applications" : companySectionLabel(targetProject.section)) : view === "overview" ? "Projects" : "Project scope";
   if (projectBack) projectBack.hidden = !targetProject;
   for (const link of document.querySelectorAll("[data-mission-route]")) {
     const route = link.dataset.missionRoute;
@@ -1976,9 +2233,9 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
     if (attentionScope?.project === project.id) clearObservedAttention();
     if (focused) retry.hidden = true;
     if (focused && commandReady) {
+      mapProject = undefined;
       showEnvironmentChoices();
       clearCommandActivity();
-      mapProject = undefined;
       paintAtlas(activeOrganization(), [], registryPath, revision, project);
       atlasStatus.textContent = "Loading applications…";
     }
@@ -2049,6 +2306,12 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
         if (focused) retry.hidden = denied;
         if (focused && commandReady) atlasStatus.textContent = message.textContent;
         if (focused && catalogReady) companyStatus.textContent = message.textContent;
+        if (focused && topologyReady) {
+          find("[data-atlas-count]").textContent = "Inventory unavailable";
+          atlasRetry.hidden = false;
+          atlasRetry.onclick = () => void loadApplications();
+          mapLegend.textContent = "Registry read failed";
+        }
       }
     }
   }
@@ -2084,12 +2347,12 @@ function showMissionScope(organization, message, action = "") {
 
 async function loadProjects(openProject, announcement = "", releaseTarget, atlasTarget, focused = projectWorkspaceRoute()) {
   const revision = ++projectRevision;
+  mapProject = undefined;
   clearObservedAttention();
   clearCommandActivity();
   showWorkspaceChoices();
   showEnvironmentChoices();
   showCompanyDashboard();
-  mapProject = undefined;
   if (commandReady) commandSetup.hidden = true;
   if (catalogReady) railSetup.textContent = "Choose a project";
   const focusWasInSetup = setupPanel?.contains(document.activeElement);
@@ -2137,9 +2400,18 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         return;
       }
       missionHeading.textContent = project.name;
+      if (topologyReady) find("[data-mission-scope]").textContent = `${selected.name} / ${project.name}`;
       document.title = `${project.name} · PAIGE Cloud`;
       showCompanyDashboard(focused, "Checking registered applications and environments…");
       projectStatus.textContent = "";
+      const unavailable = topologyReady && unavailablePages.get(focused.section);
+      if (unavailable) {
+        const capability = find("[data-mission-capability]");
+        capability.hidden = false;
+        find("[data-mission-capability-state]").textContent = unavailable;
+        companyStatus.textContent = "";
+        return;
+      }
       if (commandReady) paintAtlas(selected, [], path, revision, project);
       projectList.replaceChildren(renderProject(project, path, revision, undefined, true));
       if (project.role === "owner" && focused.section === "overview") openProjectSetup(project, selected, path);
@@ -2240,7 +2512,7 @@ organizationControl?.addEventListener("change", () => {
       commandSetup.hidden = true;
     }
     projectList.replaceChildren();
-    missionHeading.textContent = "Project workspace";
+    missionHeading.textContent = "Mission Control";
     projectStatus.textContent = "Switching organization…";
     location.hash = commandReady ? "overview" : "projects";
   } else {

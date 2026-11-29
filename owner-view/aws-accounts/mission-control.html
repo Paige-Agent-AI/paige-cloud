@@ -25,6 +25,7 @@
       </label>
     </div>
     <div class="mission-header-actions">
+      <button class="plain-button mission-assistant-launch" type="button" data-mission-assistant hidden>Ask PAIGE</button>
       <button class="plain-button mission-command-launch" type="button" data-mission-command hidden>Commands <kbd>Ctrl K</kbd></button>
       <button class="plain-button" type="button" aria-controls="mission-navigation" aria-expanded="false" data-mission-menu hidden>Menu</button>
       <button class="plain-button" type="button" data-sign-out>Sign out</button>
@@ -67,7 +68,7 @@
       <p role="status" data-account-status>Checking your account…</p>
       <div data-account-content hidden>
         <div class="mission-context">
-          <a class="mission-back" href="#overview" data-project-back hidden>All workspaces</a>
+          <a class="mission-back" href="#overview" data-project-back hidden>Organization Mission Control</a>
           <span data-mission-scope hidden></span>
           <h1 data-mission-heading tabindex="-1">Mission Control</h1>
           <button class="button button-dark mission-setup-entry" type="button" data-command-setup hidden>Set up an app</button>
@@ -104,6 +105,8 @@
                   <output data-map-scale aria-label="Map zoom">100%</output>
                   <button type="button" class="plain-button" data-map-zoom="in" aria-label="Zoom in">+</button>
                   <button type="button" class="plain-button" data-map-zoom="fit">Fit</button>
+                  <button type="button" class="plain-button" data-map-arrange aria-pressed="false" aria-describedby="map-layout-help" hidden>Arrange</button>
+                  <button type="button" class="plain-button" data-map-focus aria-pressed="false" hidden>Focus map</button>
                 </div>
                 <a href="#projects" data-atlas-list hidden>Project list</a>
               </header>
@@ -118,27 +121,32 @@
                     <span data-atlas-kind>Organization</span>
                   </div>
                   <ul class="mission-atlas-projects" data-atlas-projects="end" aria-label="More project nodes"></ul>
+                  <div class="mission-company-topology" data-company-topology hidden></div>
                 </div>
               </div>
               <footer class="mission-atlas-footer" data-map-footer hidden>
-                <span>Registered relationships</span>
+                <span data-map-legend>Registered relationships</span>
+                <span class="mission-sr-only" id="map-layout-help">In Arrange mode, drag within a lane or press Alt and an arrow key to move a node within its lane.</span>
                 <button type="button" class="plain-button" data-map-list aria-pressed="false">List view</button>
               </footer>
+              <button class="mission-map-minimap" type="button" data-map-minimap aria-label="Fit map" title="Fit map" hidden><canvas aria-hidden="true"></canvas></button>
             </div>
             <section class="mission-atlas-detail" aria-labelledby="mission-atlas-detail-heading">
               <h3 id="mission-atlas-detail-heading">Resource inspector</h3>
               <p class="mission-inspector-selection" data-atlas-selection>Project scope</p>
               <p data-atlas-status role="status"></p>
+              <dl class="mission-inspector-facts" data-atlas-facts hidden></dl>
               <ul class="mission-atlas-apps" data-atlas-apps aria-label="Registered applications"></ul>
               <div class="mission-atlas-actions">
                 <button class="button button-dark" type="button" data-atlas-open hidden>Open workspace</button>
+                <a class="button button-dark" data-atlas-destination hidden></a>
                 <button class="plain-button" type="button" data-atlas-retry hidden>Retry</button>
               </div>
             </section>
           </div>
         </section>
         <section class="mission-panel mission-activity" aria-labelledby="mission-activity-heading" data-command-activity hidden>
-          <h2 id="mission-activity-heading">Activity</h2>
+          <h2 id="mission-activity-heading">Activity <span data-activity-scope hidden></span></h2>
           <div class="mission-panel-body" role="status">
             <p data-activity-empty>No workload checks in this view yet.</p>
             <ol data-activity-list></ol>
