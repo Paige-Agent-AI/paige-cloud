@@ -248,7 +248,6 @@ const missionObservation = find("[data-mission-observation]");
 const missionObservationLink = find("[data-mission-observation-link]");
 let attentionScope;
 let pendingReleaseEvidence;
-let pendingAtlasNavigation;
 let missionRouteRevision = 0;
 const missionAtlas = find("[data-mission-atlas]");
 const atlasStatus = find("[data-atlas-status]");
@@ -259,6 +258,12 @@ const atlasSelection = find("[data-atlas-selection]");
 const atlasLinks = find("[data-atlas-links]");
 const atlasReady = Boolean(missionViewsReady && missionAtlas &&
   getComputedStyle(workspace).getPropertyValue("--mission-workspace-map").trim() === "1");
+const projectBack = find("[data-project-back]");
+const setupPanel = find("[data-project-setup]");
+const focusedProjectsReady = Boolean(projectBack && setupPanel && missionViewsReady && getComputedStyle(workspace)
+  .getPropertyValue("--mission-focused-project").trim() === "1");
+let previousProjectTrigger;
+let legacyAtlasNavigation;
 let atlasRead = 0;
 let atlasProject;
 let atlasFrame;
@@ -270,6 +275,259 @@ const missionViews = {
   configuration: ["Configuration", "Open an application environment to view its saved non-secret settings and check what the workload consumed."],
   ...(developerReady && { developer: ["Developer Platform", ""] })
 };
+
+function projectWorkspaceHash(organization, project) {
+  return `#projects/${encodeURIComponent(organization)}/${encodeURIComponent(project)}`;
+}
+
+function projectWorkspaceRoute() {
+  if (!focusedProjectsReady) return null;
+  const match = location.hash.match(/^#projects\/([a-f0-9-]{36})\/([a-z0-9][a-z0-9-]{0,47})$/);
+  return match && { organization: match[1], project: match[2] };
+}
+
+const setupFields = {
+  application: {
+    label: "App name", question: "What should this app be called?",
+    parse: value => {
+      const name = value.replace(/^(?:call it |name it |i want (?:an )?app called )/i, "");
+      if (name === value && /^(?:i |approve\b|deploy\b|launch\b|create\b|set up\b)/i.test(value)) return "";
+      return /^[a-z0-9][a-z0-9 -]{0,59}$/i.test(name) ? name : "";
+    }
+  },
+  source: {
+    label: "GitHub repository", question: "Which GitHub repository should we use?",
+    parse: value => {
+      const repository = value.replace(/^(?:use |from )/i, "").replace(/^https:\/\/github\.com\//i, "").replace(/\/$/, "");
+      return /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_][a-z0-9_.-]{0,99}$/i.test(repository) ? repository : "";
+    }
+  },
+  runtime: {
+    label: "Runtime", question: "What kind of app are we preparing?",
+    choices: ["Node.js", "Static site"],
+    parse: value => /^(?:use |run on )?node(?:\.js|js)?$/i.test(value) ? "Node.js"
+      : /^(?:use )?(?:a )?static (?:site|website)$/i.test(value) ? "Static site" : ""
+  }
+};
+const setupForm = setupPanel?.querySelector("[data-setup-compose]");
+const setupInput = setupForm?.elements.answer;
+const setupReview = setupPanel?.querySelector("[data-setup-review]");
+const setupSnapshot = setupPanel?.querySelector("[data-setup-snapshot]");
+const setupResponse = setupPanel?.querySelector("[data-setup-response]");
+let setupDraft;
+let draggedSetupField;
+
+function resetProjectSetup() {
+  if (!setupPanel) return;
+  setupDraft = undefined;
+  draggedSetupField = undefined;
+  setupPanel.hidden = true;
+  setupForm.reset();
+  setupResponse.textContent = "";
+  setupPanel.querySelector("[data-setup-steps]").replaceChildren();
+  setupReview.removeAttribute("aria-disabled");
+  clearSetupSnapshot();
+}
+
+function openProjectSetup(project, organization, registryPath) {
+  if (!focusedProjectsReady || !organization) return;
+  setupDraft = { project, organization, registryPath, values: {}, order: Object.keys(setupFields), revision: 0 };
+  setupPanel.hidden = false;
+  paintProjectSetup();
+}
+
+function invalidateSetupReview() {
+  setupDraft.revision++;
+  setupReview.removeAttribute("aria-disabled");
+  clearSetupSnapshot();
+}
+
+function clearSetupSnapshot() {
+  setupSnapshot.hidden = true;
+  setupSnapshot.querySelector("ol").replaceChildren();
+  setupSnapshot.querySelector("[data-setup-scope]").textContent = "";
+}
+
+function moveSetupField(field, destination, control) {
+  if (!setupDraft) return;
+  const from = setupDraft.order.indexOf(field);
+  if (from < 1 || destination < 1 || destination >= setupDraft.order.length) {
+    setupResponse.textContent = "Start with the app name. You can swap repository and runtime.";
+    return;
+  }
+  if (from === destination) return;
+  setupDraft.order.splice(from, 1);
+  setupDraft.order.splice(destination, 0, field);
+  invalidateSetupReview();
+  paintProjectSetup();
+  if (control) setupPanel.querySelector(`[data-setup-field="${field}"] [data-setup-move]`)?.focus();
+  setupResponse.textContent = `Moved ${setupFields[field].label.toLowerCase()} to position ${destination + 1}.`;
+}
+
+function paintProjectSetup() {
+  if (!setupDraft) return;
+  const { order, values, edit } = setupDraft;
+  const current = edit ?? order.find(field => !values[field]);
+  if (current !== setupDraft.current) setupInput.value = "";
+  setupDraft.current = current;
+  const question = setupPanel.querySelector("[data-setup-question]");
+  const choices = setupPanel.querySelector("[data-setup-choices]");
+  setupForm.hidden = !current;
+  setupReview.hidden = Object.keys(values).length < order.length;
+  setupPanel.querySelector("[data-setup-edit]").hidden = !edit;
+  question.textContent = current ? setupFields[current].question : "";
+  choices.replaceChildren();
+  for (const choice of setupFields[current]?.choices ?? []) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "plain-button";
+    button.textContent = choice;
+    button.onclick = () => {
+      setupInput.value = choice;
+      setupForm.requestSubmit();
+    };
+    choices.append(button);
+  }
+  choices.hidden = !choices.children.length;
+  setupPanel.querySelector("[data-setup-steps]").replaceChildren(...order.map((field, index) => {
+    const item = document.createElement("li");
+    item.dataset.setupField = field;
+    item.dataset.complete = String(Boolean(values[field]));
+    const description = document.createElement("span");
+    const label = document.createElement("strong");
+    const value = document.createElement("small");
+    const editButton = document.createElement("button");
+    const actions = document.createElement("div");
+    label.textContent = setupFields[field].label;
+    value.textContent = values[field] ?? "Needs an answer";
+    description.append(label, value);
+    editButton.type = "button";
+    editButton.className = "plain-button";
+    editButton.textContent = "Edit";
+    editButton.setAttribute("aria-label", `Edit ${setupFields[field].label.toLowerCase()}`);
+    editButton.onclick = () => {
+      setupDraft.edit = field;
+      paintProjectSetup();
+      setupInput.value = values[field] ?? "";
+      setupInput.focus();
+    };
+    actions.append(editButton);
+    if (index > 0) {
+      const move = document.createElement("button");
+      move.type = "button";
+      move.className = "plain-button";
+      move.dataset.setupMove = "";
+      move.textContent = index === 1 ? "Move down" : "Move up";
+      move.setAttribute("aria-label", `${move.textContent} ${setupFields[field].label.toLowerCase()}`);
+      move.onclick = () => moveSetupField(field, index === 1 ? 2 : 1, move);
+      actions.append(move);
+      item.draggable = true;
+      item.ondragstart = event => {
+        draggedSetupField = field;
+        event.dataTransfer.setData("text/plain", setupFields[field].label);
+        event.dataTransfer.effectAllowed = "move";
+      };
+      item.ondragend = () => { draggedSetupField = undefined; };
+    }
+    item.ondragover = event => { if (draggedSetupField) event.preventDefault(); };
+    item.ondrop = event => {
+      if (!draggedSetupField) return;
+      event.preventDefault();
+      const dragged = draggedSetupField;
+      draggedSetupField = undefined;
+      moveSetupField(dragged, index);
+    };
+    item.append(description, actions);
+    return item;
+  }));
+}
+
+setupForm?.addEventListener("submit", event => {
+  event.preventDefault();
+  if (!setupDraft) return;
+  const field = setupDraft.edit ?? setupDraft.order.find(key => !setupDraft.values[key]);
+  if (!field) return;
+  const raw = setupInput.value.trim();
+  setupInput.value = "";
+  const privateInput = /\b(?:password|secret|token|api[ -]?key)\s*[:=]|\b(?:gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16})/i;
+  const value = privateInput.test(raw) ? "" : setupFields[field].parse(raw);
+  if (!value) {
+    setupResponse.textContent = privateInput.test(raw) ? "Keep credentials in Vault. Enter only the setup answer."
+      : `I still need ${setupFields[field].label.toLowerCase()}. ${field === "source" ? "Use owner/repository." : "Answer the question above."}`;
+    return;
+  }
+  setupDraft.values[field] = value;
+  setupDraft.edit = undefined;
+  invalidateSetupReview();
+  paintProjectSetup();
+  setupResponse.textContent = `Updated ${setupFields[field].label.toLowerCase()}.`;
+  if (setupForm.hidden) setupReview.focus();
+  else setupInput.focus();
+});
+
+setupPanel?.querySelector("[data-setup-edit]").addEventListener("click", () => {
+  setupDraft.edit = undefined;
+  setupInput.value = "";
+  paintProjectSetup();
+  (setupForm.hidden ? setupReview : setupInput).focus();
+});
+
+setupReview?.addEventListener("click", async () => {
+  const draft = setupDraft;
+  if (!draft || setupReview.hidden || setupReview.getAttribute("aria-disabled") === "true") return;
+  const revision = draft.revision;
+  const route = location.hash;
+  const current = () => setupDraft === draft && draft.revision === revision && route === location.hash;
+  setupReview.setAttribute("aria-disabled", "true");
+  clearSetupSnapshot();
+  setupResponse.textContent = "Checking project access…";
+  try {
+    const projects = await readRegistryList(draft.registryPath);
+    if (!current()) return;
+    if (!projects.some(project => project.id === draft.project.id && project.role === "owner")) {
+      void loadProjects();
+      return;
+    }
+    setupSnapshot.querySelector("[data-setup-scope]").textContent = `${draft.organization.name} / ${draft.project.name}`;
+    setupSnapshot.querySelector("ol").replaceChildren(...draft.order.map(field => {
+      const item = document.createElement("li");
+      item.textContent = `${setupFields[field].label} · ${draft.values[field]}`;
+      return item;
+    }));
+    setupSnapshot.hidden = false;
+    setupSnapshot.querySelector("h4").focus();
+    setupResponse.textContent = "Draft ready for your review. No app was created.";
+  } catch (error) {
+    if (!current()) return;
+    if (error.status === 401) {
+      clearWorkspace();
+      location.replace("/sign-in");
+    } else if (error.status === 404 || error.status === 403) {
+      void loadProjects();
+    } else {
+      setupResponse.textContent = "Project access could not be checked. Try reviewing again.";
+    }
+  } finally {
+    if (current()) setupReview.removeAttribute("aria-disabled");
+  }
+});
+
+function rememberProjectTrigger(organization, project) {
+  previousProjectTrigger = { organization, project, fromMap: workspace.dataset.missionView === "overview" };
+}
+
+function restoreProjectTrigger() {
+  if (previousProjectTrigger?.organization !== organizationControl.value || document.activeElement !== missionHeading) return;
+  const { project, fromMap } = previousProjectTrigger;
+  if (workspace.dataset.missionView !== (fromMap ? "overview" : "projects")) return;
+  const buttons = fromMap ? missionAtlas?.querySelectorAll("[data-atlas-node]") ?? [] : projectList.querySelectorAll("[data-project-open]");
+  for (const button of buttons) {
+    if ((button.dataset.atlasNode ?? button.dataset.projectOpen) !== project) continue;
+    button.focus();
+    previousProjectTrigger = undefined;
+    break;
+  }
+}
 
 function resetAtlasInspector(message = "") {
   if (!atlasReady) return;
@@ -342,6 +600,7 @@ function paintAtlas(organization, projects = [], registryPath, revision) {
       const name = document.createElement("strong");
       const role = document.createElement("small");
       button.type = "button";
+      button.dataset.atlasNode = project.id;
       button.setAttribute("aria-pressed", "false");
       name.textContent = project.name;
       role.textContent = project.role;
@@ -419,8 +678,13 @@ atlasRetry?.addEventListener("click", () => {
 
 atlasOpen?.addEventListener("click", () => {
   if (!atlasProject || atlasProject.revision !== projectRevision || atlasProject.organization !== organizationControl.value) return;
-  pendingAtlasNavigation = { project: atlasProject.project.id, organization: atlasProject.organization };
-  location.hash = "projects";
+  if (focusedProjectsReady) {
+    rememberProjectTrigger(atlasProject.organization, atlasProject.project.id);
+    location.hash = projectWorkspaceHash(atlasProject.organization, atlasProject.project.id);
+  } else {
+    legacyAtlasNavigation = { project: atlasProject.project.id, organization: atlasProject.organization };
+    location.hash = "projects";
+  }
 });
 
 if (atlasReady && atlasLinks) {
@@ -533,13 +797,15 @@ missionObservationLink?.addEventListener("click", event => {
 function renderMissionRoute(moveFocus = false) {
   if (!missionViewsReady || workspaceClosed) return;
   const requested = location.hash.slice(1);
-  const view = Object.hasOwn(missionViews, requested) ? requested : "overview";
+  const targetProject = projectWorkspaceRoute();
+  const leavingProject = workspace.dataset.missionView === "project";
+  const view = targetProject ? "project" : Object.hasOwn(missionViews, requested) ? requested : "overview";
   const routeRevision = ++missionRouteRevision;
   const releaseTarget = pendingReleaseEvidence;
-  const atlasTarget = pendingAtlasNavigation;
+  const atlasTarget = legacyAtlasNavigation;
   pendingReleaseEvidence = undefined;
-  pendingAtlasNavigation = undefined;
-  const [label, description] = missionViews[view];
+  legacyAtlasNavigation = undefined;
+  const [label, description] = targetProject ? ["Project workspace", ""] : missionViews[view];
   workspace.dataset.missionView = view;
   if (view !== "overview") resetAtlasInspector("Select a project to see its applications and environments.");
   else drawAtlasLinks();
@@ -548,9 +814,10 @@ function renderMissionRoute(moveFocus = false) {
   const intro = find("[data-mission-description]");
   intro.textContent = description;
   intro.hidden = !description;
-  find("#projects-heading").textContent = view === "overview" ? "Projects" : "Project scope";
+  find("#projects-heading").textContent = targetProject ? "Applications" : view === "overview" ? "Projects" : "Project scope";
+  if (projectBack) projectBack.hidden = !targetProject;
   for (const link of document.querySelectorAll("[data-mission-route]")) {
-    if (view === link.dataset.missionRoute) link.setAttribute("aria-current", "page");
+    if ((targetProject ? "projects" : view) === link.dataset.missionRoute) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   if (developerReady) {
@@ -564,6 +831,13 @@ function renderMissionRoute(moveFocus = false) {
   if (moveFocus) {
     setMissionMenu(false);
     missionHeading.focus();
+  }
+  if (targetProject || leavingProject) {
+    if (targetProject && organizations.some(organization => organization.id === targetProject.organization)) {
+      organizationControl.value = targetProject.organization;
+    }
+    void loadProjects(undefined, "", undefined, undefined, targetProject);
+    return;
   }
   if (view === "deployments" && releaseTarget?.organization === organizationControl.value) {
     void loadProjects(releaseTarget.project, "", { ...releaseTarget, routeRevision });
@@ -582,7 +856,9 @@ function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
   pendingReleaseEvidence = undefined;
-  pendingAtlasNavigation = undefined;
+  legacyAtlasNavigation = undefined;
+  previousProjectTrigger = undefined;
+  resetProjectSetup();
   clearObservedAttention();
   paintAtlas();
   setMissionMenu(false, false);
@@ -1114,7 +1390,7 @@ function repositoryBindingPanel(app, applicationsPath, projectGeneration) {
   return panel;
 }
 
-function renderProject(project, registryPath, revision, pendingRelease) {
+function renderProject(project, registryPath, revision, pendingRelease, focused = false) {
   const row = document.createElement("li");
   const details = document.createElement("details");
   const summary = document.createElement("summary");
@@ -1122,6 +1398,7 @@ function renderProject(project, registryPath, revision, pendingRelease) {
   const role = document.createElement("span");
   const message = document.createElement("p");
   const apps = document.createElement("ul");
+  const retry = document.createElement("button");
   const applicationsPath = `${registryPath}/${encodeURIComponent(project.id)}/applications`;
   name.textContent = project.name;
   role.textContent = `${project.id} · ${project.role}`;
@@ -1129,6 +1406,29 @@ function renderProject(project, registryPath, revision, pendingRelease) {
   summary.append(name, role);
   details.append(summary, message, apps);
   row.append(details);
+  if (focused) {
+    summary.hidden = true;
+    details.open = true;
+    retry.type = "button";
+    retry.className = "plain-button";
+    retry.textContent = "Retry applications";
+    retry.hidden = true;
+    retry.addEventListener("click", () => void loadApplications());
+    details.append(retry);
+  } else if (focusedProjectsReady) {
+    const open = document.createElement("a");
+    open.href = projectWorkspaceHash(organizationControl.value, project.id);
+    open.className = "mission-link project-workspace-link";
+    open.dataset.projectOpen = project.id;
+    open.textContent = "Open workspace";
+    open.setAttribute("aria-label", `Open ${project.name} workspace`);
+    open.addEventListener("click", event => {
+      if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        rememberProjectTrigger(organizationControl.value, project.id);
+      }
+    });
+    row.prepend(open);
+  }
   function renderApplication(app) {
     const item = document.createElement("li");
     const label = document.createElement("strong");
@@ -1204,6 +1504,7 @@ function renderProject(project, registryPath, revision, pendingRelease) {
     const read = ++applicationRevision;
     if (applicationEditor) applicationEditor.hidden = true;
     if (attentionScope?.project === project.id) clearObservedAttention();
+    if (focused) retry.hidden = true;
     apps.replaceChildren();
     message.textContent = "Loading applications…";
     try {
@@ -1236,8 +1537,19 @@ function renderProject(project, registryPath, revision, pendingRelease) {
         clearWorkspace();
         location.replace("/sign-in");
       } else {
-        message.textContent = error.status === 404 ? "This project is no longer available to you."
+        const denied = error.status === 403 || error.status === 404;
+        if (focused && denied) {
+          resetProjectSetup();
+          missionHeading.textContent = "Project workspace";
+          document.title = "Project workspace · PAIGE Cloud";
+          projectList.replaceChildren();
+          projectStatus.textContent = "This project is unavailable in your account.";
+          return;
+        }
+        message.textContent = denied ? "This project is no longer available to you."
+          : focused ? "Applications could not be loaded."
           : `${announcement ? announcement + " " : ""}Applications are unavailable. Close and reopen the project to reload the list.`;
+        if (focused) retry.hidden = denied;
       }
     }
   }
@@ -1271,9 +1583,16 @@ function showMissionScope(organization, message, action = "") {
   if (overview) overview.hidden = false;
 }
 
-async function loadProjects(openProject, announcement = "", releaseTarget, atlasTarget) {
+async function loadProjects(openProject, announcement = "", releaseTarget, atlasTarget, focused = projectWorkspaceRoute()) {
   const revision = ++projectRevision;
   clearObservedAttention();
+  const focusWasInSetup = setupPanel?.contains(document.activeElement);
+  if (focused) {
+    missionHeading.textContent = "Project workspace";
+    document.title = "Project workspace · PAIGE Cloud";
+    if (focusWasInSetup) missionHeading.focus();
+  }
+  resetProjectSetup();
   const organization = organizationControl.value;
   const selected = activeOrganization();
   paintAtlas(selected);
@@ -1286,20 +1605,38 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   if (projectEditor) projectEditor.hidden = true;
   projectList.replaceChildren();
   projectRetry.hidden = true;
-  find("#projects").hidden = !organization;
+  find("#projects").hidden = !organization && !focused;
   find("[data-project-link]").hidden = !organization;
   showMissionScope(selected, selected ? "Checking projects in this organization…" : "Create an organization to get started.",
     selected ? "" : "Set up organization");
+  if (focused && focused.organization !== organization) {
+    projectStatus.textContent = "This project is unavailable in your account.";
+    return;
+  }
   if (!organization) return;
   const path = `/organizations/${encodeURIComponent(organization)}/projects`;
   projectStatus.textContent = "Loading projects…";
   try {
     const projects = await readRegistryList(path);
     if (revision !== projectRevision) return;
+    if (focused) {
+      const project = projects.find(entry => entry.id === focused.project);
+      if (!project) {
+        projectStatus.textContent = "This project is unavailable in your account.";
+        return;
+      }
+      missionHeading.textContent = project.name;
+      document.title = `${project.name} · PAIGE Cloud`;
+      projectStatus.textContent = "";
+      projectList.replaceChildren(renderProject(project, path, revision, undefined, true));
+      if (project.role === "owner") openProjectSetup(project, selected, path);
+      return;
+    }
     const rows = projects.map(project => renderProject(project, path, revision,
       project.id === openProject ? releaseTarget : undefined));
     projectList.replaceChildren(...rows);
     paintAtlas(selected, projects, path, revision);
+    restoreProjectTrigger();
     if (atlasReady && announcement) atlasStatus.textContent = announcement;
     projectStatus.textContent = announcement || (projects.length ? "" : "No projects are available in this organization.");
     showMissionScope(selected, projects.length
@@ -1367,10 +1704,22 @@ function renderOrganizations(records, selectedId) {
     new Option(organization.name, organization.id)));
   if (selectedId) organizationControl.value = selectedId;
   find("[data-organization-picker]").hidden = !organizations.length;
-  void loadProjects();
+  if (!projectWorkspaceRoute()) void loadProjects();
 }
 
-organizationControl?.addEventListener("change", () => void loadProjects());
+organizationControl?.addEventListener("change", () => {
+  if (projectWorkspaceRoute()) {
+    ++projectRevision;
+    previousProjectTrigger = undefined;
+    resetProjectSetup();
+    projectList.replaceChildren();
+    missionHeading.textContent = "Project workspace";
+    projectStatus.textContent = "Switching organization…";
+    location.hash = "projects";
+  } else {
+    void loadProjects();
+  }
+});
 projectRetry?.addEventListener("click", () => {
   const heading = find("#projects-heading");
   heading.tabIndex = -1;
