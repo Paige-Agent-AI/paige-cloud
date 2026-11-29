@@ -16,7 +16,7 @@
     <a class="brand" href="/" aria-label="PAIGE Cloud home"><img src="/cloud-bracket.svg" alt=""><strong>PAIGE Cloud</strong></a>
     <div class="mission-header-scope" data-command-scope hidden>
       <label class="mission-scope-picker" data-workspace-picker hidden>
-        <span class="mission-sr-only">Cloud workspace</span>
+        <span class="mission-sr-only">Company</span>
         <select data-active-project disabled><option value="">All workspaces</option></select>
       </label>
       <label class="mission-scope-picker" data-environment-picker hidden>
@@ -25,7 +25,6 @@
       </label>
     </div>
     <div class="mission-header-actions">
-      <a class="plain-button mission-toolbar-link" href="#products" data-product-directory-link hidden>Products</a>
       <button class="plain-button mission-command-launch" type="button" data-mission-command hidden>Commands <kbd>Ctrl K</kbd></button>
       <button class="plain-button" type="button" aria-controls="mission-navigation" aria-expanded="false" data-mission-menu hidden>Menu</button>
       <button class="plain-button" type="button" data-sign-out>Sign out</button>
@@ -68,7 +67,7 @@
       <p role="status" data-account-status>Checking your account…</p>
       <div data-account-content hidden>
         <div class="mission-context">
-          <a class="mission-back" href="#projects" data-project-back hidden>All projects</a>
+          <a class="mission-back" href="#overview" data-project-back hidden>All workspaces</a>
           <span data-mission-scope hidden></span>
           <h1 data-mission-heading tabindex="-1">Mission Control</h1>
           <button class="button button-dark mission-setup-entry" type="button" data-command-setup hidden>Set up an app</button>
@@ -78,12 +77,18 @@
           </label>
         </div>
         <p class="mission-description" data-mission-description hidden></p>
-        <section class="mission-panel mission-products" aria-labelledby="mission-products-heading" data-product-directory hidden>
-          <h2 id="mission-products-heading">Standalone applications</h2>
-          <div class="mission-panel-body">
-            <p data-product-launch-status role="status"></p>
-            <ul data-product-launch-list></ul>
-          </div>
+        <section class="mission-panel mission-company-directory" aria-labelledby="company-directory-heading" data-company-directory hidden>
+          <h2 id="company-directory-heading">Company dashboards</h2>
+          <ul data-company-directory-list></ul>
+        </section>
+        <section class="mission-company-dashboard" aria-label="Company management" data-company-dashboard hidden>
+          <nav aria-label="Company dashboard" data-company-nav>
+            <a href="#" data-company-section="overview">Overview</a>
+            <a href="#" data-company-section="applications">Applications</a>
+            <a href="#" data-company-section="repositories">Repository connections</a>
+            <a href="#" data-company-section="environments">Environments</a>
+          </nav>
+          <p data-company-status role="status"></p>
         </section>
         <section class="mission-panel mission-capability" aria-labelledby="mission-capability-heading" data-mission-capability hidden>
           <h2 id="mission-capability-heading">Availability</h2>

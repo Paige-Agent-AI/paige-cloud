@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createAccountHandler, parseProductDirectory } from "./handler.mjs";
+import { createAccountHandler } from "./handler.mjs";
 
 const origin = "https://cloud.example.test";
 const allowedEmails = ["a@example.test", "b@example.test"];
@@ -549,33 +549,6 @@ test("the versioned registry derives its actor from the session and validates in
     ["actor-0", ids[0], "workspace", { id: "second-app", name: "Second app", kind: "application",
       repository: "example/source", environment: "development" }]
   ]);
-});
-
-test("standalone links come only from the reviewed configuration and current registry grants", async () => {
-  const authorized = { id: "ask-paige", name: "Ask PAIGE", role: "owner" };
-  const unavailable = { id: "paige-folio", name: "PAIGE Folio", role: "member" };
-  const destination = "https://ask.example.test/sign-in";
-  const productDirectory = parseProductDirectory(JSON.stringify({ organization: ids[0],
-    destinations: { "ask-paige": destination, "paige-folio": null, "paige-secure": "https://secure.example.test/" } }));
-  for (const address of ["javascript:alert(1)", "https://127.0.0.1/", "https://auth.example.test/?token=fixture", "https://user:password@auth.example.test/"]) {
-    assert.equal(parseProductDirectory(JSON.stringify({ organization: ids[0], destinations: { "ask-paige": address } })), undefined);
-  }
-  let revoked = false;
-  const { handle, register } = fixture({ config: { productDirectory }, records: {
-    async registryProjects(actor, organization) {
-      if (actor !== "actor-0" || revoked) return null;
-      return organization === ids[0] ? [authorized, unavailable] : [authorized];
-    }
-  } });
-  await register(allowedEmails[0]);
-  const read = (organization, token) => handle({ ...event("GET", "", { token }), rawPath: `/api/cloud/v1/organizations/${organization}/projects` });
-  assert.equal((await read(ids[0])).statusCode, 401);
-  assert.deepEqual(JSON.parse((await read(ids[0], tokens[0])).body), [
-    { ...authorized, standalone: { url: destination } }, { ...unavailable, standalone: { url: null } }
-  ]);
-  assert.deepEqual(JSON.parse((await read(ids[1], tokens[0])).body), [authorized]);
-  revoked = true;
-  assert.equal((await read(ids[0], tokens[0])).statusCode, 404);
 });
 
 test("the developer capability reference is versioned, no-store, and session-gated", async () => {

@@ -110,7 +110,7 @@
 [data-mission-view="project"] [data-mission-feature="observation"],
 [data-mission-view="infrastructure"] [data-mission-feature="configuration"],
 [data-mission-view="deployments"] [data-mission-feature="configuration"],
-[data-mission-view]:not([data-mission-view="overview"]):not([data-mission-view="projects"]) [data-mission-feature="registry"] {
+[data-mission-view]:not([data-mission-view="overview"]):not([data-mission-view="projects"]):not(:is([data-company-view="applications"], [data-company-view="environments"])) [data-mission-feature="registry"] {
   display: none;
 }
 .mission-description { max-width: 65ch; margin-block-end: 1rem; color: var(--ink-muted); }
@@ -425,7 +425,7 @@
 .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-projects button[aria-pressed="true"] { background: #362d20; }
 .mission-atlas-projects button[data-observed-state="healthy"] small { color: #8be1cc; }
 .mission-atlas-projects button[data-observed-state="unavailable"] small { color: #f0c579; }
-.mission-surface:has([data-command-scope]:not([hidden])) [data-mission-view="project"] [data-mission-feature="observation"] { display: block; }
+.mission-surface:has([data-command-scope]:not([hidden])) [data-mission-view="project"]:is(:not([data-company-view]), [data-company-view="overview"]) [data-mission-feature="observation"] { display: block; }
 .mission-atlas-footer { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.4rem 0.7rem; border-top: 1px solid var(--atlas-line); color: var(--atlas-muted); font-size: 0.82rem; }
 .mission-atlas-detail h3 + .mission-inspector-selection { margin-top: 1.2rem; color: #f4f7fc; font-size: 1.1rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
 .mission-atlas-viewport.mission-map-as-list .mission-atlas-board {
@@ -468,8 +468,8 @@
   .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-header { flex-wrap: wrap; }
 }
 
-.mission-surface .account-workspace { --mission-product-directory: 1; }
-.mission-toolbar-link, .mission-command-launch, .mission-rail-tools > :last-child {
+.mission-surface .account-workspace { --mission-company-dashboard: 1; }
+.mission-command-launch, .mission-rail-tools > :last-child {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -494,19 +494,34 @@
 .mission-command-dialog h2 { font-size: 1rem; }
 .mission-command-dialog header form { margin: 0; }
 .mission-command-dialog header button { min-height: 2.75rem; }
-.mission-command-dialog ul, .mission-products ul { padding: 0; margin: 0.7rem 0 0; list-style: none; }
-.mission-command-dialog li, .mission-products li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1rem; padding-block: 0.35rem; border-bottom: 1px solid var(--line); }
-.mission-command-dialog li a, .mission-products li > a { display: inline-flex; align-items: center; min-height: 2.75rem; }
-.mission-command-dialog li span, .mission-products li span { color: var(--ink-muted); font-size: 0.85rem; }
-.mission-products li > strong { flex-basis: 11rem; }
-.mission-products li > a:last-child { color: var(--orb-gold); }
-[data-mission-view="products"] :is(.mission-organization, #projects, .account-facts),
+.mission-command-dialog ul { padding: 0; margin: 0.7rem 0 0; list-style: none; }
+.mission-command-dialog li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1rem; padding-block: 0.35rem; border-bottom: 1px solid var(--line); }
+.mission-command-dialog li a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.mission-command-dialog li span { color: var(--ink-muted); font-size: 0.85rem; }
+.mission-company-directory { margin-block-end: 0.9rem; }
+.mission-company-directory ul { display: flex; flex-wrap: wrap; gap: 0 0.8rem; padding: 0.4rem 1rem; list-style: none; }
+.mission-company-directory a, .mission-company-dashboard nav a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.mission-company-directory a { color: var(--orb-gold); }
+.mission-company-dashboard { margin-block-end: 0.85rem; border-bottom: 1px solid var(--line); }
+.mission-company-dashboard nav { display: flex; flex-wrap: wrap; gap: 0.25rem 0.55rem; }
+.mission-company-dashboard nav a { padding-inline: 0.75rem; border-radius: 0.35rem; text-decoration: none; }
+.mission-company-dashboard nav a[aria-current="page"] { background: var(--dark-panel); color: var(--orb-gold); font-weight: 700; }
+.mission-company-dashboard nav a:hover { text-decoration: underline; }
+.mission-company-dashboard p { padding: 0.65rem 0 0.8rem; font-size: 0.88rem; }
+[data-company-view]:not([data-company-view=""]):not([data-company-view="overview"]) .mission-atlas { display: none !important; }
+[data-company-view="overview"]:not(.mission-atlas-populated) .mission-atlas-board { min-height: 15rem; }
+[data-company-view="applications"] [data-mission-feature="registry"],
+[data-company-view="environments"] [data-company-environment-editor] { display: block; }
+[data-company-view="applications"] [data-company-environment-editor],
+[data-company-view="applications"] [data-mission-feature]:not([data-mission-feature="registry"]),
+[data-company-view="repositories"] [data-mission-feature]:not([data-mission-feature="repository"]),
+[data-company-view="environments"] [data-mission-feature]:not([data-mission-feature="configuration"]):not([data-company-environment-editor]) { display: none; }
 [data-mission-view]:has([data-mission-capability]:not([hidden])) :is(.mission-organization, #projects, .account-facts),
 [data-mission-view]:is([data-mission-view="environments"], [data-mission-view="repositories"], [data-mission-view="observability"]) :is(.mission-organization, .account-facts),
 [data-mission-view="repositories"] [data-mission-feature]:not([data-mission-feature="repository"]),
 [data-mission-view="environments"] [data-mission-feature]:not([data-mission-feature="configuration"]),
 [data-mission-view="observability"] [data-mission-feature]:not([data-mission-feature="observation"]) { display: none; }
-[data-mission-view]:not(:is([data-mission-view="overview"], [data-mission-view="projects"], [data-mission-view="repositories"])) [data-mission-feature="repository"] { display: none; }
+[data-mission-view]:not(:is([data-mission-view="overview"], [data-mission-view="projects"], [data-mission-view="repositories"], [data-company-view="repositories"])) [data-mission-feature="repository"] { display: none; }
 @media (min-width: 900px) and (max-width: 1080px) {
   .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-layout { grid-template-columns: minmax(0, 1fr) minmax(12rem, 25%); }
   .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-detail { border-inline-start: 1px solid var(--atlas-line); border-block-start: 0; }

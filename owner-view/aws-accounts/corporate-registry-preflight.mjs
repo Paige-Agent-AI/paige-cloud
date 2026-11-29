@@ -1,10 +1,16 @@
 // Operator-only readback. The account Lambda package does not include this module.
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { corporateProducts } from "./corporate-products.mjs";
 
 const company = "PAIGE Cloud";
-const productProjects = Object.entries(corporateProducts).map(([id, name]) => ({ id, name }));
+const productProjects = [
+  ["paige-agent-ai", "PAIGE Agent AI"],
+  ["ask-paige", "Ask PAIGE"],
+  ["paige-intelligence", "PAIGE Intelligence"],
+  ["paige-maps", "PAIGE Maps"],
+  ["paige-folio", "PAIGE Folio"],
+  ["paige-secure", "PAIGE Secure"],
+].map(([id, name]) => ({ id, name }));
 const supersededIds = ["paige-cloud", "paige-drive", "presentation-room"];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const statuses = new Set(["matching", "missing", "conflict"]);
