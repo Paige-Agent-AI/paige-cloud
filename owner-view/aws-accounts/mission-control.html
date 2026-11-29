@@ -16,7 +16,7 @@
     <a class="brand" href="/" aria-label="PAIGE Cloud home"><img src="/cloud-bracket.svg" alt=""><strong>PAIGE Cloud</strong></a>
     <div class="mission-header-scope" data-command-scope hidden>
       <label class="mission-scope-picker" data-workspace-picker hidden>
-        <span class="mission-sr-only">Workspace</span>
+        <span class="mission-sr-only">Cloud workspace</span>
         <select data-active-project disabled><option value="">All workspaces</option></select>
       </label>
       <label class="mission-scope-picker" data-environment-picker hidden>
@@ -25,23 +25,38 @@
       </label>
     </div>
     <div class="mission-header-actions">
+      <a class="plain-button mission-toolbar-link" href="#products" data-product-directory-link hidden>Products</a>
+      <button class="plain-button mission-command-launch" type="button" data-mission-command hidden>Commands <kbd>Ctrl K</kbd></button>
       <button class="plain-button" type="button" aria-controls="mission-navigation" aria-expanded="false" data-mission-menu hidden>Menu</button>
       <button class="plain-button" type="button" data-sign-out>Sign out</button>
     </div>
   </header>
   <div class="account-shell">
     <nav class="account-rail" id="mission-navigation" aria-label="Mission Control">
+      <div class="mission-rail-tools" data-mission-rail-tools hidden>
+        <button class="button button-dark" type="button" data-mission-setup-entry>Choose a project</button>
+        <button class="plain-button" type="button" data-mission-command>All 23 pages</button>
+      </div>
       <div class="mission-nav-group" role="group" aria-label="Workspace">
         <p aria-hidden="true">Workspace</p>
         <a href="/mission-control#overview" data-mission-route="overview" aria-current="page">Mission Control</a>
         <a href="/mission-control#projects" data-project-link data-mission-route="projects" hidden>Projects &amp; applications</a>
         <a href="/mission-control#organization" data-command-organization hidden>Organizations</a>
+        <a href="#workspaces" data-catalog-route="workspaces" hidden>Workspaces</a>
       </div>
       <div class="mission-nav-group" role="group" aria-label="Build and ship">
         <p aria-hidden="true">Build &amp; Ship</p>
+        <a href="#repositories" data-catalog-route="repositories" hidden>Repository connections</a>
         <a href="/mission-control#deployments" data-mission-route="deployments" hidden>Deployments</a>
         <a href="/mission-control#infrastructure" data-mission-route="infrastructure" hidden>Infrastructure / compute</a>
+      </div>
+      <div class="mission-nav-group" role="group" aria-label="Backend services">
+        <p aria-hidden="true">Backend Services</p>
         <a href="/mission-control#configuration" data-mission-route="configuration" hidden>Configuration</a>
+      </div>
+      <div class="mission-nav-group" role="group" aria-label="Operate" data-catalog-group hidden>
+        <p aria-hidden="true">Operate</p>
+        <a href="#observability" data-catalog-route="observability" hidden>Observability</a>
       </div>
       <div class="mission-nav-group" role="group" aria-label="Manage">
         <p aria-hidden="true">Manage</p>
@@ -63,6 +78,17 @@
           </label>
         </div>
         <p class="mission-description" data-mission-description hidden></p>
+        <section class="mission-panel mission-products" aria-labelledby="mission-products-heading" data-product-directory hidden>
+          <h2 id="mission-products-heading">Standalone applications</h2>
+          <div class="mission-panel-body">
+            <p data-product-launch-status role="status"></p>
+            <ul data-product-launch-list></ul>
+          </div>
+        </section>
+        <section class="mission-panel mission-capability" aria-labelledby="mission-capability-heading" data-mission-capability hidden>
+          <h2 id="mission-capability-heading">Availability</h2>
+          <div class="mission-panel-body"><p data-mission-capability-state></p></div>
+        </section>
         <section class="mission-atlas" aria-labelledby="mission-atlas-heading" data-mission-atlas hidden>
           <div class="mission-atlas-layout">
             <div class="mission-atlas-map">
@@ -79,6 +105,7 @@
               <div class="mission-atlas-viewport" data-map-viewport>
                 <div class="mission-atlas-board">
                   <canvas data-atlas-links aria-hidden="true"></canvas>
+                  <div class="mission-topology-lanes" aria-hidden="true" hidden><span>Source &amp; Edge</span><span>Application</span><span>Data &amp; Configuration</span></div>
                   <ul class="mission-atlas-projects" data-atlas-projects="start" aria-label="Project nodes"></ul>
                   <div class="mission-atlas-hub">
                     <img src="/cloud-bracket.svg" alt="" width="42" height="26">
@@ -218,6 +245,16 @@
       </div>
     </main>
   </div>
+  <dialog class="mission-command-dialog" aria-labelledby="mission-command-heading" data-mission-command-dialog>
+    <header>
+      <h2 id="mission-command-heading">Go to a page</h2>
+      <form method="dialog"><button class="plain-button" type="submit" aria-label="Close commands">Close</button></form>
+    </header>
+    <label class="mission-sr-only" for="mission-command-filter">Search pages</label>
+    <input type="search" id="mission-command-filter" placeholder="Search pages" data-mission-command-filter autocomplete="off">
+    <ul data-mission-command-results></ul>
+    <p role="status" data-mission-command-empty hidden>No matching pages.</p>
+  </dialog>
   <template id="workload-configuration-editor">
     <form class="mission-settings-form" hidden>
       <div class="mission-settings-fields">

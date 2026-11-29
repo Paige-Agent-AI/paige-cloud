@@ -19,7 +19,7 @@ import {
 import { ExecuteStatementCommand, RDSDataClient } from "@aws-sdk/client-rds-data";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { FetchError, JwksValidationError, JwtBaseError } from "aws-jwt-verify/error";
-import { createAccountHandler } from "./handler.mjs";
+import { createAccountHandler, parseProductDirectory } from "./handler.mjs";
 import { createPasswordSignIn } from "./cognito-sign-in.mjs";
 import { createWorkloadObservation, parseInspectionScope, parseInspectionRecoveryPoint } from "./workload-observation.mjs";
 
@@ -280,6 +280,7 @@ export const handler = createAccountHandler({
   consoleHtml: readFileSync(new URL("./mission-control.html", import.meta.url), "utf8"),
   evaluatorEmails: (CLOUD_EVALUATORS ?? "").split(",").filter(Boolean),
   enrollmentMode: CLOUD_ENROLLMENT_MODE,
+  productDirectory: parseProductDirectory(process.env.CLOUD_PRODUCT_DIRECTORY),
   identity: createCognitoIdentity({
     userPoolId: COGNITO_USER_POOL_ID, clientId: COGNITO_CLIENT_ID
   }),

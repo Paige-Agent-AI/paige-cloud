@@ -41,6 +41,11 @@ Parameters:
     Type: String
     MinLength: 1
     AllowedPattern: '(?!null$).+'
+  ProductDirectory:
+    Type: String
+    Default: ''
+    MaxLength: 2048
+    Description: Reviewed first-party launch destinations bound to one exact corporate organization. Empty disables launch links.
   EvaluatorApiEnabled:
     Type: String
     Default: 'false'
@@ -241,6 +246,7 @@ Resources:
       Environment:
         Variables:
           CLOUD_SITE_ORIGIN: !Ref SiteOrigin
+          CLOUD_PRODUCT_DIRECTORY: !Ref ProductDirectory
           CLOUD_EVALUATORS: !Ref EvaluatorEmails
           CLOUD_ENROLLMENT_MODE: !Ref EnrollmentMode
           CLOUD_EDGE_KEY: !Sub '{{resolve:secretsmanager:${EdgeSecretArn}:SecretString}}'

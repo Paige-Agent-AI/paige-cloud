@@ -267,6 +267,23 @@ const activeProject = find("[data-active-project]");
 const activeEnvironment = find("[data-active-environment]");
 const commandReady = Boolean(commandScope && activeProject && activeEnvironment && atlasReady && focusedProjectsReady &&
   getComputedStyle(workspace).getPropertyValue("--mission-command-center").trim() === "1");
+const productPanel = find("[data-product-directory]");
+const productDirectoryLink = find("[data-product-directory-link]");
+const productStatus = find("[data-product-launch-status]");
+const productList = find("[data-product-launch-list]");
+const commandDialog = find("[data-mission-command-dialog]");
+const commandFilter = find("[data-mission-command-filter]");
+const railSetup = find("[data-mission-setup-entry]");
+const catalogReady = Boolean(commandReady && productPanel && commandDialog &&
+  getComputedStyle(workspace).getPropertyValue("--mission-product-directory").trim() === "1");
+const missionCatalog = [
+  [["overview", "Mission Control"], ["organization", "Organizations & members"], ["projects", "Projects & applications"], ["environments", "Environments"], ["workspaces", "Workspaces", "Engineering workspace leases are unavailable here. Use Projects & applications to manage registered Cloud resources."]],
+  [["repositories", "Repository connections"], ["deployments", "Deployments"], ["infrastructure", "Infrastructure / compute"], ["domains", "Domains & Edge", "Domain management is unavailable in this workspace."]],
+  [["databases", "Databases", "Application database management is unavailable in this workspace."], ["storage", "Object storage", "Application object storage is unavailable in this workspace."], ["functions", "APIs & functions", "Function management is unavailable in this workspace."], ["events", "Events, queues & jobs", "Event and job management is unavailable in this workspace."], ["configuration", "Configuration"], ["secrets", "Secrets & credentials", "Vault-backed credential management is unavailable in this workspace."]],
+  [["execution", "Agent execution", "Agent execution is unavailable in this workspace."], ["observability", "Observability"], ["recovery", "Incidents & recovery", "Recovery controls are unavailable in this workspace. Use Deployments to review release evidence."], ["backups", "Backups & restore", "Application backup and restore is unavailable in this workspace."], ["usage", "Usage & costs", "Scoped resource and cost readback is unavailable in this workspace."]],
+  [["developer", "Developer Platform"], ["security", "Security & access", "Organization access management is unavailable in this workspace. Use Account & sessions for your own sign-in settings."], ["account", "Account & sessions"]]
+];
+const unavailablePages = new Map(missionCatalog.flat().filter(([, , state]) => state).map(([route, , state]) => [route, state]));
 const commandActivity = find("[data-command-activity]");
 const activityList = find("[data-activity-list]");
 const mapViewport = find("[data-map-viewport]");
@@ -285,13 +302,47 @@ let atlasApplication;
 let atlasFrame;
 const missionViews = {
   overview: ["Mission Control", ""],
-  ...(commandReady && { organization: ["Organizations", ""] }),
+  ...(commandReady && { organization: ["Organizations & members", "Manage organization details. Member administration is unavailable in this workspace."] }),
   projects: ["Projects", ""],
   infrastructure: ["Infrastructure", "Open a project to inspect a registered workload. Health is checked on demand for its bound environment."],
   deployments: ["Deployments", "Open a project to check the serving release for a bound workload."],
   configuration: ["Configuration", "Open an application environment to view its saved non-secret settings and check what the workload consumed."],
-  ...(developerReady && { developer: ["Developer Platform", ""] })
+  ...(developerReady && { developer: ["Developer Platform", ""] }),
+  ...(catalogReady && { products: ["Products", ""] }),
+  ...(catalogReady && Object.fromEntries(missionCatalog.flat().filter(([route, , state]) => state ||
+    ["environments", "repositories", "observability"].includes(route)).map(([route, label]) => [route, [label, ""]])))
 };
+
+function renderProducts(projects = [], loading = false) {
+  if (!catalogReady) return;
+  const entries = projects.filter(project => project.standalone);
+  productStatus.textContent = loading ? "Checking your product destinations…" : entries.length ? "" : "No standalone products are available to your account in this organization.";
+  productList.replaceChildren(...entries.map(project => {
+    const row = document.createElement("li");
+    const name = document.createElement("strong");
+    const manage = document.createElement("a");
+    name.textContent = project.name;
+    if (project.standalone.url) {
+      const launch = document.createElement("a");
+      launch.href = project.standalone.url;
+      launch.className = "button button-dark";
+      launch.target = "_blank";
+      launch.rel = "noopener noreferrer";
+      launch.textContent = `Open ${project.name}`;
+      launch.setAttribute("aria-label", `Open ${project.name} in a new tab`);
+      row.append(name, launch);
+    } else {
+      const unavailable = document.createElement("span");
+      unavailable.textContent = "No verified launch destination";
+      row.append(name, unavailable);
+    }
+    manage.href = projectWorkspaceHash(organizationControl.value, project.id);
+    manage.textContent = "Manage Cloud project";
+    manage.setAttribute("aria-label", `Manage ${project.name} Cloud project`);
+    row.append(manage);
+    return row;
+  }));
+}
 
 function projectWorkspaceHash(organization, project) {
   return `#projects/${encodeURIComponent(organization)}/${encodeURIComponent(project)}`;
@@ -692,6 +743,8 @@ function drawAtlasLinks() {
 
 function paintAtlas(organization, projects = [], registryPath, revision, project, applications = []) {
   if (!atlasReady) return;
+  missionAtlas.classList.remove("mission-environment-map");
+  if (catalogReady) find(".mission-topology-lanes").hidden = true;
   missionAtlas.hidden = !organization;
   const records = project ? applications : projects;
   const kind = project ? "application" : "project";
@@ -789,6 +842,8 @@ function paintReleaseTrail() {
 }
 
 function paintEnvironmentAtlas({ application, environment }) {
+  missionAtlas.classList.add("mission-environment-map");
+  if (catalogReady) find(".mission-topology-lanes").hidden = false;
   const key = environmentKey(application.id, environment);
   const result = mapObservations.get(key);
   const saved = mapSavedConfigurations.get(key);
@@ -986,6 +1041,75 @@ if (commandReady) {
   });
 }
 
+if (catalogReady) {
+  const pageLink = (route, label) => {
+    const link = document.createElement("a");
+    link.href = route === "account" ? "/account" : `#${route}`;
+    link.textContent = label;
+    return link;
+  };
+  const groups = [...missionNavigation.querySelectorAll(".mission-nav-group")];
+  for (const [index, pages] of missionCatalog.entries()) {
+    const group = groups[index];
+    group.hidden = false;
+    for (const [route, label] of pages) {
+      const existing = [...missionNavigation.querySelectorAll("a")].find(link => link.hash === `#${route}` ||
+        (route === "account" && link.getAttribute("href") === "/account"));
+      const link = existing ?? pageLink(route, label);
+      if (route !== "account") link.dataset.missionRoute = route;
+      link.textContent = label;
+      group.append(link);
+    }
+  }
+  const results = find("[data-mission-command-results]");
+  function filterPages() {
+    const query = commandFilter.value.trim().toLowerCase();
+    const matches = missionCatalog.flat().filter(([, label]) => label.toLowerCase().includes(query));
+    results.replaceChildren(...matches.map(([route, label, state]) => {
+      const row = document.createElement("li");
+      const link = pageLink(route, label);
+      link.addEventListener("click", () => commandDialog.close());
+      row.append(link);
+      if (state) {
+        const unavailable = document.createElement("span");
+        unavailable.textContent = "Unavailable";
+        row.append(unavailable);
+      }
+      return row;
+    }));
+    find("[data-mission-command-empty]").hidden = matches.length > 0;
+  }
+  function openCommands() {
+    if (workspaceClosed || commandScope.hidden || commandDialog.open) return;
+    commandFilter.value = "";
+    filterPages();
+    commandDialog.showModal();
+    commandFilter.focus();
+  }
+  commandFilter.addEventListener("input", filterPages);
+  commandDialog.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    commandDialog.close();
+  });
+  for (const button of document.querySelectorAll("[data-mission-command]")) {
+    button.hidden = false;
+    button.addEventListener("click", openCommands);
+  }
+  document.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !commandScope.hidden) {
+      event.preventDefault();
+      openCommands();
+    }
+  });
+  find("[data-mission-rail-tools]").hidden = false;
+  railSetup.addEventListener("click", () => {
+    if (!setupPanel.hidden) commandSetup.click();
+    else if (location.hash === "#projects") missionHeading.focus();
+    else location.hash = "projects";
+  });
+}
+
 async function loadDeveloperReference() {
   const revision = ++developerRevision;
   const current = () => !workspaceClosed && revision === developerRevision && !developerPage.hidden;
@@ -1099,7 +1223,14 @@ function renderMissionRoute(moveFocus = false) {
   legacyAtlasNavigation = undefined;
   const [label, description] = targetProject ? ["Project workspace", ""] : missionViews[view];
   workspace.dataset.missionView = view;
-  if (commandReady) commandActivity.hidden = view !== "overview" && view !== "project";
+  if (catalogReady) {
+    productPanel.hidden = view !== "products";
+    const capability = find("[data-mission-capability]");
+    const unavailable = unavailablePages.get(view);
+    capability.hidden = !unavailable;
+    find("[data-mission-capability-state]").textContent = unavailable ?? "";
+  }
+  if (commandReady) commandActivity.hidden = !["overview", "project", "observability"].includes(view);
   if (view !== "overview") resetAtlasInspector("Select a project to see its applications and environments.");
   else drawAtlasLinks();
   missionHeading.textContent = label;
@@ -1132,6 +1263,7 @@ function renderMissionRoute(moveFocus = false) {
     void loadProjects(undefined, "", undefined, undefined, targetProject);
     return;
   }
+  if (catalogReady && view === "products") void loadProjects();
   if (view === "deployments" && releaseTarget?.organization === organizationControl.value) {
     void loadProjects(releaseTarget.project, "", { ...releaseTarget, routeRevision });
   }
@@ -1154,6 +1286,12 @@ function clearWorkspace() {
   resetProjectSetup();
   clearObservedAttention();
   paintAtlas();
+  renderProducts();
+  if (catalogReady) {
+    productDirectoryLink.hidden = true;
+    for (const button of document.querySelectorAll("[data-mission-command]")) button.hidden = true;
+    if (commandDialog.open) commandDialog.close();
+  }
   clearCommandActivity();
   showWorkspaceChoices();
   if (commandReady) commandScope.hidden = true;
@@ -1663,7 +1801,7 @@ function repositoryBindingPanel(app, applicationsPath, projectGeneration) {
   const label = document.createElement("label");
   const picker = document.createElement("select");
   panel.className = "environment-settings";
-  panel.dataset.missionFeature = "registry";
+  panel.dataset.missionFeature = catalogReady ? "repository" : "registry";
   title.textContent = "Repository binding";
   status.setAttribute("role", "status");
   label.className = "organization-picker";
@@ -1929,6 +2067,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   showEnvironmentChoices();
   mapProject = undefined;
   if (commandReady) commandSetup.hidden = true;
+  if (catalogReady) railSetup.textContent = "Choose a project";
   const focusWasInSetup = setupPanel?.contains(document.activeElement);
   if (focused) {
     missionHeading.textContent = "Project workspace";
@@ -1938,6 +2077,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   resetProjectSetup();
   const organization = organizationControl.value;
   const selected = activeOrganization();
+  renderProducts([], Boolean(organization));
   paintAtlas(selected);
   resetEditor(projectEditor);
   resetEditor(organizationEditor, selected?.name);
@@ -1964,6 +2104,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
     const projects = await readRegistryList(path);
     if (revision !== projectRevision) return;
     showWorkspaceChoices(projects, focused?.project);
+    renderProducts(projects);
     if (focused) {
       const project = projects.find(entry => entry.id === focused.project);
       if (!project) {
@@ -1978,6 +2119,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       projectList.replaceChildren(renderProject(project, path, revision, undefined, true));
       if (project.role === "owner") openProjectSetup(project, selected, path);
       if (commandReady) commandSetup.hidden = setupPanel.hidden;
+      if (catalogReady && !setupPanel.hidden) railSetup.textContent = "Set up an app";
       return;
     }
     const rows = projects.map(project => renderProject(project, path, revision,
@@ -2012,6 +2154,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
     }
   } catch (error) {
     if (revision !== projectRevision) return;
+    if (catalogReady) productStatus.textContent = "Product destinations could not be loaded for this organization.";
     if (error.status === 401) {
       clearWorkspace();
       location.replace("/sign-in");
@@ -2054,7 +2197,7 @@ function renderOrganizations(records, selectedId) {
     new Option(organization.name, organization.id)));
   if (selectedId) organizationControl.value = selectedId;
   find("[data-organization-picker]").hidden = !organizations.length;
-  if (!projectWorkspaceRoute()) void loadProjects();
+  if (!projectWorkspaceRoute() && !(catalogReady && location.hash === "#products")) void loadProjects();
 }
 
 organizationControl?.addEventListener("change", () => {
@@ -2098,6 +2241,7 @@ async function showWorkspace() {
   }
   find("[data-account-content]").hidden = false;
   if (commandReady) commandScope.hidden = false;
+  if (catalogReady) productDirectoryLink.hidden = false;
   setMissionMenu(false);
   status.textContent = "";
 }

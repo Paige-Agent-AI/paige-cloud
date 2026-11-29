@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { developerCapabilities, developerCapabilitiesPath } from "./developer-capabilities.mjs";
+import { corporateProducts } from "./corporate-products.mjs";
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
@@ -116,8 +117,32 @@ function requireResourceId(value) {
   return value;
 }
 
+export function parseProductDirectory(value) {
+  if (!value || value.length > 2048) return undefined;
+  try {
+    const { organization, destinations } = JSON.parse(value);
+    if (typeof organization !== "string" || !uuid.test(organization) ||
+        !destinations || Array.isArray(destinations) || typeof destinations !== "object") return undefined;
+    const pairs = Object.entries(destinations);
+    const releases = new Map();
+    for (const [id, address] of pairs) {
+      if (!Object.hasOwn(corporateProducts, id)) return undefined;
+      if (address === null) { releases.set(id, null); continue; }
+      if (typeof address !== "string" || address.length > 250) return undefined;
+      const url = new URL(address);
+      if (url.protocol !== "https:" || url.port || url.username || url.password || url.search || url.hash || isIP(url.hostname) ||
+          /\.(?:local|localhost|internal)$/.test(url.hostname) ||
+          !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(url.hostname)) return undefined;
+      releases.set(id, url.href);
+    }
+    return { organization: organization.toLowerCase(), destinations: releases };
+  } catch {
+    return undefined;
+  }
+}
+
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
-  enrollmentMode = "evaluator-only" }) {
+  enrollmentMode = "evaluator-only", productDirectory }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
   if (typeof edgeKey !== "string" || Buffer.byteLength(edgeKey) < 32) throw new Error("A private edge key is required");
@@ -210,6 +235,11 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
           ...(workloadObservation.releasesAvailable && { releaseInventoryEnvironment: environment })
         } : record;
       });
+    }
+    if (method === "GET" && !project && organization.toLowerCase() === productDirectory?.organization) {
+      result = result.map(record => productDirectory.destinations.has(record.id) ? {
+        ...record, standalone: { url: productDirectory.destinations.get(record.id) }
+      } : record);
     }
     return reply(200, result);
   }

@@ -467,3 +467,53 @@
 @media (max-width: 375px) {
   .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-header { flex-wrap: wrap; }
 }
+
+.mission-surface .account-workspace { --mission-product-directory: 1; }
+.mission-toolbar-link, .mission-command-launch, .mission-rail-tools > :last-child {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding-inline: 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: #13253a;
+  text-decoration: none;
+}
+.mission-command-launch kbd { margin-inline-start: 0.35rem; font-size: 0.75em; color: var(--ink-muted); }
+.mission-rail-tools { display: grid; gap: 0.55rem; margin-bottom: 1.15rem; }
+.mission-surface:has([data-mission-rail-tools]:not([hidden])) .account-rail { align-self: start; position: sticky; top: 0; max-height: 100dvh; overflow-y: auto; }
+.mission-surface:has([data-mission-rail-tools]:not([hidden])) .mission-nav-group { padding-block-end: 0.6rem; border-block-end: 1px solid var(--line); }
+.mission-surface:has([data-mission-rail-tools]:not([hidden])) .mission-nav-group + .mission-nav-group { margin-top: 0.7rem; }
+.mission-topology-lanes { display: none; }
+.mission-environment-map .mission-topology-lanes { position: absolute; inset: 1.5rem 1rem auto; display: grid; grid-template-columns: repeat(3, 1fr); pointer-events: none; text-align: center; color: var(--ink-muted); font-size: 0.72rem; text-transform: uppercase; }
+.mission-map-as-list .mission-topology-lanes { display: none; }
+.mission-command-dialog { width: min(36rem, calc(100% - 1.5rem)); max-height: min(36rem, 85dvh); padding: 1rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--white); color: inherit; }
+.mission-command-dialog::backdrop { background: #050b14b8; }
+.mission-command-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; margin-bottom: 0.65rem; }
+.mission-command-dialog h2 { font-size: 1rem; }
+.mission-command-dialog header form { margin: 0; }
+.mission-command-dialog header button { min-height: 2.75rem; }
+.mission-command-dialog ul, .mission-products ul { padding: 0; margin: 0.7rem 0 0; list-style: none; }
+.mission-command-dialog li, .mission-products li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1rem; padding-block: 0.35rem; border-bottom: 1px solid var(--line); }
+.mission-command-dialog li a, .mission-products li > a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.mission-command-dialog li span, .mission-products li span { color: var(--ink-muted); font-size: 0.85rem; }
+.mission-products li > strong { flex-basis: 11rem; }
+.mission-products li > a:last-child { color: var(--orb-gold); }
+[data-mission-view="products"] :is(.mission-organization, #projects, .account-facts),
+[data-mission-view]:has([data-mission-capability]:not([hidden])) :is(.mission-organization, #projects, .account-facts),
+[data-mission-view]:is([data-mission-view="environments"], [data-mission-view="repositories"], [data-mission-view="observability"]) :is(.mission-organization, .account-facts),
+[data-mission-view="repositories"] [data-mission-feature]:not([data-mission-feature="repository"]),
+[data-mission-view="environments"] [data-mission-feature]:not([data-mission-feature="configuration"]),
+[data-mission-view="observability"] [data-mission-feature]:not([data-mission-feature="observation"]) { display: none; }
+[data-mission-view]:not(:is([data-mission-view="overview"], [data-mission-view="projects"], [data-mission-view="repositories"])) [data-mission-feature="repository"] { display: none; }
+@media (min-width: 900px) and (max-width: 1080px) {
+  .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-layout { grid-template-columns: minmax(0, 1fr) minmax(12rem, 25%); }
+  .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-detail { border-inline-start: 1px solid var(--atlas-line); border-block-start: 0; }
+}
+@media (max-width: 760px) {
+  .mission-rail-tools { grid-column: 1 / -1; margin-bottom: 0.25rem; }
+  .mission-surface:has([data-mission-rail-tools]:not([hidden])) .account-rail { position: static; max-height: 60dvh; }
+  .mission-command-launch, .mission-environment-map .mission-topology-lanes { display: none; }
+  .mission-header-actions { flex-wrap: wrap; }
+}
