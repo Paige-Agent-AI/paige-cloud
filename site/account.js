@@ -248,7 +248,20 @@ const missionObservation = find("[data-mission-observation]");
 const missionObservationLink = find("[data-mission-observation-link]");
 let attentionScope;
 let pendingReleaseEvidence;
+let pendingAtlasNavigation;
 let missionRouteRevision = 0;
+const missionAtlas = find("[data-mission-atlas]");
+const atlasStatus = find("[data-atlas-status]");
+const atlasApps = find("[data-atlas-apps]");
+const atlasOpen = find("[data-atlas-open]");
+const atlasRetry = find("[data-atlas-retry]");
+const atlasSelection = find("[data-atlas-selection]");
+const atlasLinks = find("[data-atlas-links]");
+const atlasReady = Boolean(missionViewsReady && missionAtlas &&
+  getComputedStyle(workspace).getPropertyValue("--mission-workspace-map").trim() === "1");
+let atlasRead = 0;
+let atlasProject;
+let atlasFrame;
 const missionViews = {
   overview: ["Mission Control", ""],
   projects: ["Projects", ""],
@@ -257,6 +270,166 @@ const missionViews = {
   configuration: ["Configuration", "Open an application environment to view its saved non-secret settings and check what the workload consumed."],
   ...(developerReady && { developer: ["Developer Platform", ""] })
 };
+
+function resetAtlasInspector(message = "") {
+  if (!atlasReady) return;
+  atlasRead++;
+  atlasProject = undefined;
+  atlasSelection.textContent = "Project scope";
+  atlasStatus.textContent = message;
+  atlasApps.replaceChildren();
+  atlasOpen.hidden = true;
+  atlasRetry.hidden = true;
+  for (const button of missionAtlas.querySelectorAll("[aria-pressed]")) button.setAttribute("aria-pressed", "false");
+}
+
+function drawAtlasLinks() {
+  if (!atlasReady || !atlasLinks) return;
+  cancelAnimationFrame(atlasFrame);
+  atlasFrame = requestAnimationFrame(() => {
+    const board = atlasLinks.getBoundingClientRect();
+    if (!board.width || !board.height) return;
+    const density = Math.min(window.devicePixelRatio || 1, 2);
+    atlasLinks.width = Math.round(board.width * density);
+    atlasLinks.height = Math.round(board.height * density);
+    const context = atlasLinks.getContext("2d");
+    if (!context) return;
+    context.scale(density, density);
+    const hub = find(".mission-atlas-hub").getBoundingClientRect();
+    const compact = matchMedia("(max-width: 550px)").matches;
+    for (const lane of missionAtlas.querySelectorAll("[data-atlas-projects]")) {
+      const start = lane.dataset.atlasProjects === "start";
+      const clip = lane.getBoundingClientRect();
+      for (const button of lane.querySelectorAll("button")) {
+        const node = button.getBoundingClientRect();
+        const middle = node.top + node.height / 2;
+        if (middle < clip.top || middle > clip.bottom) continue;
+        const fromX = (compact ? hub.left + hub.width / 2 : start ? hub.left : hub.right) - board.left;
+        const fromY = (compact ? hub.bottom : hub.top + hub.height / 2) - board.top;
+        const toX = (start ? node.right : node.left) - board.left;
+        const toY = middle - board.top;
+        const bend = compact ? fromX : (fromX + toX) / 2;
+        const selected = button.getAttribute("aria-pressed") === "true";
+        context.strokeStyle = selected ? "#f0c579" : "#52647b";
+        context.lineWidth = selected ? 2 : 1;
+        context.beginPath();
+        context.moveTo(fromX, fromY);
+        context.lineTo(bend, fromY);
+        context.lineTo(bend, toY);
+        context.lineTo(toX, toY);
+        context.stroke();
+      }
+    }
+  });
+}
+
+function paintAtlas(organization, projects = [], registryPath, revision) {
+  if (!atlasReady) return;
+  missionAtlas.hidden = !organization;
+  workspace.classList.toggle("mission-atlas-populated", projects.length > 0);
+  find("[data-atlas-organization]").textContent = organization?.name ?? "";
+  find("[data-atlas-count]").textContent = registryPath ? `${projects.length} ${projects.length === 1 ? "project" : "projects"}` : "";
+  find("[data-atlas-list]").hidden = !projects.length;
+  resetAtlasInspector(organization ? registryPath
+    ? (projects.length ? "Select a project to see its applications and environments." : "No projects are registered in this scope.")
+    : "Checking available projects…" : "");
+  const split = Math.ceil(projects.length / 2);
+  for (const [lane, records] of [["start", projects.slice(0, split)], ["end", projects.slice(split)]]) {
+    const list = find(`[data-atlas-projects="${lane}"]`);
+    list.replaceChildren(...records.map(project => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      const name = document.createElement("strong");
+      const role = document.createElement("small");
+      button.type = "button";
+      button.setAttribute("aria-pressed", "false");
+      name.textContent = project.name;
+      role.textContent = project.role;
+      button.append(name, role);
+      button.addEventListener("click", () => {
+        void selectAtlasProject({ project, organization: organization.id, registryPath, revision, button });
+      });
+      item.append(button);
+      return item;
+    }));
+  }
+  drawAtlasLinks();
+}
+
+async function selectAtlasProject(selection) {
+  if (workspaceClosed || workspace.dataset.missionView !== "overview" ||
+      selection.revision !== projectRevision || selection.organization !== organizationControl.value) return;
+  resetAtlasInspector("Loading applications…");
+  const read = atlasRead;
+  const current = () => read === atlasRead && !workspaceClosed &&
+    workspace.dataset.missionView === "overview" && selection.revision === projectRevision &&
+    selection.organization === organizationControl.value;
+  atlasProject = selection;
+  selection.button.setAttribute("aria-pressed", "true");
+  drawAtlasLinks();
+  atlasSelection.textContent = selection.project.name;
+  try {
+    const records = await readRegistryList(`${selection.registryPath}/${encodeURIComponent(selection.project.id)}/applications`);
+    if (!current()) return;
+    atlasApps.replaceChildren(...records.map(app => {
+      if (typeof app.name !== "string" || !Array.isArray(app.environments) ||
+          !app.environments.every(environment => typeof environment === "string")) throw new Error("Invalid application record");
+      const item = document.createElement("li");
+      const label = document.createElement("strong");
+      const environments = document.createElement("ul");
+      environments.setAttribute("aria-label", "Registered environments");
+      label.textContent = app.name;
+      for (const environment of app.environments) {
+        const target = document.createElement("li");
+        target.textContent = environment;
+        environments.append(target);
+      }
+      if (!app.environments.length) {
+        const empty = document.createElement("li");
+        empty.textContent = "No registered environments";
+        environments.append(empty);
+      }
+      item.append(label, environments);
+      return item;
+    }));
+    atlasStatus.textContent = records.length ? `${records.length} ${records.length === 1 ? "application" : "applications"} registered` : "No applications registered.";
+    atlasOpen.hidden = false;
+  } catch (error) {
+    if (!current()) return;
+    if (error.status === 401) {
+      clearWorkspace();
+      location.replace("/sign-in");
+      return;
+    }
+    if (error.status === 404) {
+      void loadProjects(undefined, "Project access changed. The registry has been refreshed.");
+      return;
+    }
+    atlasStatus.textContent = "The application registry could not be reached.";
+    atlasRetry.hidden = false;
+  }
+}
+
+atlasRetry?.addEventListener("click", () => {
+  if (atlasProject) {
+    atlasProject.button.focus();
+    void selectAtlasProject(atlasProject);
+  }
+});
+
+atlasOpen?.addEventListener("click", () => {
+  if (!atlasProject || atlasProject.revision !== projectRevision || atlasProject.organization !== organizationControl.value) return;
+  pendingAtlasNavigation = { project: atlasProject.project.id, organization: atlasProject.organization };
+  location.hash = "projects";
+});
+
+if (atlasReady && atlasLinks) {
+  const atlasResize = new ResizeObserver(drawAtlasLinks);
+  atlasResize.observe(atlasLinks);
+  for (const lane of missionAtlas.querySelectorAll("[data-atlas-projects]")) {
+    lane.addEventListener("scroll", drawAtlasLinks, { passive: true });
+  }
+}
 
 async function loadDeveloperReference() {
   const revision = ++developerRevision;
@@ -310,12 +483,20 @@ function setMissionMenu(open, enabled = true) {
   missionNavigation.hidden = !enabled || (compact && !open);
 }
 
+function positionObservedAttention(prioritize) {
+  if (!atlasReady) return;
+  const overview = find("[data-mission-overview]");
+  if (prioritize && missionAtlas.nextElementSibling === overview) missionAtlas.before(overview);
+  if (!prioritize && overview.nextElementSibling === missionAtlas) missionAtlas.after(overview);
+}
+
 function clearObservedAttention(scope) {
   if (!missionObservation || (scope && scope !== attentionScope)) return;
   missionObservation.hidden = true;
   for (const field of missionObservation.querySelectorAll("strong, p:not(:has(time)), time")) field.replaceChildren();
   missionObservation.querySelector("time").removeAttribute("datetime");
   attentionScope = undefined;
+  positionObservedAttention(false);
 }
 
 function reportObservedAttention(scope, result) {
@@ -337,6 +518,7 @@ function reportObservedAttention(scope, result) {
   missionObservationLink.hidden = !scope.canReadReleases;
   attentionScope = scope;
   missionObservation.hidden = false;
+  positionObservedAttention(true);
 }
 
 missionObservationLink?.addEventListener("click", event => {
@@ -354,9 +536,13 @@ function renderMissionRoute(moveFocus = false) {
   const view = Object.hasOwn(missionViews, requested) ? requested : "overview";
   const routeRevision = ++missionRouteRevision;
   const releaseTarget = pendingReleaseEvidence;
+  const atlasTarget = pendingAtlasNavigation;
   pendingReleaseEvidence = undefined;
+  pendingAtlasNavigation = undefined;
   const [label, description] = missionViews[view];
   workspace.dataset.missionView = view;
+  if (view !== "overview") resetAtlasInspector("Select a project to see its applications and environments.");
+  else drawAtlasLinks();
   missionHeading.textContent = label;
   document.title = `${label} · PAIGE Cloud`;
   const intro = find("[data-mission-description]");
@@ -382,6 +568,9 @@ function renderMissionRoute(moveFocus = false) {
   if (view === "deployments" && releaseTarget?.organization === organizationControl.value) {
     void loadProjects(releaseTarget.project, "", { ...releaseTarget, routeRevision });
   }
+  if (view === "projects" && atlasTarget?.organization === organizationControl.value) {
+    void loadProjects(atlasTarget.project, "", undefined, { ...atlasTarget, routeRevision });
+  }
 }
 
 function isReleaseNavigationCurrent(target) {
@@ -393,7 +582,9 @@ function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
   pendingReleaseEvidence = undefined;
+  pendingAtlasNavigation = undefined;
   clearObservedAttention();
+  paintAtlas();
   setMissionMenu(false, false);
   projectRevision++;
   developerRevision++;
@@ -1080,11 +1271,12 @@ function showMissionScope(organization, message, action = "") {
   if (overview) overview.hidden = false;
 }
 
-async function loadProjects(openProject, announcement = "", releaseTarget) {
+async function loadProjects(openProject, announcement = "", releaseTarget, atlasTarget) {
   const revision = ++projectRevision;
   clearObservedAttention();
   const organization = organizationControl.value;
   const selected = activeOrganization();
+  paintAtlas(selected);
   resetEditor(projectEditor);
   resetEditor(organizationEditor, selected?.name);
   if (organizationEditor) {
@@ -1107,6 +1299,8 @@ async function loadProjects(openProject, announcement = "", releaseTarget) {
     const rows = projects.map(project => renderProject(project, path, revision,
       project.id === openProject ? releaseTarget : undefined));
     projectList.replaceChildren(...rows);
+    paintAtlas(selected, projects, path, revision);
+    if (atlasReady && announcement) atlasStatus.textContent = announcement;
     projectStatus.textContent = announcement || (projects.length ? "" : "No projects are available in this organization.");
     showMissionScope(selected, projects.length
       ? "Workload checks run on demand. Open Infrastructure to check an environment."
@@ -1123,9 +1317,11 @@ async function loadProjects(openProject, announcement = "", releaseTarget) {
     }
     const target = rows[projects.findIndex(project => project.id === openProject)]?.querySelector("details");
     if (releaseTarget && !isReleaseNavigationCurrent(releaseTarget)) return;
+    if (atlasTarget && (atlasTarget.routeRevision !== missionRouteRevision || location.hash !== "#projects" ||
+        atlasTarget.organization !== organizationControl.value)) return;
     if (target) {
       target.open = true;
-      if (!releaseTarget) target.querySelector("summary").focus();
+      if (!releaseTarget && (!atlasTarget || document.activeElement === missionHeading)) target.querySelector("summary").focus();
     } else if (releaseTarget) {
       projectStatus.textContent = "Release evidence is unavailable in your current scope.";
     }
@@ -1138,6 +1334,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget) {
       projectStatus.textContent = error.status === 404 ? "This organization is no longer available to you."
         : `${announcement ? announcement + " " : ""}Projects are temporarily unavailable.`;
       projectRetry.hidden = error.status === 404;
+      if (atlasReady) atlasStatus.textContent = "Projects are unavailable for this organization.";
       showMissionScope(selected, error.status === 404
         ? "This organization is no longer available to you."
         : "The project registry could not be reached. Retry from Projects.", error.status === 404 ? "" : "Open projects");
