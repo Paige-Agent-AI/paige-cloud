@@ -14,6 +14,16 @@
   <a class="skip" href="#account-main">Skip to workspace</a>
   <header class="account-header">
     <a class="brand" href="/" aria-label="PAIGE Cloud home"><img src="/cloud-bracket.svg" alt=""><strong>PAIGE Cloud</strong></a>
+    <div class="mission-header-scope" data-command-scope hidden>
+      <label class="mission-scope-picker" data-workspace-picker hidden>
+        <span class="mission-sr-only">Workspace</span>
+        <select data-active-project disabled><option value="">All workspaces</option></select>
+      </label>
+      <label class="mission-scope-picker" data-environment-picker hidden>
+        <span class="mission-sr-only">Environment</span>
+        <select data-active-environment disabled><option value="">All environments</option></select>
+      </label>
+    </div>
     <div class="mission-header-actions">
       <button class="plain-button" type="button" aria-controls="mission-navigation" aria-expanded="false" data-mission-menu hidden>Menu</button>
       <button class="plain-button" type="button" data-sign-out>Sign out</button>
@@ -21,12 +31,16 @@
   </header>
   <div class="account-shell">
     <nav class="account-rail" id="mission-navigation" aria-label="Mission Control">
-      <div class="mission-nav-group" role="group" aria-label="Operate">
-        <p aria-hidden="true">Operate</p>
+      <div class="mission-nav-group" role="group" aria-label="Workspace">
+        <p aria-hidden="true">Workspace</p>
         <a href="/mission-control#overview" data-mission-route="overview" aria-current="page">Mission Control</a>
-        <a href="/mission-control#projects" data-project-link data-mission-route="projects" hidden>Projects</a>
-        <a href="/mission-control#infrastructure" data-mission-route="infrastructure" hidden>Infrastructure</a>
+        <a href="/mission-control#projects" data-project-link data-mission-route="projects" hidden>Projects &amp; applications</a>
+        <a href="/mission-control#organization" data-command-organization hidden>Organizations</a>
+      </div>
+      <div class="mission-nav-group" role="group" aria-label="Build and ship">
+        <p aria-hidden="true">Build &amp; Ship</p>
         <a href="/mission-control#deployments" data-mission-route="deployments" hidden>Deployments</a>
+        <a href="/mission-control#infrastructure" data-mission-route="infrastructure" hidden>Infrastructure / compute</a>
         <a href="/mission-control#configuration" data-mission-route="configuration" hidden>Configuration</a>
       </div>
       <div class="mission-nav-group" role="group" aria-label="Manage">
@@ -42,6 +56,7 @@
           <a class="mission-back" href="#projects" data-project-back hidden>All projects</a>
           <span data-mission-scope hidden></span>
           <h1 data-mission-heading tabindex="-1">Mission Control</h1>
+          <button class="button button-dark mission-setup-entry" type="button" data-command-setup hidden>Set up an app</button>
           <label class="mission-scope-picker" data-organization-picker hidden>
             <span>Organization</span>
             <select data-active-organization></select>
@@ -49,26 +64,38 @@
         </div>
         <p class="mission-description" data-mission-description hidden></p>
         <section class="mission-atlas" aria-labelledby="mission-atlas-heading" data-mission-atlas hidden>
-          <header class="mission-atlas-header">
-            <h2 id="mission-atlas-heading">Workspace map</h2>
-            <div class="mission-atlas-meta">
-              <span data-atlas-count></span>
-              <a href="#projects" data-atlas-list hidden>Project list</a>
-            </div>
-          </header>
           <div class="mission-atlas-layout">
-            <div class="mission-atlas-board">
-              <canvas data-atlas-links aria-hidden="true"></canvas>
-              <ul class="mission-atlas-projects" data-atlas-projects="start" aria-label="Project nodes"></ul>
-              <div class="mission-atlas-hub">
-                <img src="/cloud-bracket.svg" alt="" width="42" height="26">
-                <strong data-atlas-organization></strong>
-                <span>Organization</span>
+            <div class="mission-atlas-map">
+              <header class="mission-atlas-header">
+                <div><h2 id="mission-atlas-heading">Infrastructure map</h2><span class="mission-atlas-meta" data-atlas-count></span></div>
+                <div class="mission-map-tools" data-map-tools hidden>
+                  <button type="button" class="plain-button" data-map-zoom="out" aria-label="Zoom out">−</button>
+                  <output data-map-scale aria-label="Map zoom">100%</output>
+                  <button type="button" class="plain-button" data-map-zoom="in" aria-label="Zoom in">+</button>
+                  <button type="button" class="plain-button" data-map-zoom="fit">Fit</button>
+                </div>
+                <a href="#projects" data-atlas-list hidden>Project list</a>
+              </header>
+              <div class="mission-atlas-viewport" data-map-viewport>
+                <div class="mission-atlas-board">
+                  <canvas data-atlas-links aria-hidden="true"></canvas>
+                  <ul class="mission-atlas-projects" data-atlas-projects="start" aria-label="Project nodes"></ul>
+                  <div class="mission-atlas-hub">
+                    <img src="/cloud-bracket.svg" alt="" width="42" height="26">
+                    <strong data-atlas-organization></strong>
+                    <span data-atlas-kind>Organization</span>
+                  </div>
+                  <ul class="mission-atlas-projects" data-atlas-projects="end" aria-label="More project nodes"></ul>
+                </div>
               </div>
-              <ul class="mission-atlas-projects" data-atlas-projects="end" aria-label="More project nodes"></ul>
+              <footer class="mission-atlas-footer" data-map-footer hidden>
+                <span>Registered relationships</span>
+                <button type="button" class="plain-button" data-map-list aria-pressed="false">List view</button>
+              </footer>
             </div>
             <section class="mission-atlas-detail" aria-labelledby="mission-atlas-detail-heading">
-              <h3 id="mission-atlas-detail-heading" data-atlas-selection>Project scope</h3>
+              <h3 id="mission-atlas-detail-heading">Resource inspector</h3>
+              <p class="mission-inspector-selection" data-atlas-selection>Project scope</p>
               <p data-atlas-status role="status"></p>
               <ul class="mission-atlas-apps" data-atlas-apps aria-label="Registered applications"></ul>
               <div class="mission-atlas-actions">
@@ -77,6 +104,17 @@
               </div>
             </section>
           </div>
+        </section>
+        <section class="mission-panel mission-activity" aria-labelledby="mission-activity-heading" data-command-activity hidden>
+          <h2 id="mission-activity-heading">Activity</h2>
+          <div class="mission-panel-body" role="status">
+            <p data-activity-empty>No workload checks in this view yet.</p>
+            <ol data-activity-list></ol>
+          </div>
+        </section>
+        <section class="mission-release-trail" aria-labelledby="mission-release-trail-heading" data-command-trail hidden>
+          <h2 id="mission-release-trail-heading">Release trail</h2>
+          <dl data-command-trail-facts></dl>
         </section>
         <div class="mission-overview" data-mission-overview hidden>
           <section class="mission-panel" aria-labelledby="attention-heading">
