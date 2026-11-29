@@ -47,6 +47,36 @@
           </label>
         </div>
         <p class="mission-description" data-mission-description hidden></p>
+        <section class="mission-atlas" aria-labelledby="mission-atlas-heading" data-mission-atlas hidden>
+          <header class="mission-atlas-header">
+            <h2 id="mission-atlas-heading">Workspace map</h2>
+            <div class="mission-atlas-meta">
+              <span data-atlas-count></span>
+              <a href="#projects" data-atlas-list hidden>Project list</a>
+            </div>
+          </header>
+          <div class="mission-atlas-layout">
+            <div class="mission-atlas-board">
+              <canvas data-atlas-links aria-hidden="true"></canvas>
+              <ul class="mission-atlas-projects" data-atlas-projects="start" aria-label="Project nodes"></ul>
+              <div class="mission-atlas-hub">
+                <img src="/cloud-bracket.svg" alt="" width="42" height="26">
+                <strong data-atlas-organization></strong>
+                <span>Organization</span>
+              </div>
+              <ul class="mission-atlas-projects" data-atlas-projects="end" aria-label="More project nodes"></ul>
+            </div>
+            <section class="mission-atlas-detail" aria-labelledby="mission-atlas-detail-heading">
+              <h3 id="mission-atlas-detail-heading" data-atlas-selection>Project scope</h3>
+              <p data-atlas-status role="status"></p>
+              <ul class="mission-atlas-apps" data-atlas-apps aria-label="Registered applications"></ul>
+              <div class="mission-atlas-actions">
+                <button class="button button-dark" type="button" data-atlas-open hidden>Open project</button>
+                <button class="plain-button" type="button" data-atlas-retry hidden>Retry</button>
+              </div>
+            </section>
+          </div>
+        </section>
         <div class="mission-overview" data-mission-overview hidden>
           <section class="mission-panel" aria-labelledby="attention-heading">
             <h2 id="attention-heading">Needs your attention</h2>
