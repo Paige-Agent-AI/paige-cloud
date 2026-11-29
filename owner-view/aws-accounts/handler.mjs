@@ -241,13 +241,23 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, result);
   }
 
+  async function requireObservedScope(event, actor, scope) {
+    if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
+    const current = await records.registryApplications(actor, scope.organization, scope.project);
+    if (!workloadObservation.matches(scope, current)) throw new RequestError(404, "not_found");
+  }
+
   async function handleObservation(event, method, [, organization, project, application, environment]) {
     if (!workloadObservation || method !== "POST" || !uuid.test(organization)) throw new RequestError(404, "not_found");
     if (event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
     const actor = await requireAccount(event);
     const registered = await records.registryApplications(actor, organization, project);
-    const result = await workloadObservation.inspect(actor, { organization, project, application, environment }, registered);
-    if (result.status === 200) return reply(200, result.observation);
+    const scope = { organization, project, application, environment };
+    const result = await workloadObservation.inspect(actor, scope, registered);
+    if (result.status === 200) {
+      await requireObservedScope(event, actor, scope);
+      return reply(200, result.observation);
+    }
     if (result.status === 404) throw new RequestError(404, "not_found");
     if (result.status === 403) throw new RequestError(403, "inspection_denied");
     if (result.status === 429) throw new RequestError(429, "inspection_limited");
@@ -268,9 +278,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (result.status === 429) throw new RequestError(429, "inspection_limited");
     if (result.status !== 200) throw new RequestError(503, "release_inventory_unavailable");
 
-    if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
-    const current = await records.registryApplications(actor, organization, project);
-    if (!workloadObservation.matches(scope, current)) throw new RequestError(404, "not_found");
+    await requireObservedScope(event, actor, scope);
     return reply(200, result.inventory);
   }
 

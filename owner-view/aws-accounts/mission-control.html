@@ -14,25 +14,38 @@
   <a class="skip" href="#account-main">Skip to workspace</a>
   <header class="account-header">
     <a class="brand" href="/" aria-label="PAIGE Cloud home"><img src="/cloud-bracket.svg" alt=""><strong>PAIGE Cloud</strong></a>
-    <button class="plain-button" type="button" data-sign-out>Sign out</button>
+    <div class="mission-header-actions">
+      <button class="plain-button" type="button" aria-controls="mission-navigation" aria-expanded="false" data-mission-menu hidden>Menu</button>
+      <button class="plain-button" type="button" data-sign-out>Sign out</button>
+    </div>
   </header>
   <div class="account-shell">
-    <nav class="account-rail" aria-label="Mission Control">
-      <a href="/mission-control" data-mission-route="overview" aria-current="page">Mission Control</a>
-      <a href="/mission-control#projects" data-project-link data-mission-route="projects" hidden>Projects</a>
-      <a href="/mission-control#infrastructure" data-mission-route="infrastructure" hidden>Infrastructure</a>
-      <a href="/mission-control#deployments" data-mission-route="deployments" hidden>Deployments</a>
-      <a href="/mission-control#configuration" data-mission-route="configuration" hidden>Configuration</a>
-      <a href="/mission-control#developer" data-developer-link hidden>Developer Platform</a>
-      <a href="/account">Account settings</a>
+    <nav class="account-rail" id="mission-navigation" aria-label="Mission Control">
+      <div class="mission-nav-group" role="group" aria-label="Operate">
+        <p aria-hidden="true">Operate</p>
+        <a href="/mission-control#overview" data-mission-route="overview" aria-current="page">Mission Control</a>
+        <a href="/mission-control#projects" data-project-link data-mission-route="projects" hidden>Projects</a>
+        <a href="/mission-control#infrastructure" data-mission-route="infrastructure" hidden>Infrastructure</a>
+        <a href="/mission-control#deployments" data-mission-route="deployments" hidden>Deployments</a>
+        <a href="/mission-control#configuration" data-mission-route="configuration" hidden>Configuration</a>
+      </div>
+      <div class="mission-nav-group" role="group" aria-label="Manage">
+        <p aria-hidden="true">Manage</p>
+        <a href="/mission-control#developer" data-developer-link hidden>Developer Platform</a>
+        <a href="/account">Account settings</a>
+      </div>
     </nav>
     <main class="account-workspace" id="account-main" tabindex="-1" data-workspace>
-      <div class="mission-context">
-        <span data-mission-scope hidden></span>
-        <h1 data-mission-heading tabindex="-1">Mission Control</h1>
-      </div>
       <p role="status" data-account-status>Checking your account…</p>
       <div data-account-content hidden>
+        <div class="mission-context">
+          <span data-mission-scope hidden></span>
+          <h1 data-mission-heading tabindex="-1">Mission Control</h1>
+          <label class="mission-scope-picker" data-organization-picker hidden>
+            <span>Organization</span>
+            <select data-active-organization></select>
+          </label>
+        </div>
         <p class="mission-description" data-mission-description hidden></p>
         <div class="mission-overview" data-mission-overview hidden>
           <section class="mission-panel" aria-labelledby="attention-heading">
@@ -40,6 +53,12 @@
             <div class="mission-panel-body">
               <p class="mission-state" data-mission-attention role="status">Checking organization scope…</p>
               <a class="mission-link" href="#organization" data-mission-action hidden>Open organization</a>
+              <div class="mission-observation" data-mission-observation hidden>
+                <strong data-mission-observation-title></strong>
+                <p data-mission-observation-summary></p>
+                <p><time data-mission-observation-time></time></p>
+                <a class="mission-link" href="#deployments" data-mission-observation-link hidden>Open release evidence</a>
+              </div>
             </div>
           </section>
           <section class="mission-panel" aria-labelledby="coverage-heading">
@@ -53,10 +72,6 @@
         <section class="account-section mission-organization" id="organization" aria-labelledby="organizations-heading">
           <h2 id="organizations-heading">Organization</h2>
           <ul class="organization-list" data-organizations></ul>
-          <label class="organization-picker" data-organization-picker hidden>
-            <span>Active organization</span>
-            <select data-active-organization></select>
-          </label>
           <form method="post" data-account-form="organization" hidden>
             <p>Create your first organization to set up your workspace.</p>
             <label>Organization name <input name="name" maxlength="120" required autocomplete="organization"></label>
