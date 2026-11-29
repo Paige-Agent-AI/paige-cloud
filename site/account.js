@@ -241,6 +241,12 @@ const developerRetry = find("[data-developer-retry]");
 const developerReady = developerPage && developerLink && missionViewsReady && getComputedStyle(workspace)
   .getPropertyValue("--mission-developer-reference").trim() === "1";
 let developerRevision = 0;
+const missionMenu = find("[data-mission-menu]");
+const missionNavigation = find("#mission-navigation");
+const compactMission = missionMenu && matchMedia("(max-width: 760px)");
+const missionObservation = find("[data-mission-observation]");
+const missionObservationLink = find("[data-mission-observation-link]");
+let attentionScope;
 const missionViews = {
   overview: ["Mission Control", ""],
   projects: ["Projects", ""],
@@ -294,6 +300,52 @@ developerRetry?.addEventListener("click", () => {
   void loadDeveloperReference();
 });
 
+function setMissionMenu(open, enabled = true) {
+  if (!compactMission) return;
+  const compact = enabled && compactMission.matches;
+  missionMenu.hidden = !compact;
+  missionMenu.setAttribute("aria-expanded", String(compact && open));
+  missionNavigation.hidden = !enabled || (compact && !open);
+}
+
+function clearObservedAttention(scope) {
+  if (!missionObservation || (scope && scope !== attentionScope)) return;
+  missionObservation.hidden = true;
+  for (const field of missionObservation.querySelectorAll("strong, p:not(:has(time)), time")) field.replaceChildren();
+  missionObservation.querySelector("time").removeAttribute("datetime");
+  attentionScope = undefined;
+}
+
+function reportObservedAttention(scope, result) {
+  if (!missionObservation || result.state !== "unavailable") return;
+  const observedAt = new Date(result.observedAt);
+  if (!Number.isFinite(observedAt.getTime())) return;
+  const detail = {
+    backend_access_denied: "The workload reported that its configuration read was denied.",
+    backend_record_invalid: "The workload reported that its configuration record failed validation."
+  };
+  const title = missionObservation.querySelector("[data-mission-observation-title]");
+  const summary = missionObservation.querySelector("[data-mission-observation-summary]");
+  const time = missionObservation.querySelector("[data-mission-observation-time]");
+  title.textContent = scope.label;
+  summary.textContent = Object.hasOwn(detail, result.incident?.reason)
+    ? detail[result.incident.reason] : "The workload reported that it could not verify its configuration read.";
+  time.dateTime = observedAt.toISOString();
+  time.textContent = "Observed " + observedAt.toLocaleString();
+  missionObservationLink.hidden = !scope.canReadReleases;
+  attentionScope = scope;
+  missionObservation.hidden = false;
+}
+
+missionObservationLink?.addEventListener("click", event => {
+  if (!attentionScope) {
+    event.preventDefault();
+    return;
+  }
+  // Resolve the project through the current organization registry before reopening it.
+  void loadProjects(attentionScope.project);
+});
+
 function renderMissionRoute(moveFocus = false) {
   if (!missionViewsReady || workspaceClosed) return;
   const requested = location.hash.slice(1);
@@ -318,16 +370,22 @@ function renderMissionRoute(moveFocus = false) {
       developerOperations.replaceChildren();
     }
   }
-  if (moveFocus) missionHeading.focus();
+  if (moveFocus) {
+    setMissionMenu(false);
+    missionHeading.focus();
+  }
 }
 
 function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
+  clearObservedAttention();
+  setMissionMenu(false, false);
   projectRevision++;
   developerRevision++;
   projectList?.replaceChildren();
   developerOperations?.replaceChildren();
+  organizationControl?.replaceChildren();
   const scope = find("[data-mission-scope]");
   if (scope) {
     scope.hidden = true;
@@ -340,6 +398,27 @@ function clearWorkspace() {
 
 if (workspace) {
   window.addEventListener("hashchange", () => renderMissionRoute(true));
+  missionMenu?.addEventListener("click", () => setMissionMenu(missionNavigation.hidden));
+  missionNavigation?.addEventListener("click", event => {
+    const link = event.target.closest("[data-mission-route]");
+    if (compactMission?.matches && link?.getAttribute("aria-current") === "page") {
+      setMissionMenu(false);
+      missionHeading.focus();
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && compactMission?.matches && !missionNavigation.hidden &&
+        (missionNavigation.contains(document.activeElement) || document.activeElement === missionMenu)) {
+      setMissionMenu(false);
+      missionMenu.focus();
+    }
+  });
+  compactMission?.addEventListener("change", () => {
+    if (workspaceClosed || find("[data-account-content]").hidden) return;
+    const focusWouldBeHidden = compactMission.matches && missionNavigation.contains(document.activeElement);
+    setMissionMenu(false);
+    if (focusWouldBeHidden) missionMenu.focus();
+  });
   const refreshWorkspace = () => {
     clearWorkspace();
     location.reload();
@@ -438,7 +517,7 @@ if (organizationEditor) wireEditor(organizationEditor, async ({ name }, current)
   status.textContent = "Organization name saved.";
 });
 
-function workloadInspection(app, applicationsPath, revision, settings) {
+function workloadInspection(app, applicationsPath, revision, settings, attention) {
   const container = document.createElement("div");
   const trigger = document.createElement("button");
   const observation = document.createElement("p");
@@ -456,13 +535,15 @@ function workloadInspection(app, applicationsPath, revision, settings) {
     trigger.hidden = denied;
     observation.textContent = denied ? "This workload is no longer available to inspect." : "";
     incident.textContent = "";
+    if (denied) clearObservedAttention(attention);
   });
 
   trigger.addEventListener("click", async () => {
     const generation = settings?.inspectionGeneration();
     const isCurrent = () => revision === projectRevision && container.isConnected
       && (!settings || settings.acceptsInspection(generation));
-    if (!isCurrent()) return;
+    if (!isCurrent() || trigger.disabled) return;
+    clearObservedAttention(attention);
     settings?.report(null, "Checking the running workload…");
     trigger.setAttribute("aria-disabled", "true");
     trigger.disabled = true;
@@ -472,6 +553,7 @@ function workloadInspection(app, applicationsPath, revision, settings) {
       const result = await requestJson(`/api/cloud/v1${path}`, "POST");
       if (!isCurrent()) return;
       settings?.report(result);
+      reportObservedAttention(attention, result);
       const time = document.createElement("time");
       time.dateTime = result.observedAt;
       time.textContent = new Intl.DateTimeFormat(undefined, {
@@ -864,7 +946,11 @@ function renderProject(project, registryPath, revision) {
     configuration.append(...Array.from(settings.values(), result => result.details));
     item.append(configuration);
     if (app.inspectionEnvironment) {
-      item.append(workloadInspection(app, applicationsPath, revision, settings.get(app.inspectionEnvironment)));
+      item.append(workloadInspection(app, applicationsPath, revision, settings.get(app.inspectionEnvironment), {
+        project: project.id,
+        label: app.name + " · " + app.inspectionEnvironment,
+        canReadReleases: releaseInventoryReady && app.releaseInventoryEnvironment === app.inspectionEnvironment
+      }));
     } else if (missionHeading) {
       const unavailable = document.createElement("p");
       unavailable.dataset.missionFeature = "observation";
@@ -909,6 +995,8 @@ function renderProject(project, registryPath, revision) {
     if (revision !== projectRevision) return;
     const read = ++applicationRevision;
     if (applicationEditor) applicationEditor.hidden = true;
+    if (attentionScope?.project === project.id) clearObservedAttention();
+    apps.replaceChildren();
     message.textContent = "Loading applications…";
     try {
       const records = await readRegistryList(applicationsPath);
@@ -965,6 +1053,7 @@ function showMissionScope(organization, message, action = "") {
 
 async function loadProjects(openProject, announcement = "") {
   const revision = ++projectRevision;
+  clearObservedAttention();
   const organization = organizationControl.value;
   const selected = activeOrganization();
   resetEditor(projectEditor);
@@ -990,7 +1079,7 @@ async function loadProjects(openProject, announcement = "") {
     projectList.replaceChildren(...rows);
     projectStatus.textContent = announcement || (projects.length ? "" : "No projects are available in this organization.");
     showMissionScope(selected, projects.length
-      ? "Project registry is available. Review individual environments for workload health."
+      ? "Workload checks run on demand. Open Infrastructure to check an environment."
       : "There are no projects available in this organization.",
     projects.length ? "" : "Open projects");
     const healthCoverage = find("[data-mission-coverage]");
@@ -1071,6 +1160,7 @@ async function showWorkspace() {
     for (const link of document.querySelectorAll("[data-mission-route]:not([data-project-link])")) link.hidden = false;
   }
   find("[data-account-content]").hidden = false;
+  setMissionMenu(false);
   status.textContent = "";
 }
 
