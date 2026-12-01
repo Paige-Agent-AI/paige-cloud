@@ -1592,7 +1592,13 @@ function clearWorkspace() {
 }
 
 if (workspace) {
-  window.addEventListener("hashchange", () => renderMissionRoute(true));
+  window.addEventListener("hashchange", () => {
+    for (const review of workspace.querySelectorAll("[data-registration-review]")) {
+      review.parentElement.querySelector("form").hidden = false;
+      review.remove();
+    }
+    renderMissionRoute(true);
+  });
   missionMenu?.addEventListener("click", () => setMissionMenu(missionNavigation.hidden));
   missionNavigation?.addEventListener("click", event => {
     const link = event.target.closest("[data-mission-route]");
@@ -1640,12 +1646,66 @@ function resetEditor(editor, name = "") {
   if (!editor) return;
   editor.open = false;
   const form = editor.querySelector("form");
+  editor.querySelector("[data-registration-review]")?.remove();
+  form.hidden = false;
   form.reset();
   if (form.elements.name) form.elements.name.value = name;
   form.querySelector("[role='alert']").hidden = true;
 }
 
-function wireEditor(editor, operation) {
+function showApplicationRegistrationReview(editor, form, scope, values, save) {
+  const route = location.hash;
+  const routeRevision = missionRouteRevision;
+  const review = document.createElement("section");
+  review.dataset.registrationReview = "";
+  review.className = "registry-registration-review";
+  review.innerHTML = `
+    <h3 tabindex="-1">Review registration</h3>
+    <dl class="registry-registration-scope">
+      <div><dt>Organization</dt><dd data-review-organization></dd></div>
+      <div><dt>Company</dt><dd data-review-company></dd></div>
+      <div><dt>Application</dt><dd data-review-application></dd></div>
+      <div><dt>Environment</dt><dd data-review-environment></dd></div>
+    </dl>
+    <dl class="registry-registration-effects">
+      <div><dt>Change</dt><dd>Register application and environment metadata</dd></div>
+      <div><dt>Type</dt><dd data-review-kind></dd></div>
+      <div><dt>Source repository</dt><dd data-review-source></dd></div>
+      <div><dt>Infrastructure spend</dt><dd>$0 for registration</dd></div>
+    </dl>
+    <p>Source connection and runtime setup follow registration.</p>
+    <div class="registry-actions">
+      <button class="button button-dark" type="button" data-confirm-registration>Register application</button>
+      <button class="plain-button" type="button" data-edit-registration>Edit application</button>
+    </div>
+    <p role="alert" hidden></p>`;
+  review.querySelector("[data-review-organization]").textContent = scope.organization;
+  review.querySelector("[data-review-company]").textContent = scope.company;
+  review.querySelector("[data-review-application]").textContent = `${values.name} · ${values.id}`;
+  review.querySelector("[data-review-environment]").textContent = values.environment;
+  review.querySelector("[data-review-kind]").textContent = values.kind === "service" ? "Service" : "Application";
+  review.querySelector("[data-review-source]").textContent = values.sourceRepository || "Unassigned";
+  const confirm = review.querySelector("[data-confirm-registration]");
+  const edit = review.querySelector("[data-edit-registration]");
+  const closeReview = () => {
+    review.remove();
+    form.hidden = false;
+  };
+  edit.addEventListener("click", () => {
+    closeReview();
+    form.elements.name.focus();
+  });
+  confirm.addEventListener("click", () => {
+    if (!editor.open || !review.isConnected || confirm.disabled || !scope.current() ||
+        route !== location.hash || routeRevision !== missionRouteRevision) return;
+    void save(values, confirm, edit, review.querySelector("[role='alert']"));
+  });
+  form.hidden = true;
+  editor.append(review);
+  review.querySelector("h3").focus();
+}
+
+function wireEditor(editor, operation, reviewScope) {
   const form = editor.querySelector("form");
   const detailsLabel = editor.querySelector("summary");
   const alert = form.querySelector("[role='alert']");
@@ -1660,37 +1720,66 @@ function wireEditor(editor, operation) {
     resetEditor(editor, form.elements.name?.defaultValue);
     detailsLabel.focus();
   });
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (button.disabled || !editor.open) return;
-    const values = Object.fromEntries(new FormData(form));
-    for (const key of Object.keys(values)) values[key] = values[key].trim();
+  async function save(values, submit, exit, message) {
     const revision = projectRevision;
+    const route = missionRouteRevision;
     const current = () => !workspaceClosed && revision === projectRevision && editor.isConnected;
-    const buttonLabel = button.textContent;
-    button.textContent = "Saving…";
-    button.disabled = cancel.disabled = true;
-    alert.hidden = true;
+    const visible = () => current() && (!reviewScope || route === missionRouteRevision);
+    const buttonLabel = submit.textContent;
+    submit.textContent = "Saving…";
+    submit.disabled = exit.disabled = true;
+    if (reviewScope) button.disabled = true;
+    message.hidden = true;
     try {
-      await operation(values, current);
+      await operation(values, current, reviewScope ? visible : undefined);
     } catch (error) {
-      if (!current()) return;
+      if (!visible()) return;
       if (error.status === 401) {
         clearWorkspace();
         location.replace("/sign-in");
         return;
       }
-      alert.textContent = labels[error.code] ?? ((error.status === 403 || error.status === 404)
+      const denied = error.status === 403 || error.status === 404;
+      const review = editor.querySelector("[data-registration-review]");
+      const errorTarget = denied && review ? alert : message;
+      if (denied && review) {
+        review.remove();
+        form.hidden = false;
+      }
+      errorTarget.textContent = labels[error.code] ?? (denied
         ? "You no longer have permission to save here. Reload to check your access."
         : error.status === 400 || error.status === 409
           ? error.message
           : "The save could not be confirmed. Try again with the same details or reload to check.");
       editor.open = true;
-      alert.hidden = false;
+      errorTarget.hidden = false;
+      if (denied && review) {
+        errorTarget.tabIndex = -1;
+        errorTarget.focus();
+      }
     } finally {
-      button.textContent = buttonLabel;
-      button.disabled = cancel.disabled = false;
+      submit.textContent = buttonLabel;
+      submit.disabled = exit.disabled = false;
+      if (reviewScope) button.disabled = false;
     }
+  }
+  if (reviewScope) editor.addEventListener("toggle", () => {
+    if (editor.open || !form.hidden) return;
+    const review = editor.querySelector("[data-registration-review]");
+    if (review?.querySelector("[data-confirm-registration]").disabled) return;
+    review?.remove();
+    form.hidden = false;
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (button.disabled || !editor.open || form.hidden) return;
+    const values = Object.fromEntries(new FormData(form));
+    for (const key of Object.keys(values)) values[key] = values[key].trim();
+    if (reviewScope) {
+      showApplicationRegistrationReview(editor, form, reviewScope, values, save);
+      return;
+    }
+    void save(values, button, cancel, alert);
   });
 }
 
@@ -2224,24 +2313,32 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
     return item;
   }
 
-  async function saveApplication(values, current) {
+  async function saveApplication(values, current, focusCurrent) {
     const saved = await requestJson(`/api/cloud/v1${applicationsPath}`, "POST", values);
     if (!current()) return;
-    await loadApplications(`Application saved: ${saved.name}. Environment: ${values.environment}.`, saved.id);
+    await loadApplications(`Application saved: ${saved.name}. Environment: ${values.environment}.`,
+      saved.id, undefined, focusCurrent);
   }
 
   const template = find("#application-editor");
-  const applicationEditor = template && project.role === "owner"
+  const registrationOrganization = activeOrganization();
+  const applicationEditor = template && registrationOrganization && project.role === "owner"
     ? template.content.firstElementChild.cloneNode(true) : null;
   if (applicationEditor) {
     applicationEditor.hidden = true;
     applicationEditor.dataset.missionFeature = "registry";
-    wireEditor(applicationEditor, saveApplication);
+    applicationEditor.querySelector("button[type='submit']").textContent = "Review registration";
+    wireEditor(applicationEditor, saveApplication, {
+      organization: registrationOrganization.name,
+      company: `${project.name} · ${project.id}`,
+      current: () => !workspaceClosed && revision === projectRevision &&
+        organizationControl.value === registrationOrganization.id
+    });
     details.append(applicationEditor);
   }
 
   let applicationRevision = 0;
-  async function loadApplications(announcement = "", appId, releaseTarget) {
+  async function loadApplications(announcement = "", appId, releaseTarget, focusCurrent = () => true) {
     if (revision !== projectRevision) return;
     const read = ++applicationRevision;
     if (applicationEditor) applicationEditor.hidden = true;
@@ -2285,7 +2382,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
         }
       }
       const target = items[records.findIndex(app => app.id === appId)]?.querySelector("strong");
-      if (target && details.open) {
+      if (target && details.open && focusCurrent()) {
         target.tabIndex = -1;
         target.focus();
       }
