@@ -218,6 +218,83 @@
           <button class="plain-button" type="button" data-project-retry hidden>Retry projects</button>
           <ul class="project-list" data-projects></ul>
         </section>
+        <section class="mission-setup private-preview" aria-labelledby="private-preview-heading" data-private-preview hidden>
+          <header>
+            <h2 id="private-preview-heading" tabindex="-1">First application</h2>
+            <p data-preview-company></p>
+          </header>
+          <div class="private-preview-layout">
+            <div class="private-preview-body">
+              <form data-preview-form method="post" hidden>
+                <label>Application name <input name="name" maxlength="48" required></label>
+                <label>Environment
+                  <select name="environment">
+                    <option value="preview">Preview · private</option>
+                    <option value="production">Production · restricted</option>
+                  </select>
+                </label>
+                <fieldset class="private-preview-options">
+                  <legend>Blueprint</legend>
+                  <label><input type="radio" name="blueprint" value="hosted-private-preview-v1" checked>
+                    <span><strong>Hosted private preview</strong><small>Prepare a private environment for review.</small></span>
+                  </label>
+                  <label><input type="radio" name="blueprint" value="internal">
+                    <span><strong>Internal service</strong><small>Requires network and cost review.</small></span>
+                  </label>
+                </fieldset>
+                <button class="button button-dark" type="submit">Review registration</button>
+              </form>
+              <div data-preview-review hidden>
+                <h3 tabindex="-1">Review registration</h3>
+                <dl class="registry-registration-scope">
+                  <div><dt>Organization</dt><dd data-preview-organization></dd></div>
+                  <div><dt>Company</dt><dd data-preview-project></dd></div>
+                  <div><dt>Application</dt><dd data-preview-app></dd></div>
+                  <div><dt>Environment</dt><dd>Preview · private</dd></div>
+                </dl>
+                <dl class="registry-registration-effects">
+                  <div><dt>Blueprint</dt><dd>Hosted preview v1</dd></div>
+                  <div><dt>Change</dt><dd>Register application, environment and blueprint</dd></div>
+                  <div><dt>Infrastructure spend</dt><dd>$0 for registration</dd></div>
+                </dl>
+                <div class="registry-actions">
+                  <button class="button button-dark" type="button" data-preview-confirm>Register application</button>
+                  <button class="plain-button" type="button" data-preview-edit>Edit application</button>
+                  <button class="plain-button" type="button" data-preview-retry hidden>Check registry again</button>
+                </div>
+              </div>
+              <div data-preview-result hidden>
+                <h3 tabindex="-1">Application registered</h3>
+                <dl class="registry-registration-scope">
+                  <div><dt>Organization</dt><dd data-preview-organization></dd></div>
+                  <div><dt>Company</dt><dd data-preview-project></dd></div>
+                  <div><dt>Application</dt><dd data-preview-app></dd></div>
+                  <div><dt>Environment</dt><dd>Preview · private</dd></div>
+                </dl>
+                <dl class="registry-registration-effects">
+                  <div><dt>Source</dt><dd data-preview-source></dd></div>
+                  <div><dt>Deployment</dt><dd data-preview-deployment></dd></div>
+                  <div><dt>Runtime</dt><dd data-preview-runtime></dd></div>
+                </dl>
+                <p>Registered <time data-preview-registered></time></p>
+                <p data-preview-next>Next · Review the repository connection.</p>
+                <div class="registry-actions">
+                  <a class="button button-dark" data-preview-open-company>Open company dashboard</a>
+                </div>
+              </div>
+              <p role="status" data-preview-status></p>
+              <button class="plain-button" type="button" data-preview-load-retry hidden>Retry registry check</button>
+              <a class="mission-link" href="#overview">Back to Mission Control</a>
+            </div>
+            <aside class="private-preview-progress" aria-label="Setup progress" hidden>
+              <ol>
+                <li>Account verified</li>
+                <li>Workspace ready</li>
+                <li aria-current="step" data-preview-step>First application</li>
+              </ol>
+            </aside>
+          </div>
+        </section>
         <section class="mission-setup" aria-labelledby="setup-heading" data-project-setup hidden>
           <header>
             <h2 id="setup-heading">Set up with PAIGE</h2>

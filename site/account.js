@@ -275,6 +275,7 @@ const atlasReady = Boolean(missionViewsReady && missionAtlas &&
   getComputedStyle(workspace).getPropertyValue("--mission-workspace-map").trim() === "1");
 const projectBack = find("[data-project-back]");
 const setupPanel = find("[data-project-setup]");
+const privatePreviewPanel = find("[data-private-preview]");
 const focusedProjectsReady = Boolean(projectBack && setupPanel && missionViewsReady && getComputedStyle(workspace)
   .getPropertyValue("--mission-focused-project").trim() === "1");
 const commandScope = find("[data-command-scope]");
@@ -363,6 +364,7 @@ function projectWorkspaceRoute() {
   if (!match) return null;
   const section = match[3] ?? "overview";
   const recognized = (catalogReady && Object.hasOwn(companySections, section)) ||
+    (catalogReady && privatePreviewPanel && section === "preview-setup") ||
     (topologyReady && companySectionForRoute(section) === section);
   return (!match[3] || recognized) && { organization: match[1], project: match[2], section };
 }
@@ -1306,6 +1308,10 @@ if (commandReady) {
     paintReleaseTrail();
   });
   commandSetup.addEventListener("click", () => {
+    if (commandSetup.dataset.previewTarget) {
+      location.hash = commandSetup.dataset.previewTarget;
+      return;
+    }
     if (setupPanel.hidden) return;
     const control = setupPanel.querySelector("form:not([hidden]) input") || setupPanel.querySelector("h2");
     control.tabIndex = 0;
@@ -1379,7 +1385,7 @@ if (catalogReady) {
   });
   find("[data-mission-rail-tools]").hidden = false;
   railSetup.addEventListener("click", () => {
-    if (!setupPanel.hidden) commandSetup.click();
+    if (commandSetup.dataset.previewTarget || !setupPanel.hidden) commandSetup.click();
     else if (location.hash === "#projects") missionHeading.focus();
     else location.hash = "projects";
   });
@@ -1514,13 +1520,16 @@ function renderMissionRoute(moveFocus = false) {
   const intro = find("[data-mission-description]");
   intro.textContent = description;
   intro.hidden = !description;
-  find("#projects-heading").textContent = targetProject ? (targetProject.section === "overview" ? "Applications" : companySectionLabel(targetProject.section)) : view === "overview" ? "Projects" : "Project scope";
+  find("#projects-heading").textContent = targetProject
+    ? (["overview", "preview-setup"].includes(targetProject.section) ? "Applications" : companySectionLabel(targetProject.section))
+    : view === "overview" ? "Projects" : "Project scope";
   if (projectBack) projectBack.hidden = !targetProject;
   for (const link of document.querySelectorAll("[data-mission-route]")) {
     const route = link.dataset.missionRoute;
     const section = catalogReady && companySectionForRoute(route);
     if (section) link.href = targetProject ? projectWorkspaceHash(targetProject.organization, targetProject.project, section) : `#${route}`;
-    const current = targetProject ? (catalogReady ? section === targetProject.section : route === "projects") : route === view;
+    const current = targetProject ? (catalogReady
+      ? section === (targetProject.section === "preview-setup" ? "applications" : targetProject.section) : route === "projects") : route === view;
     if (current) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -1563,6 +1572,7 @@ function clearWorkspace() {
   legacyAtlasNavigation = undefined;
   previousProjectTrigger = undefined;
   resetProjectSetup();
+  if (privatePreviewPanel) privatePreviewPanel.hidden = true;
   clearObservedAttention();
   paintAtlas();
   renderCompanyDirectory();
@@ -1636,6 +1646,209 @@ async function readRegistryList(path) {
   const result = await requestJson(`/api/cloud/v1${path}`, "GET");
   if (!Array.isArray(result)) throw new Error("Invalid registry response");
   return result;
+}
+
+function hasPrivatePreview(app) {
+  return app.kind === "application" && app.environments.includes("preview") &&
+    app.privatePreview?.environment === "preview" &&
+    app.privatePreview.blueprint === "hosted-private-preview-v1" &&
+    Number.isFinite(Date.parse(app.privatePreview.registeredAt));
+}
+
+function openPrivatePreviewSetup(organization, project, registryPath, revision) {
+  const panel = privatePreviewPanel;
+  const findPreview = name => panel.querySelector(`[data-preview-${name}]`);
+  const form = findPreview("form");
+  const review = findPreview("review");
+  const result = findPreview("result");
+  const status = findPreview("status");
+  const confirm = findPreview("confirm");
+  const edit = findPreview("edit");
+  const retry = findPreview("retry");
+  const loadRetry = findPreview("load-retry");
+  const progress = panel.querySelector("aside");
+  const heading = panel.querySelector("h2");
+  const route = location.hash;
+  const path = `${registryPath}/${encodeURIComponent(project.id)}/applications`;
+  const companyHome = projectWorkspaceHash(organization.id, project.id);
+  const current = () => !workspaceClosed && revision === projectRevision && route === location.hash &&
+    organization.id === organizationControl.value;
+  let reviewed;
+
+  function show(stage, moveFocus = true) {
+    form.hidden = stage !== "form";
+    review.hidden = stage !== "review";
+    result.hidden = stage !== "result";
+    progress.hidden = !["form", "review", "result"].includes(stage);
+    findPreview("step").textContent = stage === "result" ? "Application registered" : "First application";
+    heading.textContent = stage === "result" ? "Private Preview" : "Set up an application";
+    if (moveFocus) (stage === "review" ? review.querySelector("h3") : stage === "result" ? result.querySelector("h3") : heading).focus();
+  }
+
+  function scope(section, app) {
+    section.querySelector("[data-preview-organization]").textContent = organization.name;
+    section.querySelector("[data-preview-project]").textContent = `${project.name} · ${project.id}`;
+    section.querySelector("[data-preview-app]").textContent = `${app.name} · ${app.id}`;
+  }
+
+  function readError(error) {
+    if (!current()) return;
+    if (error?.status === 401) {
+      clearWorkspace();
+      location.replace("/sign-in");
+      return;
+    }
+    if (error?.status === 403 || error?.status === 404) {
+      findPreview("company").textContent = "";
+      show("unavailable");
+      status.textContent = "This setup is unavailable in your current scope.";
+      return;
+    }
+    status.textContent = "The registry could not be checked. Try again.";
+    if (form.hidden && review.hidden && result.hidden) loadRetry.hidden = false;
+  }
+
+  async function showResult(app) {
+    scope(result, app);
+    const registered = new Date(app.privatePreview.registeredAt);
+    const time = findPreview("registered");
+    time.dateTime = registered.toISOString();
+    time.textContent = registered.toLocaleString();
+    const source = findPreview("source");
+    source.textContent = "Checking repository binding…";
+    findPreview("deployment").textContent = app.releaseInventoryEnvironment === "preview"
+      ? "Release evidence available" : "No deployment recorded";
+    findPreview("runtime").textContent = app.inspectionEnvironment === "preview"
+      ? "Workload inspection available" : "Not provisioned by setup";
+    findPreview("open-company").href = companyHome;
+    findPreview("next").hidden = true;
+    status.textContent = "";
+    show("result");
+    try {
+      const { binding } = await requestJson(`/api/cloud/v1${path}/${encodeURIComponent(app.id)}/environments/preview/repository-binding`, "GET");
+      if (!current()) return;
+      source.textContent = binding ? `${binding.repository} · ${binding.ref}` : "Not connected";
+      findPreview("next").hidden = Boolean(binding);
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) {
+        readError(error);
+        return;
+      }
+      source.textContent = "Binding could not be verified";
+      if (![403, 404].includes(error.status)) return;
+      try {
+        const records = await readRegistryList(path);
+        if (current() && !records.some(item => item.id === app.id && hasPrivatePreview(item))) readError(error);
+      } catch (scopeError) {
+        readError(scopeError);
+      }
+    }
+  }
+
+  async function checkRegistry(expected) {
+    const records = await readRegistryList(path);
+    if (!current()) return false;
+    const app = records.find(item => hasPrivatePreview(item) && (!expected ||
+      (item.id === expected.id && item.name === expected.name && item.sourceRepository == null)));
+    if (app) {
+      await showResult(app);
+      return true;
+    }
+    if (!expected && records.length) {
+      show("existing");
+      status.textContent = "This company already has an application. Open its dashboard to review the registry.";
+      return true;
+    }
+    return false;
+  }
+
+  form.reset();
+  if (project.id === "paige-agent-ai") form.elements.name.value = "Solo";
+  findPreview("company").textContent = `Owning company · ${project.name}`;
+  panel.hidden = false;
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!current() || form.hidden) return;
+    const name = form.elements.name.value.trim();
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const environment = form.elements.environment.value;
+    const blueprint = form.elements.blueprint.value;
+    if (!id || name.length > 48) {
+      status.textContent = "Enter a name of up to 48 characters containing a letter A–Z or a number.";
+      form.elements.name.focus();
+    } else if (environment !== "preview") {
+      status.textContent = "Production is restricted. Choose Preview.";
+      form.elements.environment.focus();
+    } else if (blueprint !== "hosted-private-preview-v1") {
+      status.textContent = "Internal service requires network and cost review. Choose Hosted private preview.";
+      form.querySelector("[name=blueprint]:checked")?.focus();
+    } else {
+      reviewed = { id, name, kind: "application", environment, blueprint };
+      scope(review, reviewed);
+      status.textContent = "";
+      retry.hidden = true;
+      show("review");
+    }
+  };
+  edit.onclick = () => {
+    reviewed = undefined;
+    status.textContent = "";
+    show("form", false);
+    form.elements.name.focus();
+  };
+  async function verifyRegistration(write) {
+    if (!current() || !reviewed || confirm.disabled) return;
+    const expected = reviewed;
+    confirm.disabled = edit.disabled = retry.disabled = true;
+    status.textContent = write ? "Registering application…" : "Checking the saved application…";
+    try {
+      if (write) {
+        try {
+          await requestJson(`/api/cloud/v1${path}`, "POST", expected);
+        } catch (error) {
+          if (error.status === 409) {
+            if (current()) status.textContent = error.code === "registry_limit"
+              ? "This workspace has reached its registration limit."
+              : "That application ID has different details. Edit the name or open the existing record.";
+            return;
+          }
+          if (error.status >= 400 && error.status < 500) throw error;
+        }
+      }
+      if (!current()) return;
+      status.textContent = "Checking the saved application…";
+      const verified = await checkRegistry(expected);
+      if (current() && !verified) {
+        retry.hidden = false;
+        status.textContent = "Registration could not be verified. Check the registry again or retry with the same details.";
+      }
+    } catch (error) {
+      readError(error);
+      if (current() && !review.hidden) retry.hidden = false;
+    } finally {
+      if (current()) {
+        confirm.disabled = edit.disabled = retry.disabled = false;
+        if (!review.hidden && document.activeElement === document.body) (retry.hidden ? confirm : retry).focus();
+      }
+    }
+  }
+  confirm.disabled = edit.disabled = retry.disabled = false;
+  confirm.onclick = () => void verifyRegistration(true);
+  retry.onclick = () => void verifyRegistration(false);
+  function loadRegistry() {
+    if (!current()) return;
+    loadRetry.hidden = true;
+    show("loading");
+    status.textContent = "Checking the application registry…";
+    void checkRegistry().then(found => {
+      if (!current() || found) return;
+      status.textContent = "";
+      show("form");
+    }).catch(readError);
+  }
+  loadRetry.onclick = loadRegistry;
+  loadRegistry();
 }
 
 function activeOrganization() {
@@ -2358,6 +2571,15 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       if (revision !== projectRevision || read !== applicationRevision) return;
       const items = records.map(renderApplication);
       apps.replaceChildren(...items);
+      const scope = focused && commandReady && privatePreviewPanel && projectWorkspaceRoute();
+      if (scope?.section === "overview" && project.role === "owner" && scope.project === project.id) {
+        const configured = records.some(hasPrivatePreview);
+        if (!records.length || configured) {
+          commandSetup.dataset.previewTarget = projectWorkspaceHash(scope.organization, project.id, "preview-setup");
+          commandSetup.textContent = railSetup.textContent = configured ? "View Private Preview" : "Set up first application";
+          commandSetup.hidden = false;
+        }
+      }
       if (focused && commandReady) {
         mapProject = { organization: activeOrganization(), path: registryPath, revision, project, applications: records };
         showEnvironmentChoices(records);
@@ -2465,7 +2687,12 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   showWorkspaceChoices();
   showEnvironmentChoices();
   showCompanyDashboard();
-  if (commandReady) commandSetup.hidden = true;
+  if (privatePreviewPanel) privatePreviewPanel.hidden = true;
+  if (commandReady) {
+    commandSetup.hidden = true;
+    commandSetup.textContent = "Set up an app";
+    delete commandSetup.dataset.previewTarget;
+  }
   if (catalogReady) railSetup.textContent = "Choose a project";
   const focusWasInSetup = setupPanel?.contains(document.activeElement);
   if (focused) {
@@ -2516,6 +2743,15 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       document.title = `${project.name} · PAIGE Cloud`;
       showCompanyDashboard(focused, "Checking registered applications and environments…");
       projectStatus.textContent = "";
+      if (focused.section === "preview-setup") {
+        companyStatus.textContent = "";
+        if (project.role !== "owner") {
+          projectStatus.textContent = "Only a company owner can set up its first application.";
+          return;
+        }
+        openPrivatePreviewSetup(selected, project, path, revision);
+        return;
+      }
       const unavailable = topologyReady && unavailablePages.get(focused.section);
       if (unavailable) {
         const capability = find("[data-mission-capability]");

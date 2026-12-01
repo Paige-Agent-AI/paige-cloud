@@ -189,12 +189,17 @@ function createAccountRecords({ resourceArn, secretArn, database }) {
         { actor, organization, project, name }, JSON.parse);
     },
     async registryApplications(actor, organization, project) {
-      const rows = await query("SELECT cloud_accounts.registry_list_applications(CAST(:actor AS uuid), CAST(:organization AS uuid), :project)",
+      const rows = await query("SELECT cloud_accounts.registry_applications_with_previews(CAST(:actor AS uuid), CAST(:organization AS uuid), :project)",
         { actor, organization, project });
       if (rows.length === 1 && rows[0][0]?.isNull) return null;
       if (rows.length === 1 && rows[0][0]?.stringValue === "") return [];
       if (!rows.length) throw new Error("Invalid registry response");
       return rows.map(([field]) => JSON.parse(field.stringValue));
+    },
+    registryRegisterPrivatePreview(actor, organization, project, { id, name }) {
+      return call(`SELECT CAST(cloud_accounts.registry_register_private_preview(
+        CAST(:actor AS uuid), CAST(:organization AS uuid), :project, :id, :name) AS text)`,
+        { actor, organization, project, id, name }, JSON.parse);
     },
     reserveInspection(actor, { organization, project, application, environment }) {
       return call(`SELECT cloud_accounts.reserve_workload_observation(CAST(:actor AS uuid),
