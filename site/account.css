@@ -1159,6 +1159,7 @@
 .mission-surface .account-workspace { --mission-registry-workbench: 1; }
 .mission-surface .account-workspace { --mission-configuration-workbench: 1; }
 .mission-surface .account-workspace { --mission-access-workbenches: 1; }
+.mission-surface .account-workspace { --mission-delivery-workbenches: 1; }
 .intelligent-command[data-mission-view="projects"]:has(.registry-directory-applications) .mission-organization:not(:has([data-account-form="organization"]:not([hidden]))),
 .intelligent-command[data-mission-view="projects"]:has(.registry-directory-applications) :is(.account-facts, .project-workspace-link),
 .registry-directory-link { display: none; }
@@ -1384,8 +1385,38 @@
 }
 .developer-method { flex: none; color: var(--orb-gold); font-weight: 700; }
 .developer-catalog code { min-inline-size: 0; overflow-wrap: anywhere; }
+.intelligent-command .project-list li.delivery-workbench {
+  display: block;
+  min-width: 0;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.72rem;
+  background: var(--paper);
+}
+.delivery-workbench .deployment-evidence h3, .delivery-scope-evidence h3 { font-size: 0.9rem; }
+.delivery-workbench .registry-registration-effects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.25rem), 1fr));
+  gap: 0.55rem;
+}
+.delivery-workbench .registry-registration-effects > div,
+.delivery-scope-evidence > section {
+  min-width: 0;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--white);
+  overflow-wrap: anywhere;
+}
+.delivery-scope-evidence {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.7rem;
+  margin-block: 0.55rem;
+}
+.delivery-scope-evidence h3 { margin: 0 0 0.25rem; }
 @media (max-width: 699px) {
-  .access-workbench-grid { grid-template-columns: minmax(0, 1fr); }
+  .access-workbench-grid, .delivery-scope-evidence { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 1099px) {
   .registry-workbench-grid:not(.registry-workbench-environments) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
