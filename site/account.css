@@ -846,3 +846,235 @@
   .mission-command-room .mission-map-minimap { display: none; }
   .mission-surface:has(.mission-command-room [data-command-setup]:not([hidden])) .mission-assistant-launch:not([hidden]) { display: none; }
 }
+
+/* The authenticated dashboard shares the Intelligent Command reference palette. */
+.mission-surface:has([data-command-scope]:not([hidden])):has(.intelligent-command) {
+  --paper: #0b1524;
+  --white: #122235;
+  --line: #263d55;
+  --ink-muted: #a9bdd2;
+  --dark-panel: #312c24;
+  --orb-gold: #f1c77c;
+  --ic-field: #0c192a;
+  --ic-raised: #182b41;
+  --ic-outline: #45617a;
+  --ic-text: #f1f5f9;
+}
+.mission-surface:has(.intelligent-command) [data-workspace-picker] { display: none; }
+.mission-surface:has(.intelligent-command) .mission-assistant-launch:not([hidden]),
+.mission-surface:has(.intelligent-command) .ic-toolbar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.25rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--ic-outline);
+  border-radius: 0.45rem;
+  background: var(--white);
+  font-size: 0.84rem;
+  text-decoration: none;
+}
+.mission-surface:has(.intelligent-command) .mission-assistant-launch:not([hidden]) {
+  border-color: #80663e;
+  background: var(--dark-panel);
+  color: var(--orb-gold);
+}
+.ic-company { gap: 0.5rem; min-width: 0; text-align: start; }
+.ic-company::after { content: "⌄"; color: var(--ink-muted); }
+.ic-toolbar-button:hover:not(:disabled), .ic-company-option:hover { background: var(--ic-raised); }
+.ic-rail-context {
+  display: grid;
+  gap: 0.22rem;
+  min-width: 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--white);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.ic-rail-context span { color: var(--ink-muted); font-size: 0.75rem; }
+.mission-surface:has(.intelligent-command) .intelligent-command .mission-context {
+  display: flex;
+  align-items: center;
+  min-height: 2.5rem;
+  margin-block-end: 0.7rem;
+}
+.mission-surface:has(.intelligent-command) .intelligent-command .mission-context h1 {
+  font-size: 1rem;
+  line-height: 1.4;
+  letter-spacing: normal;
+}
+.intelligent-command .mission-context .mission-setup-entry { margin-inline-start: auto; }
+.intelligent-command .mission-context [data-project-back] { flex-basis: auto; min-height: 2rem; }
+.ic-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0 0 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--white);
+}
+.ic-summary div { display: flex; flex-direction: column-reverse; justify-content: center; gap: 0.18rem; min-width: 0; padding: 0.55rem 0.85rem; }
+.ic-summary div + div { border-inline-start: 1px solid var(--line); }
+.ic-summary dt { color: var(--ink-muted); font-size: 0.72rem; line-height: 1.3; }
+.ic-summary dd { margin: 0; color: var(--ic-text); font-size: 0.88rem; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+.ic-summary div:first-child dd { color: #79d5bd; }
+.ic-summary div:last-child dd { text-transform: capitalize; }
+.intelligent-command .mission-company-dashboard {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  margin: 0 0 0.75rem;
+}
+.intelligent-command .mission-company-dashboard nav { display: flex; flex-wrap: wrap; gap: 0.25rem; border-block-end: 1px solid var(--line); }
+.intelligent-command .mission-company-dashboard nav a { min-height: 2.5rem; border-radius: 0; border-block-end: 2px solid transparent; color: var(--ink-muted); font-size: 0.81rem; }
+.intelligent-command .mission-company-dashboard nav a[aria-current="page"] { background: none; border-color: var(--orb-gold); color: var(--orb-gold); }
+.intelligent-command .mission-company-dashboard p:empty { display: none; }
+.intelligent-command[data-mission-view="overview"] .mission-company-directory { display: none; }
+.intelligent-command[data-mission-view="overview"] :is(.mission-organization, .account-facts) { display: none; }
+.intelligent-command[data-mission-view="overview"] .mission-organization:has([data-account-form="organization"]:not([hidden])) { display: block; }
+.intelligent-command :is(.mission-atlas-header, .ic-atlas-filter) { background: var(--white); }
+.intelligent-command .mission-atlas-header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.75rem; }
+.intelligent-command .mission-atlas:has(.mission-atlas-detail[hidden]) .mission-atlas-layout { grid-template-columns: minmax(0, 1fr); }
+.ic-map-views { order: 1; display: inline-flex; gap: 0.16rem; padding: 0.14rem; border: 1px solid var(--line); border-radius: 0.55rem; background: var(--ic-field); }
+.ic-map-views button { min-height: 2rem; padding-inline: 0.65rem; border-radius: 0.35rem; color: var(--ink-muted); font-size: 0.78rem; text-decoration: none; }
+.ic-map-views button[aria-pressed="true"] { color: var(--ic-text); background: var(--ic-raised); }
+.ic-map-views button:hover { color: var(--ic-text); }
+.ic-atlas-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; padding: 0.38rem 0.75rem; border-block-end: 1px solid var(--line); }
+.ic-atlas-filter input, .ic-switcher input { min-height: 2.15rem; border-color: var(--ic-outline); background: var(--ic-field); color: var(--ic-text); font-size: 0.85rem; }
+.ic-atlas-filter input { width: min(100%, 18rem); }
+.ic-no-match { color: var(--ink-muted); font-size: 0.8rem; }
+.intelligent-command .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-board { min-height: clamp(15rem, 39dvh, 30rem); }
+.intelligent-command .mission-atlas[data-ic-view="atlas"] .mission-atlas-viewport { max-height: none; overflow-y: hidden; }
+.intelligent-command .mission-atlas-detail .ic-close { float: inline-end; }
+.ic-close { min-width: 2rem; min-height: 2rem; border: 1px solid var(--line); border-radius: 0.35rem; text-decoration: none; }
+.ic-close:hover { background: var(--ic-raised); }
+.ic-company-tiles, .ic-company-hub { display: none; }
+.mission-company-topology .ic-company-tiles { padding: 0; }
+
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) {
+  --ic-territory: polygon(20% 0, 80% 0, 100% 50%, 80% 100%, 20% 100%, 0 50%);
+}
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) .mission-atlas-board {
+  grid-template: repeat(4, minmax(3.45rem, 1fr)) / repeat(3, minmax(0, 1fr));
+  gap: 0.25rem 1.25rem;
+  padding: clamp(0.75rem, 1.9vw, 1.55rem);
+}
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) :is(.mission-atlas-projects, .ic-company-tiles) {
+  display: grid;
+  grid-template: subgrid / subgrid;
+  grid-area: 1 / 1 / -1 / -1;
+  align-items: center;
+  max-height: none;
+  overflow: visible;
+  pointer-events: none;
+}
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) :is(.mission-atlas-projects, .ic-company-tiles) > li { pointer-events: auto; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) .mission-atlas-projects[data-atlas-projects="end"] { z-index: 1; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) :is([data-ic-region-index="1"], .ic-company-tiles > li:nth-child(1)) { grid-area: 2 / 1; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) :is([data-ic-region-index="2"], .ic-company-tiles > li:nth-child(2)) { grid-area: 1 / 2; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) :is([data-ic-region-index="3"], .ic-company-tiles > li:nth-child(3)) { grid-area: 2 / 3; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) :is([data-ic-region-index="4"], .ic-company-tiles > li:nth-child(4)) { grid-area: 4 / 1; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) [data-ic-region-index="5"] { grid-area: 4 / 2; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) :is([data-ic-region-index="6"], .ic-company-tiles > li:nth-child(5)) { grid-area: 4 / 3; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) :is(.mission-atlas-hub, .ic-company-hub) {
+  display: grid;
+  grid-area: 3 / 2;
+  align-content: center;
+  justify-items: center;
+  min-height: 3.45rem;
+  padding: 0.55rem 18%;
+  background: var(--ic-raised);
+  color: var(--ic-text);
+  text-align: center;
+  clip-path: var(--ic-territory);
+  overflow-wrap: anywhere;
+  z-index: 2;
+}
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) .mission-atlas-hub img { width: 1.85rem; height: auto; padding: 0.12rem; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) .ic-company-hub small { color: var(--ink-muted); font-size: 0.72rem; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) :is(.mission-atlas-projects button, .ic-region) {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr;
+  align-content: center;
+  justify-items: center;
+  min-height: 3.55rem;
+  padding: 0.45rem 17%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ic-text);
+  text-align: center;
+}
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) :is(.mission-atlas-projects button, .ic-region)::before,
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) :is(.mission-atlas-projects button, .ic-region)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: auto;
+  height: auto;
+  margin: 0;
+  border: none;
+  box-shadow: none;
+  background: var(--ic-outline);
+  clip-path: var(--ic-territory);
+}
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) :is(.mission-atlas-projects button, .ic-region)::after { inset: 2px; background: var(--white); }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) [data-atlas-node]:is(:hover, :focus-visible, [aria-pressed="true"]) { color: var(--orb-gold); }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) [data-atlas-node]:is(:hover, :focus-visible, [aria-pressed="true"])::before { background: var(--orb-gold); }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) [data-atlas-node]:is(:hover, :focus-visible, [aria-pressed="true"])::after { background: var(--dark-panel); }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) [data-atlas-node] { isolation: isolate; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) .mission-company-topology:not([hidden]) { display: contents; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) .mission-company-topology > section { display: none; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]).mission-company-map:has(.mission-company-topology:not([hidden])) .mission-atlas-board { display: grid; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]).mission-company-map [data-atlas-links] { display: block; }
+.mission-atlas[data-ic-view="atlas"]:not([data-ic-large]).mission-company-map .mission-atlas-hub { display: none; }
+.intelligent-command .mission-map-as-list .mission-atlas-board { min-height: 0; padding: 0.7rem; gap: 0.3rem; }
+.intelligent-command .mission-map-as-list .mission-atlas-hub { min-height: 0; padding: 0.45rem; }
+.intelligent-command .mission-map-as-list .mission-atlas-hub img { display: none; }
+.intelligent-command .mission-map-as-list .mission-atlas-projects { padding-block: 0; }
+.ic-activity-toggle { min-height: 2.35rem; text-decoration: none; }
+.ic-activity-toggle:hover { color: var(--orb-gold); }
+.ic-activity-toggle::after { content: "⌄"; display: inline-block; margin-inline-start: 0.55rem; color: var(--ink-muted); }
+.ic-activity-toggle[aria-expanded="true"]::after { transform: rotate(180deg); }
+.intelligent-command .mission-activity h2:has(.ic-activity-toggle) { padding-block: 0.24rem; }
+.ic-switcher { width: min(42rem, calc(100% - 1.5rem)); }
+.ic-switcher h3 { margin-block: 0.8rem 0.45rem; font-size: 0.9rem; }
+.ic-switcher .ic-company-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.45rem; }
+.ic-switcher .ic-company-options li { min-width: 0; padding: 0; border: 0; }
+.ic-company-option { width: 100%; min-height: 2.9rem; padding: 0.6rem 0.7rem; border: 1px solid var(--ic-outline); border-radius: 0.45rem; background: var(--white); color: var(--ic-text); font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.ic-company-option[aria-current="true"] { border-color: var(--orb-gold); background: var(--dark-panel); }
+.ic-presence { position: fixed; inset: auto 1rem 1rem auto; margin: 0; width: min(22rem, calc(100% - 2rem)); box-shadow: 0 15px 45px #060a14a6; z-index: 6; }
+.ic-presence p { margin-block-end: 0.65rem; color: var(--ink-muted); font-size: 0.85rem; }
+.ic-presence .ic-presence-scope { font-weight: 700; color: var(--ic-text); overflow-wrap: anywhere; }
+
+@media (max-width: 880px) {
+  .intelligent-command .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-layout { grid-template-columns: minmax(0, 1fr); }
+  .intelligent-command .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-detail { border-inline-start: 0; border-block-start: 1px solid var(--line); }
+}
+@media (min-width: 640px) {
+  .mission-surface:has(.intelligent-command) .mission-rail-tools { display: none; }
+  .mission-surface:has(.intelligent-command) .account-rail { padding: 0.8rem; }
+  .mission-surface:has(.intelligent-command) .account-rail a { min-height: 2.3rem; padding-block: 0.45rem; }
+}
+@media (max-width: 639px) {
+  .mission-surface:has(.intelligent-command) .ic-organization { display: none; }
+  .mission-surface:has(.intelligent-command) .account-header .brand { flex: 1; }
+  .mission-surface:has(.intelligent-command) .mission-header-scope { order: 2; flex-basis: 100%; flex-wrap: wrap; }
+  .ic-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ic-summary div:nth-child(3) { border-inline-start: 0; }
+  .ic-summary div:nth-child(n+3) { border-block-start: 1px solid var(--line); }
+  .ic-switcher .ic-company-options { grid-template-columns: minmax(0, 1fr); }
+  .intelligent-command .mission-atlas-header { gap: 0.5rem; }
+  .intelligent-command .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) .mission-atlas-board { gap: 0.25rem; padding: 0.55rem; }
+  .intelligent-command .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) :is([data-atlas-node] strong, .ic-company-hub strong, .mission-atlas-hub strong) { font-size: 0.72rem; }
+  .intelligent-command .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) :is([data-atlas-node] small, .ic-company-hub small, .mission-atlas-hub span) { font-size: 0.62rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .intelligent-command .mission-atlas-projects button { transition: none; }
+}

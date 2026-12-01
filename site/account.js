@@ -302,7 +302,7 @@ const mapArrange = find("[data-map-arrange]");
 const mapMinimap = find("[data-map-minimap]");
 const atlasFacts = find("[data-atlas-facts]");
 const atlasDestination = find("[data-atlas-destination]");
-if (topologyReady) workspace.classList.add("mission-command-room");
+if (topologyReady) workspace.classList.add("mission-command-room", "intelligent-command");
 const missionCatalog = [
   [["overview", "Mission Control"], ["organization", "Organizations & members"], ["projects", "Projects & applications"], ["environments", "Environments"], ["workspaces", "Workspaces", "Engineering workspace leases are unavailable here. Use Projects & applications to manage registered Cloud resources."]],
   [["repositories", "Repository connections"], ["deployments", "Deployments"], ["infrastructure", "Infrastructure / compute"], ["domains", "Domains & Edge", "Domain management is unavailable in this workspace."]],
@@ -327,6 +327,255 @@ let atlasRead = 0;
 let atlasProject;
 let atlasApplication;
 let atlasFrame;
+let dashboard;
+
+function commandElement(tag, className, label) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (label) element.textContent = label;
+  if (tag === "button") element.type = "button";
+  return element;
+}
+
+function createDashboardDialog(title, className) {
+  const dialog = commandElement("dialog", `mission-command-dialog ${className}`);
+  const heading = commandElement("h2", "", title);
+  heading.id = `${className}-title`;
+  dialog.setAttribute("aria-labelledby", heading.id);
+  const header = commandElement("header");
+  const close = commandElement("button", "plain-button ic-close", "×");
+  close.setAttribute("aria-label", `Close ${title}`);
+  close.addEventListener("click", () => dialog.close());
+  header.append(heading, close);
+  dialog.append(header);
+  document.body.append(dialog);
+  return dialog;
+}
+
+function refreshDashboardScope() {
+  if (!dashboard) return;
+  if (dashboard.switcher.open) dashboard.switcher.close();
+  const organization = activeOrganization();
+  const selected = activeProject.selectedOptions[0];
+  const isCompany = Boolean(selected?.value);
+  dashboard.company.textContent = isCompany ? selected.textContent : "All companies";
+  dashboard.company.setAttribute("aria-label", `Switch company. Current scope ${dashboard.company.textContent}`);
+  dashboard.company.disabled = !organization || activeProject.disabled;
+  dashboard.organization.disabled = !organization;
+  dashboard.organizationPicker.hidden = organizations.length < 2;
+  dashboard.railTitle.textContent = isCompany ? selected.textContent : organization?.name || "Workspace";
+  dashboard.railScope.textContent = isCompany ? "Company workspace" : "Organization workspace";
+  dashboard.railContext.hidden = !organization;
+}
+
+function renderDashboardSummary({ company, applications, environments, organization, companies }) {
+  if (!dashboard) return;
+  const overview = workspace.dataset.missionView === "overview" || workspace.dataset.companyView === "overview";
+  dashboard.summary.hidden = !overview || !organization;
+  const reviews = [...mapObservations.values()];
+  const observed = reviews.length ? `${reviews.length} checked` : "Unobserved";
+  const facts = company
+    ? [["Applications", applications ?? "Checking"], ["Environments", environments ?? "Checking"], ["Workload health", observed], ["Workspace role", company.role]]
+    : [["Company workspaces", companies ?? "Checking"], ["Applications", "Scoped by company"], ["Workload health", "Scoped by environment"], ["Organization role", organization?.role ?? ""]];
+  dashboard.summary.replaceChildren(...facts.map(([term, value]) => {
+    const item = commandElement("div");
+    item.append(commandElement("dt", "", term), commandElement("dd", "", String(value)));
+    return item;
+  }));
+}
+
+function openDashboardInspector() {
+  if (!dashboard) return;
+  dashboard.inspector.hidden = false;
+  dashboard.inspect.setAttribute("aria-expanded", "true");
+  drawAtlasLinks();
+}
+
+function resetDashboardInspector() {
+  if (!dashboard) return;
+  dashboard.inspector.hidden = true;
+  dashboard.inspect.setAttribute("aria-expanded", "false");
+  dashboard.filter.value = "";
+  filterDashboardAtlas();
+}
+
+function filterDashboardAtlas() {
+  const query = dashboard.filter.value.trim().toLocaleLowerCase();
+  let matches = 0;
+  for (const node of missionAtlas.querySelectorAll("[data-atlas-node]")) {
+    const match = node.textContent.toLocaleLowerCase().includes(query);
+    node.closest("li").hidden = !match;
+    if (match && node.getClientRects().length) matches++;
+  }
+  dashboard.empty.hidden = !query || matches > 0;
+  drawAtlasLinks();
+}
+
+function installIntelligentCommand() {
+  const headerActions = find(".mission-header-actions");
+  const summary = commandElement("dl", "ic-summary");
+  summary.setAttribute("aria-label", "Scoped workspace summary");
+  summary.hidden = true;
+  find(".mission-context").after(summary);
+
+  const organization = commandElement("button", "plain-button ic-toolbar-button ic-organization", "Organization");
+  organization.setAttribute("aria-label", "Open organization Mission Control");
+  organization.addEventListener("click", () => {
+    if (!workspaceClosed && activeOrganization()) location.hash = "overview";
+  });
+  const company = commandElement("button", "plain-button ic-toolbar-button ic-company", "All companies");
+  const switcher = createDashboardDialog("Switch dashboard", "ic-switcher");
+  const organizationOption = commandElement("button", "ic-company-option", "Organization Mission Control");
+  const companyTitle = commandElement("h3", "", "Company dashboards");
+  const search = commandElement("input");
+  search.type = "search";
+  search.placeholder = "Find a company…";
+  search.setAttribute("aria-label", "Find a company dashboard");
+  const companies = commandElement("ul", "ic-company-options");
+  const noCompany = commandElement("p", "ic-no-match", "No matching companies.");
+  noCompany.setAttribute("role", "status");
+  switcher.append(organizationOption, companyTitle, search, companies, noCompany);
+  company.setAttribute("aria-haspopup", "dialog");
+  const choose = value => {
+    if (!workspaceClosed && !activeProject.disabled && [...activeProject.options].some(option => option.value === value)) {
+      activeProject.value = value;
+      activeProject.dispatchEvent(new Event("change"));
+    }
+    switcher.close();
+  };
+  organizationOption.addEventListener("click", () => choose(""));
+  function showCompanies() {
+    const filter = search.value.trim().toLocaleLowerCase();
+    const options = [...activeProject.options].filter(option => option.value && option.textContent.toLocaleLowerCase().includes(filter));
+    companies.replaceChildren(...options.map(option => {
+      const item = commandElement("li");
+      const button = commandElement("button", "ic-company-option", option.textContent);
+      if (option.selected) button.setAttribute("aria-current", "true");
+      button.addEventListener("click", () => choose(option.value));
+      item.append(button);
+      return item;
+    }));
+    noCompany.hidden = options.length > 0;
+    if (!activeProject.value) organizationOption.setAttribute("aria-current", "true");
+    else organizationOption.removeAttribute("aria-current");
+  }
+  search.addEventListener("input", showCompanies);
+  switcher.addEventListener("close", () => companies.replaceChildren());
+  company.addEventListener("click", () => {
+    if (workspaceClosed || activeProject.disabled) return;
+    search.value = "";
+    showCompanies();
+    switcher.showModal();
+    search.focus();
+  });
+  commandScope.insertBefore(organization, find("[data-workspace-picker]"));
+  organization.after(company);
+  const railContext = commandElement("div", "ic-rail-context");
+  const railTitle = commandElement("strong");
+  const railScope = commandElement("span");
+  railContext.hidden = true;
+  railContext.append(railTitle, railScope);
+  missionNavigation.prepend(railContext);
+
+  const viewChoices = commandElement("div", "ic-map-views");
+  viewChoices.setAttribute("role", "group");
+  viewChoices.setAttribute("aria-label", "Infrastructure views");
+  for (const label of ["Atlas", "Graph", "List"]) {
+    const view = commandElement("button", "plain-button", label);
+    view.dataset.view = label.toLowerCase();
+    view.addEventListener("click", () => setDashboardMapView(view.dataset.view));
+    viewChoices.append(view);
+  }
+  const mapHeader = find(".mission-atlas-header");
+  mapHeader.append(viewChoices);
+  find("#mission-atlas-heading").textContent = "Infrastructure Atlas";
+  const filterBar = commandElement("div", "ic-atlas-filter");
+  const filter = commandElement("input");
+  filter.type = "search";
+  filter.setAttribute("aria-label", "Filter this scope");
+  filter.placeholder = "Filter this scope…";
+  const empty = commandElement("p", "ic-no-match", "No matching resources.");
+  empty.hidden = true;
+  empty.setAttribute("role", "status");
+  filterBar.append(filter, empty);
+  mapHeader.after(filterBar);
+  filter.addEventListener("input", filterDashboardAtlas);
+  const inspector = find(".mission-atlas-detail");
+  inspector.id = "mission-resource-inspector";
+  inspector.hidden = true;
+  const inspect = commandElement("button", "plain-button", "Inspector");
+  inspect.setAttribute("aria-controls", inspector.id);
+  inspect.setAttribute("aria-expanded", "false");
+  const closeInspector = commandElement("button", "plain-button ic-close", "×");
+  closeInspector.setAttribute("aria-label", "Close resource inspector");
+  inspector.prepend(closeInspector);
+  function hideInspector() {
+    inspector.hidden = true;
+    inspect.setAttribute("aria-expanded", "false");
+    inspect.focus();
+    drawAtlasLinks();
+  }
+  closeInspector.addEventListener("click", hideInspector);
+  inspect.addEventListener("click", () => inspector.hidden ? openDashboardInspector() : hideInspector());
+  const legacyList = find("[data-map-list]");
+  legacyList.hidden = true;
+  legacyList.after(inspect);
+
+  const activityBody = commandActivity.querySelector(".mission-panel-body");
+  const activityHeading = find("#mission-activity-heading");
+  const activityToggle = commandElement("button", "plain-button ic-activity-toggle", "Activity & evidence");
+  activityBody.id = "mission-activity-content";
+  activityBody.hidden = true;
+  activityToggle.setAttribute("aria-expanded", "false");
+  activityToggle.setAttribute("aria-controls", activityBody.id);
+  activityToggle.addEventListener("click", () => {
+    activityBody.hidden = !activityBody.hidden;
+    activityToggle.setAttribute("aria-expanded", String(!activityBody.hidden));
+  });
+  activityHeading.firstChild.replaceWith(activityToggle);
+
+  const assistant = find("[data-mission-assistant]");
+  const presence = createDashboardDialog("Ask PAIGE", "ic-presence");
+  const presenceScope = commandElement("p", "ic-presence-scope");
+  const availability = commandElement("p", "", "PAIGE conversation is unavailable for this workspace.");
+  const browse = commandElement("button", "plain-button ic-toolbar-button", "Search workspace commands");
+  browse.addEventListener("click", () => {
+    presence.close();
+    headerActions.querySelector("[data-mission-command]").click();
+  });
+  presence.append(presenceScope, availability, browse);
+  assistant.setAttribute("aria-haspopup", "dialog");
+  assistant.addEventListener("click", () => {
+    if (workspaceClosed || commandScope.hidden) return;
+    if (presence.open) { presence.close(); return; }
+    const scope = activeProject.selectedOptions[0];
+    presenceScope.textContent = scope?.value ? `${activeOrganization()?.name} / ${scope.textContent}` : activeOrganization()?.name || "Account workspace";
+    presence.show();
+  });
+  presence.addEventListener("keydown", event => {
+    if (event.key === "Escape") { presence.close(); assistant.focus(); }
+  });
+  presence.addEventListener("close", () => { presenceScope.textContent = ""; });
+  return { organization, organizationPicker: find("[data-organization-picker]"), company, switcher, summary, railTitle, railScope, railContext, viewChoices,
+    filter, empty, inspector, inspect, legacyList, presence, presenceScope };
+}
+
+function setDashboardMapView(view) {
+  if (!dashboard) return;
+  missionAtlas.dataset.icView = view;
+  const list = view === "list";
+  if ((dashboard.legacyList.getAttribute("aria-pressed") === "true") !== list) dashboard.legacyList.click();
+  syncDashboardMapTools();
+  for (const button of dashboard.viewChoices.children) button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  filterDashboardAtlas();
+}
+
+function syncDashboardMapTools() {
+  if (!dashboard) return;
+  const arrange = missionAtlas.dataset.icView === "graph" && !companyTopology.hidden;
+  if (!arrange) setMapArrange(false);
+  if (mapArrange) mapArrange.hidden = !arrange;
+}
 const missionViews = {
   overview: ["Mission Control", ""],
   ...(commandReady && { organization: ["Organizations & members", "Manage organization details. Member administration is unavailable in this workspace."] }),
@@ -667,6 +916,7 @@ function showWorkspaceChoices(projects = [], selected = "") {
   activeProject.replaceChildren(new Option("All workspaces", ""), ...projects.map(project => new Option(project.name, project.id)));
   activeProject.value = projects.some(project => project.id === selected) ? selected : "";
   activeProject.disabled = !projects.length;
+  refreshDashboardScope();
 }
 
 function showEnvironmentChoices(records = []) {
@@ -773,15 +1023,44 @@ function drawAtlasLinks() {
     atlasLinks.height = Math.round(board.height * density);
     const context = atlasLinks.getContext("2d");
     if (!context) return;
-    if (missionAtlas.classList.contains("mission-company-map")) return;
+    const company = missionAtlas.classList.contains("mission-company-map");
+    const regional = missionAtlas.dataset.icView === "atlas" && !missionAtlas.hasAttribute("data-ic-large") &&
+      !missionAtlas.classList.contains("mission-environment-map");
+    if (company && !regional) return;
     context.scale(density, density);
-    const hub = find(".mission-atlas-hub").getBoundingClientRect();
+    const hub = find(company ? ".ic-company-hub" : ".mission-atlas-hub")?.getBoundingClientRect();
+    if (!hub?.width) return;
+    if (regional) {
+      context.strokeStyle = "#263d55";
+      for (let row = -30; row < board.height + 40; row += 29) {
+        context.beginPath();
+        for (let x = 0; x <= board.width; x += 8) {
+          const y = row + Math.sin(x / board.width * Math.PI * 2 + row / 170) * 21;
+          if (x === 0) context.moveTo(x, y);
+          else context.lineTo(x, y);
+        }
+        context.stroke();
+      }
+      for (const button of missionAtlas.querySelectorAll(company ? ".ic-company-tiles [data-atlas-node]" : ".mission-atlas-projects [data-atlas-node]")) {
+        const target = button.getBoundingClientRect();
+        if (!target.width) continue;
+        const selected = button.getAttribute("aria-pressed") === "true";
+        context.setLineDash(selected ? [] : [3, 5]);
+        context.strokeStyle = selected ? "#f1c77c" : "#45617a";
+        context.beginPath();
+        context.moveTo(hub.left + hub.width / 2 - board.left, hub.top + hub.height / 2 - board.top);
+        context.lineTo(target.left + target.width / 2 - board.left, target.top + target.height / 2 - board.top);
+        context.stroke();
+      }
+      return;
+    }
     const compact = matchMedia("(max-width: 550px)").matches;
     for (const lane of missionAtlas.querySelectorAll("[data-atlas-projects]")) {
       const start = lane.dataset.atlasProjects === "start";
       const clip = lane.getBoundingClientRect();
       for (const button of lane.querySelectorAll("button")) {
         const node = button.getBoundingClientRect();
+        if (!node.width) continue;
         const middle = node.top + node.height / 2;
         if (middle < clip.top || middle > clip.bottom) continue;
         const fromX = (compact ? hub.left + hub.width / 2 : start ? hub.left : hub.right) - board.left;
@@ -846,6 +1125,7 @@ function paintCompanyTopology(organization, project, applications) {
     ["Environments", environments ? `${environments} registered` : "Not registered", "View the environments registered to this company’s applications.", "environments"],
     ["Configuration", "Per environment", "Choose a registered environment to see its saved configuration and any observed runtime revision.", "configuration"]
   ];
+  renderDashboardSummary({ company: project, organization, applications: applications?.length, environments });
   companyTopology.hidden = !ready;
   companyTopology.replaceChildren();
   const hasMap = ready && !mapViewport.classList.contains("mission-map-as-list");
@@ -878,7 +1158,9 @@ function paintCompanyTopology(organization, project, applications) {
         repositories: "Open repository connections",
         applications: project.role === "owner" ? "Register an application" : "View applications",
         environments: "Open environments",
-        configuration: "Open configuration"
+        configuration: "Open configuration",
+        deployments: "Open deployments",
+        infrastructure: "Open infrastructure"
       })[section];
       atlasDestination.hidden = false;
     }
@@ -887,6 +1169,27 @@ function paintCompanyTopology(organization, project, applications) {
   resetAtlasInspector(ready ? "" : "Checking applications and environments for this company.");
   atlasSelection.textContent = ready ? project.name : "Company inventory";
   if (!ready) return;
+  if (dashboard) {
+    const verified = [...mapObservations.values()].some(record => record.release?.version != null);
+    const regions = [source[0], ["Applications", applications.length ? `${applications.length} registered` : "Not registered", "Manage the applications registered to this company.", "applications"],
+      data[0], ["Deployments", verified ? "Release check available" : "Unobserved", "Review releases for this company’s registered environments.", "deployments"],
+      ["Infrastructure / compute", mapObservations.size ? "Workload checks available" : "Unobserved", "Inspect workloads by application and environment.", "infrastructure"]];
+    const tiles = commandElement("ul", "ic-company-tiles");
+    tiles.setAttribute("aria-label", "Company management areas");
+    for (const [name, state, detail, section] of regions) {
+      const item = commandElement("li");
+      const button = commandElement("button", "ic-region");
+      button.dataset.atlasNode = "";
+      button.setAttribute("aria-pressed", "false");
+      button.append(commandElement("strong", "", name), commandElement("small", "", state));
+      button.addEventListener("click", () => { select(button, name, detail, section); openDashboardInspector(); });
+      item.append(button);
+      tiles.append(item);
+    }
+    const hub = commandElement("div", "ic-company-hub");
+    hub.append(commandElement("strong", "", project.name), commandElement("small", "", "Company registry"));
+    companyTopology.append(tiles, hub);
+  }
   for (const [label, resources] of [["Source & Edge", source], ["Application", workload], ["Data & Configuration", data]]) {
     const lane = document.createElement("section");
     const heading = document.createElement("h3");
@@ -907,7 +1210,7 @@ function paintCompanyTopology(organization, project, applications) {
       button.append(title, status);
       item.append(button);
       list.append(item);
-      button.addEventListener("click", () => select(button, name, detail, section, app));
+      button.addEventListener("click", () => { select(button, name, detail, section, app); openDashboardInspector(); });
       if (resources === workload && item === list.firstChild) select(button, name, detail, section, app);
     }
     companyTopology.append(lane);
@@ -920,6 +1223,8 @@ function paintAtlas(organization, projects = [], registryPath, revision, project
   missionAtlas.classList.remove("mission-environment-map");
   if (catalogReady) find(".mission-topology-lanes").hidden = true;
   missionAtlas.hidden = !organization;
+  missionAtlas.toggleAttribute("data-ic-large", !project && projects.length > 6);
+  if (dashboard && !project) renderDashboardSummary({ organization, companies: registryPath ? projects.length : undefined });
   if (topologyReady) {
     const company = Boolean(organization && project);
     missionAtlas.classList.toggle("mission-company-map", company);
@@ -934,6 +1239,7 @@ function paintAtlas(organization, projects = [], registryPath, revision, project
       for (const list of missionAtlas.querySelectorAll("[data-atlas-projects]")) list.replaceChildren();
       workspace.classList.toggle("mission-atlas-populated", Boolean(applications?.length));
       paintCompanyTopology(organization, project, applications);
+      if (dashboard) { syncDashboardMapTools(); filterDashboardAtlas(); }
       return;
     }
   }
@@ -943,7 +1249,9 @@ function paintAtlas(organization, projects = [], registryPath, revision, project
   find("[data-atlas-organization]").textContent = project?.name ?? organization?.name ?? "";
   const atlasKind = find("[data-atlas-kind]");
   if (atlasKind) atlasKind.textContent = project ? "Project workspace" : "Organization";
-  find("[data-atlas-count]").textContent = registryPath ? `${records.length} ${kind}${records.length === 1 ? "" : "s"}` : "";
+  find("[data-atlas-count]").textContent = registryPath
+    ? project ? `${records.length} ${kind}${records.length === 1 ? "" : "s"}` : `${records.length} ${records.length === 1 ? "company" : "companies"}`
+    : "";
   find("[data-atlas-list]").hidden = commandReady || !projects.length;
   let message = "";
   if (project) message = records.length ? "Select an application to see its registered environments." : "No applications registered.";
@@ -955,11 +1263,12 @@ function paintAtlas(organization, projects = [], registryPath, revision, project
   for (const [lane, nodes] of [["start", records.slice(0, split)], ["end", records.slice(split)]]) {
     const list = find(`[data-atlas-projects="${lane}"]`);
     list.setAttribute("aria-label", `${lane === "end" ? "More " : ""}${kind} nodes`);
-    list.replaceChildren(...nodes.map(record => {
+    list.replaceChildren(...nodes.map((record, index) => {
       const item = document.createElement("li");
       const button = document.createElement("button");
       const name = document.createElement("strong");
       const role = document.createElement("small");
+      item.dataset.icRegionIndex = String(lane === "start" ? index + 1 : split + index + 1);
       button.type = "button";
       button.dataset.atlasNode = record.id;
       button.setAttribute("aria-pressed", "false");
@@ -988,6 +1297,7 @@ function paintAtlas(organization, projects = [], registryPath, revision, project
           atlasApplication = record.id;
           atlasOpen.textContent = "Show application details";
           atlasOpen.hidden = false;
+          openDashboardInspector();
           drawAtlasLinks();
           return;
         }
@@ -997,7 +1307,8 @@ function paintAtlas(organization, projects = [], registryPath, revision, project
       return item;
     }));
   }
-  drawAtlasLinks();
+  if (dashboard) filterDashboardAtlas();
+  else drawAtlasLinks();
 }
 
 function environmentTarget() {
@@ -1088,7 +1399,7 @@ function paintEnvironmentAtlas({ application, environment }) {
       label.textContent = name;
       caption.textContent = kind;
       button.append(label, caption);
-      button.addEventListener("click", () => select(name, detail, button));
+      button.addEventListener("click", () => { select(name, detail, button); openDashboardInspector(); });
       item.append(button);
       return item;
     }));
@@ -1104,6 +1415,7 @@ function paintEnvironmentAtlas({ application, environment }) {
     atlasFacts.hidden = false;
   }
   paintReleaseTrail();
+  if (dashboard) filterDashboardAtlas();
 }
 
 async function selectAtlasProject(selection) {
@@ -1111,6 +1423,7 @@ async function selectAtlasProject(selection) {
   if (workspaceClosed || (view !== "overview" && !(commandReady && view === "infrastructure")) ||
       selection.revision !== projectRevision || selection.organization !== organizationControl.value) return;
   resetAtlasInspector("Loading applications…");
+  openDashboardInspector();
   const read = atlasRead;
   const current = () => read === atlasRead && !workspaceClosed &&
     workspace.dataset.missionView === view && selection.revision === projectRevision &&
@@ -1244,10 +1557,7 @@ if (commandReady) {
       drawMapMinimap();
     });
     const assistant = find("[data-mission-assistant]");
-    if (assistant) {
-      assistant.hidden = false;
-      assistant.addEventListener("click", () => commandSetup.click());
-    }
+    if (assistant) assistant.hidden = false;
   }
   for (const button of missionAtlas.querySelectorAll("[data-map-zoom]")) {
     button.addEventListener("click", () => {
@@ -1289,6 +1599,10 @@ if (commandReady) {
     }
     drawAtlasLinks();
   });
+  if (topologyReady && find("[data-mission-assistant]")) {
+    dashboard = installIntelligentCommand();
+    setDashboardMapView(compactMission.matches ? "list" : "atlas");
+  }
   activeProject.addEventListener("change", () => {
     if (!activeOrganization() || workspaceClosed || activeProject.disabled) return;
     const target = activeProject.value ? projectWorkspaceHash(organizationControl.value, activeProject.value) : "#overview";
@@ -1496,6 +1810,8 @@ missionObservationLink?.addEventListener("click", event => {
 
 function renderMissionRoute(moveFocus = false) {
   if (!missionViewsReady || workspaceClosed) return;
+  resetDashboardInspector();
+  if (dashboard?.presence.open) dashboard.presence.close();
   const requested = location.hash.slice(1);
   const targetProject = projectWorkspaceRoute();
   const leavingProject = workspace.dataset.missionView === "project";
@@ -1507,6 +1823,7 @@ function renderMissionRoute(moveFocus = false) {
   legacyAtlasNavigation = undefined;
   const [label, description] = targetProject ? ["Company dashboard", ""] : missionViews[view];
   workspace.dataset.missionView = view;
+  if (dashboard && view !== "overview" && targetProject?.section !== "overview") dashboard.summary.hidden = true;
   if (catalogReady) {
     workspace.dataset.companyView = targetProject?.section ?? "";
     companyDirectory.hidden = view !== "overview" || !find("[data-company-directory-list]").children.length;
@@ -1571,6 +1888,12 @@ function isReleaseNavigationCurrent(target) {
 function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
+  if (dashboard) {
+    for (const dialog of [dashboard.switcher, dashboard.presence]) if (dialog.open) dialog.close();
+    dashboard.summary.replaceChildren();
+    dashboard.presenceScope.textContent = "";
+    resetDashboardInspector();
+  }
   pendingReleaseEvidence = undefined;
   legacyAtlasNavigation = undefined;
   previousProjectTrigger = undefined;
@@ -1629,6 +1952,7 @@ if (workspace) {
   });
   compactMission?.addEventListener("change", () => {
     if (workspaceClosed || find("[data-account-content]").hidden) return;
+    if (dashboard) setDashboardMapView(compactMission.matches ? "list" : "atlas");
     const focusWouldBeHidden = compactMission.matches && missionNavigation.contains(document.activeElement);
     setMissionMenu(false);
     if (focusWouldBeHidden) missionMenu.focus();
@@ -2778,7 +3102,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
         paintAtlas(mapProject.organization, [], registryPath, revision, project, records);
         if (catalogReady) {
           const environments = records.reduce((total, app) => total + app.environments.length, 0);
-          companyStatus.textContent = records.length ? `${records.length} registered ${records.length === 1 ? "application" : "applications"} · ${environments} registered ${environments === 1 ? "environment" : "environments"}`
+          companyStatus.textContent = dashboard && focused.section === "overview" ? "" : records.length ? `${records.length} registered ${records.length === 1 ? "application" : "applications"} · ${environments} registered ${environments === 1 ? "environment" : "environments"}`
             : "No applications or environments registered for this company.";
         }
       }
@@ -2931,7 +3255,8 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         projectStatus.textContent = "This project is unavailable in your account.";
         return;
       }
-      missionHeading.textContent = project.name;
+      missionHeading.textContent = focused.section === "overview" ? project.name
+        : focused.section === "preview-setup" ? "First application" : companySectionLabel(focused.section) ?? project.name;
       if (topologyReady) find("[data-mission-scope]").textContent = `${selected.name} / ${project.name}`;
       document.title = `${project.name} · PAIGE Cloud`;
       showCompanyDashboard(focused, "Checking registered applications and environments…");
@@ -3038,6 +3363,8 @@ function renderOrganizations(records, selectedId) {
 }
 
 organizationControl?.addEventListener("change", () => {
+  if (dashboard?.presence.open) dashboard.presence.close();
+  resetDashboardInspector();
   if (projectWorkspaceRoute()) {
     ++projectRevision;
     previousProjectTrigger = undefined;
