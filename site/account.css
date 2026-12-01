@@ -88,6 +88,50 @@
 .account-surface .registry-editor p { padding: 0; margin: 0; overflow-wrap: anywhere; }
 .registry-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; }
 .registry-actions button { min-height: 2.75rem; }
+.registry-registration-review {
+  display: grid;
+  gap: 0.9rem;
+  width: min(100%, 39rem);
+  padding: clamp(1rem, 2.2vw, 1.5rem);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--white);
+}
+.registry-registration-review h3 { margin: 0; font-size: 1rem; }
+.registry-registration-scope {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--line);
+}
+.registry-registration-scope > div {
+  min-width: 0;
+  padding: 0.7rem 0.85rem;
+  background: var(--white);
+}
+.registry-registration-scope dt { color: var(--ink-muted); font-size: 0.8rem; }
+.registry-registration-scope dd { margin: 0.2rem 0 0; font-weight: 650; overflow-wrap: anywhere; }
+.registry-registration-effects > div {
+  display: grid;
+  grid-template-columns: minmax(7rem, 1fr) minmax(0, 2fr);
+  gap: 0.7rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.88rem;
+}
+.registry-registration-effects dt { font-weight: 650; }
+.registry-registration-effects dd { color: var(--ink-muted); overflow-wrap: anywhere; text-align: end; }
+@media (max-width: 520px) {
+  .registry-registration-scope > div { padding: 0.5rem 0.6rem; }
+  .registry-registration-effects > div { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }
+  .registry-registration-effects dd { text-align: start; }
+}
+@media (max-width: 350px) {
+  .registry-registration-scope { grid-template-columns: minmax(0, 1fr); }
+}
 .project-list .registry-editor { flex: 1 0 100%; }
 .organization-list { padding: 0; list-style: none; }
 .organization-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; border-bottom: 1px solid var(--line); padding: 0.7rem 0; overflow-wrap: anywhere; }
