@@ -299,6 +299,12 @@ const registryWorkbenchReady = topologyReady &&
   getComputedStyle(workspace).getPropertyValue("--mission-registry-workbench").trim() === "1";
 const configurationWorkbenchReady = registryWorkbenchReady &&
   getComputedStyle(workspace).getPropertyValue("--mission-configuration-workbench").trim() === "1";
+const accessWorkbenchReady = configurationWorkbenchReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-access-workbenches").trim() === "1";
+const organizationSection = find(".mission-organization");
+const accessWorkbench = accessWorkbenchReady && organizationSection ? commandElement("div", "access-workbench") : null;
+if (accessWorkbench) organizationSection.append(accessWorkbench);
+let accessWorkbenchRevision = 0;
 const compactMission = topologyReady ? matchMedia("(max-width: 639px)") : legacyCompactMission;
 const mapFocus = find("[data-map-focus]");
 const mapLegend = find("[data-map-legend]");
@@ -706,7 +712,7 @@ function syncDashboardMapTools() {
 }
 const missionViews = {
   overview: ["Mission Control", ""],
-  ...(commandReady && { organization: ["Organizations & members", "Manage organization details. Member administration is unavailable in this workspace."] }),
+  ...(commandReady && { organization: ["Organizations & members", accessWorkbenchReady ? "" : "Manage organization details. Member administration is unavailable in this workspace."] }),
   projects: ["Projects", ""],
   infrastructure: ["Infrastructure", "Open a project to inspect a registered workload. Health is checked on demand for its bound environment."],
   deployments: ["Deployments", "Open a project to check the serving release for a bound workload."],
@@ -1842,6 +1848,43 @@ if (catalogReady) {
   });
 }
 
+function renderDeveloperCatalog(result) {
+  const item = commandElement("li", "developer-catalog");
+  const operations = commandElement("label", "developer-select", "Operation");
+  const select = commandElement("select");
+  operations.append(select);
+  const grid = commandElement("div", "access-workbench-grid");
+  const contract = commandElement("section", "access-workbench-panel");
+  const identity = commandElement("section", "access-workbench-panel");
+  const title = commandElement("h3");
+  contract.setAttribute("aria-live", "polite");
+  const method = commandElement("span", "developer-method");
+  const route = commandElement("code");
+  const endpoint = commandElement("div", "developer-endpoint");
+  const authority = commandElement("p");
+  endpoint.append(method, route);
+  contract.append(title, endpoint, commandElement("h4", "", "Required authority"), authority);
+  identity.append(commandElement("h3", "", "Client access"),
+    commandElement("p", "", "HTTP API · Cloud account session"),
+    commandElement("p", "", "Each request rechecks access to its resource."),
+    commandElement("p", "", "SDK, CLI, MCP and event adapters require separate qualification."),
+    commandElement("h4", "", "Contract"),
+    commandElement("code", "", result.schema));
+  result.operations.forEach(({ name }, index) => select.add(new Option(name, String(index))));
+  const show = () => {
+    const operation = result.operations[Number(select.value)];
+    title.textContent = operation.name;
+    method.textContent = operation.method;
+    route.textContent = operation.path;
+    authority.textContent = operation.access;
+  };
+  select.addEventListener("change", show);
+  show();
+  grid.append(contract, identity);
+  item.append(commandElement("h3", "", "Private operation catalog"), operations, grid);
+  return item;
+}
+
 async function loadDeveloperReference() {
   const revision = ++developerRevision;
   const current = () => !workspaceClosed && revision === developerRevision && !developerPage.hidden;
@@ -1857,6 +1900,10 @@ async function loadDeveloperReference() {
       throw new Error("Invalid API reference");
     }
     developerStatus.textContent = result.operations.length ? "" : "No endpoints are available in this environment.";
+    if (accessWorkbench && result.operations.length) {
+      developerOperations.replaceChildren(renderDeveloperCatalog(result));
+      return;
+    }
     developerOperations.replaceChildren(...result.operations.map(({ name, method, path, access }) => {
       const item = document.createElement("li");
       const label = document.createElement("strong");
@@ -1877,6 +1924,100 @@ async function loadDeveloperReference() {
     if (!current()) return;
     developerStatus.textContent = "API reference is unavailable. Try again.";
     developerRetry.hidden = false;
+  }
+}
+
+async function loadWorkspaceAccess() {
+  if (!accessWorkbench) return;
+  accessWorkbench.replaceChildren();
+  const organization = activeOrganization();
+  if (workspace.dataset.missionView !== "organization" || !organization) return;
+  const route = missionRouteRevision;
+  const revision = ++accessWorkbenchRevision;
+  const current = () => !workspaceClosed && revision === accessWorkbenchRevision && route === missionRouteRevision &&
+    workspace.dataset.missionView === "organization" && activeOrganization()?.id === organization.id;
+  const heading = commandElement("h2", "", "Workspace access");
+  const status = commandElement("p", "", "Reading your company access…");
+  status.setAttribute("role", "status");
+  const grid = commandElement("div", "access-workbench-grid");
+  const matrix = commandElement("section", "access-workbench-panel");
+  const inspector = commandElement("section", "access-workbench-panel");
+  accessWorkbench.append(heading, status, grid);
+  try {
+    const path = `/organizations/${encodeURIComponent(organization.id)}/projects`;
+    const companies = await readRegistryList(path);
+    if (!current()) return;
+    matrix.append(commandElement("h3", "", "Your company access"));
+    const inspectorHeading = commandElement("h3", "", "Access inspector");
+    inspectorHeading.tabIndex = -1;
+    inspector.append(inspectorHeading);
+    const companyName = commandElement("p");
+    const companyRole = commandElement("strong");
+    const selection = commandElement("div");
+    selection.setAttribute("aria-live", "polite");
+    selection.append(companyName, companyRole);
+    inspector.append(selection, commandElement("p", "", "Member lists, invitations and role changes are unavailable in this workspace."));
+    if (companies.length) {
+      const table = commandElement("table", "access-workbench-table");
+      table.setAttribute("aria-label", "Your company access");
+      const head = table.createTHead().insertRow();
+      for (const label of ["Company workspace", "Effective access"]) {
+        const cell = commandElement("th", "", label);
+        cell.scope = "col";
+        head.append(cell);
+      }
+      const rows = table.createTBody();
+      const buttons = [];
+      const select = company => {
+        companyName.textContent = company.name;
+        companyRole.textContent = company.role;
+        for (const [entry, button] of buttons) button.setAttribute("aria-pressed", String(entry === company));
+      };
+      for (const company of companies) {
+        const row = rows.insertRow();
+        const button = commandElement("button", "plain-button", company.name);
+        button.type = "button";
+        button.addEventListener("click", () => {
+          select(company);
+          if (compactMission.matches) inspectorHeading.focus();
+        });
+        buttons.push([company, button]);
+        row.insertCell().append(button);
+        row.insertCell().textContent = company.role;
+      }
+      select(companies[0]);
+      matrix.append(table);
+    } else {
+      companyName.textContent = organization.name;
+      companyRole.textContent = organization.role;
+      matrix.append(commandElement("p", "", "You have no registered company access in this organization."));
+    }
+    status.textContent = "";
+    grid.append(matrix, inspector);
+  } catch (error) {
+    if (!current()) return;
+    if (error.status === 401) {
+      clearWorkspace();
+      location.replace("/sign-in");
+      return;
+    }
+    if (error.status === 403 || error.status === 404) {
+      status.textContent = "Company access is unavailable in this organization.";
+      return;
+    }
+    status.textContent = "Company access could not be read.";
+    const retry = commandElement("button", "plain-button", "Retry company access");
+    retry.type = "button";
+    retry.addEventListener("click", async () => {
+      const loading = loadWorkspaceAccess();
+      const status = accessWorkbench.querySelector("[role=status]");
+      if (status) {
+        status.tabIndex = -1;
+        status.focus();
+      }
+      await loading;
+    });
+    accessWorkbench.append(retry);
   }
 }
 
@@ -1995,11 +2136,16 @@ function renderMissionRoute(moveFocus = false) {
       developerOperations.replaceChildren();
     }
   }
+  if (accessWorkbench) {
+    if (view === "organization") void loadWorkspaceAccess();
+    else accessWorkbench.replaceChildren();
+  }
   if (moveFocus) {
     setMissionMenu(false);
     if ((registryWorkbenchReady && (["projects", "environments"].includes(view) ||
         ["applications", "environments"].includes(targetProject?.section))) ||
-        (configurationWorkbenchReady && (view === "configuration" || targetProject?.section === "configuration"))) {
+        (configurationWorkbenchReady && (view === "configuration" || targetProject?.section === "configuration")) ||
+        (accessWorkbenchReady && ["organization", "developer"].includes(view))) {
       missionHeading.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     } else {
@@ -2057,6 +2203,7 @@ function clearWorkspace() {
   developerRevision++;
   projectList?.replaceChildren();
   developerOperations?.replaceChildren();
+  accessWorkbench?.replaceChildren();
   organizationControl?.replaceChildren();
   const scope = find("[data-mission-scope]");
   if (scope) {
@@ -4335,12 +4482,14 @@ function renderOrganizations(records, selectedId) {
     new Option(organization.name, organization.id)));
   if (selectedId) organizationControl.value = selectedId;
   find("[data-organization-picker]").hidden = !organizations.length;
+  if (!find("[data-account-content]").hidden && workspace.dataset.missionView === "organization") void loadWorkspaceAccess();
   if (!projectWorkspaceRoute()) void loadProjects();
 }
 
 organizationControl?.addEventListener("change", () => {
   dashboard?.presence.sync();
   resetDashboardInspector();
+  if (workspace.dataset.missionView === "organization") void loadWorkspaceAccess();
   if (projectWorkspaceRoute()) {
     ++projectRevision;
     previousProjectTrigger = undefined;

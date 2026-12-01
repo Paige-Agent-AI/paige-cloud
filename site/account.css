@@ -1158,6 +1158,7 @@
 
 .mission-surface .account-workspace { --mission-registry-workbench: 1; }
 .mission-surface .account-workspace { --mission-configuration-workbench: 1; }
+.mission-surface .account-workspace { --mission-access-workbenches: 1; }
 .intelligent-command[data-mission-view="projects"]:has(.registry-directory-applications) .mission-organization:not(:has([data-account-form="organization"]:not([hidden]))),
 .intelligent-command[data-mission-view="projects"]:has(.registry-directory-applications) :is(.account-facts, .project-workspace-link),
 .registry-directory-link { display: none; }
@@ -1328,6 +1329,64 @@
 .configuration-comparison caption { padding-block-end: 0.4rem; text-align: start; font-weight: 650; }
 .configuration-comparison :is(th, td) { text-align: start; padding: 0.5rem; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
 .configuration-comparison thead { background: var(--white); }
+.intelligent-command :is(.access-workbench, .developer-catalog) {
+  min-width: 0;
+  padding: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.72rem;
+  background: var(--paper);
+}
+.access-workbench:empty { display: none; }
+.developer-operations li.developer-catalog { grid-template-columns: minmax(0, 1fr); }
+.developer-catalog > h3 { margin: 0 0 0.55rem; font-size: 1.08rem; }
+.intelligent-command .access-workbench h2 { margin: 0 0 0.6rem; font-size: 1.08rem; }
+.access-workbench-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 0.7rem;
+  margin-block-start: 0.4rem;
+}
+.access-workbench-panel {
+  min-width: 0;
+  padding: 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.48rem;
+  background: var(--white);
+}
+.access-workbench-panel :is(h3, h4) { margin: 0 0 0.45rem; font-size: 0.87rem; }
+.intelligent-command .access-workbench-panel p { margin: 0 0 0.55rem; padding: 0; overflow-wrap: anywhere; }
+.access-workbench-table { width: 100%; border-collapse: collapse; text-align: start; }
+.access-workbench-table :is(th, td) { padding: 0.24rem; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; text-align: start; }
+.access-workbench-table th { font-size: 0.78rem; }
+.access-workbench-table button { min-block-size: 2.75rem; max-inline-size: 100%; text-align: start; white-space: normal; }
+.access-workbench-table button[aria-pressed="true"] { border-color: var(--orb-gold); color: var(--orb-gold); }
+.developer-select { display: flex; align-items: center; flex-wrap: wrap; gap: 0.45rem; margin-block-end: 0.7rem; font-weight: 650; }
+.developer-select select {
+  max-inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.35rem;
+  background: var(--white);
+  color: inherit;
+  font: inherit;
+}
+.developer-endpoint {
+  display: flex;
+  align-items: start;
+  gap: 0.45rem;
+  min-inline-size: 0;
+  padding: 0.5rem;
+  margin-block-end: 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.35rem;
+  background: var(--paper);
+}
+.developer-method { flex: none; color: var(--orb-gold); font-weight: 700; }
+.developer-catalog code { min-inline-size: 0; overflow-wrap: anywhere; }
+@media (max-width: 699px) {
+  .access-workbench-grid { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 1099px) {
   .registry-workbench-grid:not(.registry-workbench-environments) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
   .registry-workbench-grid:not(.registry-workbench-environments) > :last-child { grid-column: 1 / -1; }
