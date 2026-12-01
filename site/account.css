@@ -1160,6 +1160,8 @@
 .mission-surface .account-workspace { --mission-configuration-workbench: 1; }
 .mission-surface .account-workspace { --mission-access-workbenches: 1; }
 .mission-surface .account-workspace { --mission-delivery-workbenches: 1; }
+.mission-surface .account-workspace { --mission-service-workbenches: 1; }
+.account-entry-page { --account-sessions-workbench: 1; }
 .intelligent-command[data-mission-view="projects"]:has(.registry-directory-applications) .mission-organization:not(:has([data-account-form="organization"]:not([hidden]))),
 .intelligent-command[data-mission-view="projects"]:has(.registry-directory-applications) :is(.account-facts, .project-workspace-link),
 .registry-directory-link { display: none; }
@@ -1415,8 +1417,54 @@
   margin-block: 0.55rem;
 }
 .delivery-scope-evidence h3 { margin: 0 0 0.25rem; }
+.service-workbench { margin-block-start: 0.65rem; }
+.service-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.6rem;
+  margin: 0 0 0.65rem;
+}
+.service-scope dt { color: var(--ink-muted); font-size: 0.8rem; }
+.service-scope dd { margin: 0 0.5rem 0 0; overflow-wrap: anywhere; }
+.service-next { display: inline-flex; align-items: center; min-block-size: 2.75rem; }
+.intelligent-command .project-list li.live-operations-workbench {
+  display: block;
+  min-inline-size: 0;
+  padding: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--paper);
+}
+.compute-readback { margin-block: 0.55rem; }
+.compute-readback .compute-status { margin-block: 0; }
+.account-entry-page .account-entry.account-session-page {
+  width: min(100% - 2rem, 52rem);
+  margin-block-start: clamp(1rem, 4vh, 3rem);
+}
+.account-session-page .account-entry-content { padding: clamp(0.85rem, 3vw, 1.65rem); }
+.account-profile-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 0.7rem;
+  margin-block: 0.75rem;
+}
+.profile-workbench-panel {
+  min-inline-size: 0;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--field);
+}
+.profile-workbench-panel h2 { margin: 0 0 0.5rem; font-size: 0.92rem; }
+.profile-workbench-panel p { margin-block: 0.4rem; overflow-wrap: anywhere; }
+.profile-workbench-facts { margin: 0 0 0.45rem; }
+.profile-workbench-facts dt { color: var(--muted); font-size: 0.8rem; }
+.profile-workbench-facts dd { margin: 0.15rem 0 0; overflow-wrap: anywhere; }
+.profile-workbench-panel form { margin-block-start: 0.5rem; }
+.profile-workbench-panel button { min-block-size: 2.75rem; }
 @media (max-width: 699px) {
-  .access-workbench-grid, .delivery-scope-evidence { grid-template-columns: minmax(0, 1fr); }
+  .access-workbench-grid, .delivery-scope-evidence, .account-profile-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 1099px) {
   .registry-workbench-grid:not(.registry-workbench-environments) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
