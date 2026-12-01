@@ -301,6 +301,8 @@ const configurationWorkbenchReady = registryWorkbenchReady &&
   getComputedStyle(workspace).getPropertyValue("--mission-configuration-workbench").trim() === "1";
 const accessWorkbenchReady = configurationWorkbenchReady &&
   getComputedStyle(workspace).getPropertyValue("--mission-access-workbenches").trim() === "1";
+const deliveryWorkbenchReady = accessWorkbenchReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-delivery-workbenches").trim() === "1";
 const organizationSection = find(".mission-organization");
 const accessWorkbench = accessWorkbenchReady && organizationSection ? commandElement("div", "access-workbench") : null;
 if (accessWorkbench) organizationSection.append(accessWorkbench);
@@ -2145,7 +2147,8 @@ function renderMissionRoute(moveFocus = false) {
     if ((registryWorkbenchReady && (["projects", "environments"].includes(view) ||
         ["applications", "environments"].includes(targetProject?.section))) ||
         (configurationWorkbenchReady && (view === "configuration" || targetProject?.section === "configuration")) ||
-        (accessWorkbenchReady && ["organization", "developer"].includes(view))) {
+        (accessWorkbenchReady && ["organization", "developer"].includes(view)) ||
+        (deliveryWorkbenchReady && ["repositories", "deployments"].includes(targetProject?.section ?? view))) {
       missionHeading.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     } else {
@@ -3105,6 +3108,7 @@ function setupRegisteredTargetPicker(records, application, environment, target, 
 function repositoryReviewItem(records, applicationsPath, scope, revision) {
   const item = document.createElement("li");
   item.className = "repository-review-item";
+  if (deliveryWorkbenchReady) item.classList.add("delivery-workbench");
   item.innerHTML = `
     <section class="repository-review" aria-label="Repository review">
       <div class="registered-target-picker">
@@ -3119,6 +3123,10 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
         <div><dt>Recorded ref</dt><dd></dd></div>
         <div><dt>Recorded at</dt><dd><time></time></dd></div>
       </dl>
+      ${deliveryWorkbenchReady ? `<div class="delivery-scope-evidence" hidden>
+        <section><h3>Permission boundary</h3><p>This readback uses the company, application and environment selected above. Provider permissions require separate verification.</p></section>
+        <section><h3>Release history</h3><p>Review releases for this environment before making a source change.</p><a class="mission-link">Open deployments</a></section>
+      </div>` : ""}
       <button type="button" class="plain-button" hidden>Retry binding check</button>
     </section>`;
   const [application, environment] = item.querySelectorAll("select");
@@ -3127,6 +3135,7 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
   const evidence = item.querySelector("dl");
   const [repository, identifier, ref] = evidence.querySelectorAll("dd");
   const recorded = evidence.querySelector("time");
+  const scopeEvidence = item.querySelector(".delivery-scope-evidence");
   const retry = item.querySelector("button");
   const route = location.hash;
   let generation = 0;
@@ -3139,6 +3148,10 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
       scope.organization === organizationControl.value && route === location.hash && request === generation;
     if (!current()) return;
     requirements.hidden = evidence.hidden = retry.hidden = true;
+    if (scopeEvidence) {
+      scopeEvidence.hidden = true;
+      scopeEvidence.querySelector("a").removeAttribute("href");
+    }
     repository.textContent = identifier.textContent = ref.textContent = recorded.textContent = "";
     recorded.removeAttribute("datetime");
     if (!app || !app.environments.includes(environmentId)) {
@@ -3167,6 +3180,11 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
       recorded.dateTime = date.toISOString();
       recorded.textContent = date.toLocaleString();
       evidence.hidden = false;
+      if (scopeEvidence) {
+        const target = new URLSearchParams({ application: app.id, environment: environmentId });
+        scopeEvidence.querySelector("a").href = `${projectWorkspaceHash(scope.organization, scope.project, "deployments")}?${target}`;
+        scopeEvidence.hidden = false;
+      }
       status.textContent = "Recorded binding";
     } catch (error) {
       if (!current()) return;
@@ -3486,6 +3504,7 @@ function computeWorkbenchItem(records, applicationsPath, scope, revision, compan
 
 function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
   const item = document.createElement("li");
+  if (deliveryWorkbenchReady) item.classList.add("delivery-workbench");
   item.innerHTML = `
     <div class="registered-target-picker">
       <label class="organization-picker">Application <select></select></label>
@@ -3499,18 +3518,23 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
       </section>
       <section aria-label="Candidate release">
         <h3>Candidate release</h3>
-        <p>Reviewed candidate evidence is unavailable in this view.</p>
+        <p data-candidate-summary>Reviewed candidate evidence is unavailable in this view.</p>
       </section>
     </div>`;
   const [application, environment] = item.querySelectorAll("select");
   const status = item.querySelector("[role='status']");
   const evidence = item.querySelector(".deployment-evidence");
   const serving = item.querySelector("[data-serving-release]");
+  const servingPane = serving.closest("section");
+  const servingHeading = servingPane.querySelector("h3");
+  const candidate = item.querySelector("[data-candidate-summary]");
+  const candidatePane = candidate.closest("section");
   function update() {
     const app = records.find(entry => entry.id === application.value);
     const target = environment.value;
     evidence.hidden = true;
     serving.replaceChildren();
+    candidate.textContent = "Reviewed candidate evidence is unavailable in this view.";
     if (!app || !app.environments.includes(target)) {
       status.textContent = !records.length ? "No applications are registered for this company."
         : app && !app.environments.length ? "This application has no registered environments."
@@ -3519,14 +3543,17 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
     }
     if (target === "preview" && app.privatePreviewActions?.length) {
       status.textContent = "";
-      serving.append(privatePreviewReleasePanel(app, applicationsPath));
+      const showCandidate = deliveryWorkbenchReady && app.privatePreviewActions.includes("metadata");
+      serving.append(privatePreviewReleasePanel(app, applicationsPath, showCandidate ? candidate : null));
       evidence.hidden = false;
-      evidence.querySelector("h3").textContent = "Private Preview";
-      evidence.querySelector("section:last-child").hidden = true;
+      servingHeading.textContent = deliveryWorkbenchReady ? "Serving readback · Private Preview" : "Private Preview";
+      if (deliveryWorkbenchReady) servingPane.setAttribute("aria-label", servingHeading.textContent);
+      candidatePane.hidden = !showCandidate;
       return;
     }
-    evidence.querySelector("h3").textContent = "Live alias and published versions";
-    evidence.querySelector("section:last-child").hidden = false;
+    servingHeading.textContent = deliveryWorkbenchReady ? "Serving readback" : "Live alias and published versions";
+    if (deliveryWorkbenchReady) servingPane.setAttribute("aria-label", servingHeading.textContent);
+    candidatePane.hidden = false;
     if (!releaseInventoryReady || app.releaseInventoryEnvironment !== target) {
       status.textContent = "No deployment evidence for this application and environment.";
       return;
@@ -3650,7 +3677,7 @@ function configurationWorkbenchItem(records, applicationsPath, scope, revision, 
   return item;
 }
 
-function privatePreviewReleasePanel(app, applicationsPath) {
+function privatePreviewReleasePanel(app, applicationsPath, candidateSummary) {
   const panel = document.createElement("div");
   const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/preview/private-preview`;
   const info = document.createElement("p");
@@ -3723,6 +3750,9 @@ function privatePreviewReleasePanel(app, applicationsPath) {
     file.disabled = prior.disabled = builds.disabled = submit.disabled = busy;
     submissionDetails.textContent = selected ?
       `${{ pending: "Review requested", approved: "Artifact approved", rejected: "Review rejected", expired: "Review expired" }[selected.status]}. SHA-256 ${selected.digest}. ${selected.bytes} bytes. ${selected.decision ? `Reviewer ${selected.decision.reviewer}. ` : ""}Review expires ${new Date(selected.expiresAt).toLocaleString()}.` : "No submitted builds.";
+    if (candidateSummary) candidateSummary.textContent = !snapshot ? "Candidate release evidence is unavailable."
+      : selected ? `Selected build · ${selected.status} · ${selected.digest.slice(0, 16)}…`
+        : "No submitted builds for this Preview.";
   }
   function clearReview() {
     reviewGeneration++;
@@ -3733,6 +3763,8 @@ function privatePreviewReleasePanel(app, applicationsPath) {
     const previousBuild = builds.value;
     clearReview();
     snapshot = undefined;
+    builds.replaceChildren();
+    prior.replaceChildren();
     updateControls();
     info.textContent = "Checking the private Preview…";
     try {
@@ -3808,6 +3840,10 @@ function privatePreviewReleasePanel(app, applicationsPath) {
     const expected = snapshot?.serving?.digest;
     try {
       const response = await fetch(path + "/content", { cache: "no-store", redirect: "error" });
+      if ([401, 403, 404].includes(response.status)) {
+        if (panel.isConnected) await refresh();
+        return;
+      }
       if (!response.ok) throw new Error("Preview verification unavailable");
       const checksum = new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()));
       const digest = Array.from(checksum, byte => byte.toString(16).padStart(2, "0")).join("");
@@ -3849,6 +3885,9 @@ function privatePreviewReleasePanel(app, applicationsPath) {
       } else if (error.status === 409) {
         await refresh();
         info.textContent = "The Preview changed. Review the current release before trying again.";
+      } else if ([401, 403, 404].includes(error.status)) {
+        await refresh();
+        if (panel.isConnected && snapshot) info.textContent = "This change is unavailable in your current scope.";
       } else if (error.status >= 400 && error.status < 500) {
         clearReview();
         info.textContent = error.status === 400 ? "This file does not match the reviewed artifact." : "This change is unavailable in your current scope.";
