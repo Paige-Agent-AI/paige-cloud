@@ -18,9 +18,15 @@ Parameters:
     Type: String
     Default: evaluator-only
     AllowedValues: [evaluator-only, marketing-public, route-governed]
+  PublicCertificateArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]+)?'
+    Description: ACM certificate for paigecloud.tech and www.paigecloud.tech. Blank retains the existing evaluator hostname.
 
 Conditions:
   RouteGovernedAccess: !Equals [!Ref SiteAccessMode, route-governed]
+  PublicDomain: !Not [!Equals [!Ref PublicCertificateArn, '']]
 
 Resources:
   Website:
@@ -117,11 +123,20 @@ Resources:
         function handler(event) {
           var request = event.request;
           var uri = request.uri;
+          var reads = request.method === 'GET' || request.method === 'HEAD';
+          var isApi = uri.indexOf('/api/') === 0;
+          if ('${PublicCertificateArn}' !== '' && request.headers.host.value !== 'paigecloud.tech') {
+            if (!reads || isApi) return fault(403, 'Forbidden', 'canonical_host_required', request, isApi,
+              'Use PAIGE Cloud', 'Open this page at paigecloud.tech.');
+            var source = request.querystring && request.querystring.from && request.querystring.from.value;
+            var suffix = ['get-started', 'header-sign-in', 'footer-sign-in'].indexOf(source) === -1 ? '' : '?from=' + source;
+            var redirect = response(307, 'Temporary Redirect', 'text/html', request.method, '');
+            redirect.headers.location = { value: 'https://paigecloud.tech' + uri + suffix };
+            return redirect;
+          }
           var evaluator = event.viewer.ip === '${EvaluatorIp}';
           // Replace client input. The origin accepts this budget signal only through the trusted edge.
           request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
-          var reads = request.method === 'GET' || request.method === 'HEAD';
-          var isApi = uri.indexOf('/api/') === 0;
           var accountPage = accountPages.indexOf(uri) !== -1;
           if ('${SiteAccessMode}' === 'marketing-public' && !evaluator) {
             if (reads && marketingAssets.indexOf(uri) !== -1) return request;
@@ -214,9 +229,14 @@ Resources:
 
   Edge:
     Type: AWS::CloudFront::Distribution
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Serve the public site and account entry on the canonical PAIGE Cloud domain.
+        must: Keep the private origins and uncached account behavior. Validate the exact account origin before cutover.
     Properties:
       DistributionConfig:
         Enabled: true
+        Aliases: !If [PublicDomain, [paigecloud.tech, www.paigecloud.tech], !Ref AWS::NoValue]
         IPV6Enabled: !If [RouteGovernedAccess, true, false]
         HttpVersion: http2and3
         DefaultRootObject: index.html
@@ -283,10 +303,15 @@ Resources:
           - ErrorCode: 503
             ErrorCachingMinTTL: 0
         ViewerCertificate:
-          CloudFrontDefaultCertificate: true
+          Fn::If:
+            - PublicDomain
+            - AcmCertificateArn: !Ref PublicCertificateArn
+              SslSupportMethod: sni-only
+              MinimumProtocolVersion: TLSv1.2_2021
+            - CloudFrontDefaultCertificate: true
 
 Outputs:
   SiteOrigin:
-    Value: !Sub 'https://${Edge.DomainName}'
+    Value: !If [PublicDomain, 'https://paigecloud.tech', !Sub 'https://${Edge.DomainName}']
   WebsiteBucket:
     Value: !Ref Website

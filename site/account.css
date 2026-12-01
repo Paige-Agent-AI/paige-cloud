@@ -14,6 +14,59 @@
 .account-note { font-size: 0.88rem; }
 .account-links { display: flex; flex-wrap: wrap; gap: 0.6rem 1.1rem; }
 .account-links:not(:empty) { margin-top: 1.15rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+
+.account-surface.account-entry-page { background: var(--ink); }
+.account-entry-page .account-header {
+  min-height: 3.875rem;
+  background: var(--nav);
+}
+.account-entry-page .account-header .brand {
+  font-size: 1rem;
+  color: var(--text);
+}
+.account-entry-page .account-header .brand img { width: 1.8rem; }
+.account-entry-page .account-entry {
+  padding: 0;
+  background: var(--nav);
+  color: var(--text);
+}
+.account-entry-page .account-with-steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1.36fr) minmax(0, 1fr);
+  width: min(100% - 2rem, 55.625rem);
+}
+.account-entry-content, .account-signup-steps { padding: clamp(1.25rem, 4vw, 3rem); }
+.account-entry-page .account-entry h1,
+.account-signup-steps h2 { font-size: 1rem; line-height: 1.35; letter-spacing: normal; }
+.account-entry-page .account-entry p { color: var(--muted); }
+.account-entry-page input {
+  background: var(--field);
+  border-color: var(--map-profile);
+  color: var(--text);
+}
+.account-entry-page .button-dark { background: var(--gold); color: var(--ink); }
+.account-entry-page .button-dark:hover { background: #f8d998; }
+.account-entry-page :focus-visible { outline-color: var(--gold); }
+.account-entry-page [role="alert"] { color: #ffb8ba; }
+.account-entry-page .account-links,
+.account-entry-page .plain-button,
+.account-home-link { color: var(--blue); }
+.account-home-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  margin-top: 0.35rem;
+}
+.account-signup-steps { border-inline-start: 1px solid var(--line); }
+.account-signup-steps ol { margin: 0.875rem 0; padding: 0; list-style: none; }
+.account-signup-steps li { padding: 0.55rem 0; border-bottom: 1px solid var(--line); }
+.account-signup-steps li span { display: block; color: var(--muted); font-size: 0.85rem; }
+.account-signup-steps li[aria-current="step"] strong { color: var(--gold); }
+@media (max-width: 640px) {
+  .account-entry-page .account-with-steps { grid-template-columns: minmax(0, 1fr); }
+  .account-signup-steps { border-inline-start: 0; border-block-start: 1px solid var(--line); }
+}
+
 .account-shell { display: grid; grid-template-columns: minmax(10rem, 13rem) minmax(0, 1fr); min-height: calc(100dvh - 4.3rem); }
 .account-rail { display: flex; flex-direction: column; gap: 0.25rem; padding: 1rem; background: var(--midnight); color: var(--white); }
 .account-rail a { padding: 0.7rem; border-radius: 0.4rem; text-decoration: none; }

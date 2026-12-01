@@ -10,13 +10,14 @@
   <link rel="stylesheet" href="/account.css">
   <script src="/account.js" defer></script>
 </head>
-<body class="account-surface">
+<body class="account-surface account-entry-page">
   <a class="skip" href="#account-main">Skip to account</a>
   <header class="account-header">
     <a class="brand" href="/" aria-label="PAIGE Cloud home"><img src="/cloud-bracket.svg" alt=""><strong>PAIGE Cloud</strong></a>
     <a href="/mission-control" data-workspace-link hidden>Mission Control</a>
   </header>
   <main class="account-entry" id="account-main" tabindex="-1">
+    <div class="account-entry-content">
     <noscript><p>Enable JavaScript to access your PAIGE Cloud account.</p></noscript>
     <h1 data-account-heading>Account access</h1>
     <p data-account-intro></p>
@@ -37,6 +38,17 @@
       <button class="plain-button" type="button" data-sign-out>Sign out</button>
     </form>
     <nav class="account-links" aria-label="Account options" data-account-links></nav>
+    <a class="account-home-link" href="/" data-account-home>Back to PAIGE Cloud</a>
+    </div>
+    <aside class="account-signup-steps" aria-labelledby="account-signup-title" data-signup-steps hidden>
+      <h2 id="account-signup-title">Signup steps</h2>
+      <ol>
+        <li data-signup-step="/signup"><strong>Email</strong><span>Start with your email</span></li>
+        <li data-signup-step="/verify-email"><strong>Verification</strong><span>Verify the email and set a password</span></li>
+        <li><strong>Sign in</strong><span>Return to sign in after verification</span></li>
+      </ol>
+      <p>Workspace details appear after access is confirmed.</p>
+    </aside>
   </main>
 </body>
 </html>

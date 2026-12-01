@@ -6,6 +6,12 @@ const credentials = find('[data-account-form="credentials"]');
 const profile = find('[data-account-form="profile"]');
 const workspace = find("[data-workspace]");
 const links = find("[data-account-links]");
+const publicReturn = new URLSearchParams(location.search).get("from");
+const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-sign-in"]);
+const entrySource = publicEntryControls.has(publicReturn) ? publicReturn : "";
+const accountRoute = path => entrySource ? path + "?from=" + entrySource : path;
+const homeLink = find("[data-account-home]");
+if (homeLink && entrySource) homeLink.href = "/#" + entrySource;
 const sessionUpdates = typeof BroadcastChannel === "function" ? new BroadcastChannel("paige-cloud-session") : null;
 
 const screens = {
@@ -14,8 +20,8 @@ const screens = {
     links: [["Forgot password?", "/recover"], ["Create an account", "/signup"]]
   },
   "/signup": {
-    title: "Create your account", intro: "Verify your email address to open your workspace.",
-    action: "Send verification code", path: "/sign-up",
+    title: "Create an account", intro: "Start with email verification.",
+    action: "Request verification", path: "/sign-up",
     links: [["Already have an account? Sign in", "/sign-in"]]
   },
   "/verify-email": {
@@ -112,6 +118,15 @@ function showScreen(path, email = "", message = "", moveFocus = false) {
   const heading = find("[data-account-heading]");
   heading.textContent = screen.title;
   find("[data-account-intro]").textContent = screen.intro ?? "";
+  const signupSteps = find("[data-signup-steps]");
+  if (signupSteps) {
+    signupSteps.hidden = path !== "/signup" && path !== "/verify-email";
+    signupSteps.closest("main").classList.toggle("account-with-steps", !signupSteps.hidden);
+    for (const step of signupSteps.querySelectorAll("[data-signup-step]")) {
+      if (step.dataset.signupStep === path) step.setAttribute("aria-current", "step");
+      else step.removeAttribute("aria-current");
+    }
+  }
   status.textContent = message;
   credentials.reset();
   const password = credentials.elements.password;
@@ -134,7 +149,7 @@ function showScreen(path, email = "", message = "", moveFocus = false) {
   credentials.elements.email.value = email;
   links.replaceChildren(...screen.links.map(([label, href]) => {
     const link = document.createElement("a");
-    link.href = href;
+    link.href = accountRoute(href);
     link.textContent = label;
     return link;
   }));
@@ -146,7 +161,7 @@ function showScreen(path, email = "", message = "", moveFocus = false) {
 }
 
 function advance(path, email, message) {
-  history.pushState(null, "", path);
+  history.pushState(null, "", accountRoute(path));
   showScreen(path, email, message, true);
 }
 
