@@ -65,7 +65,11 @@ test("the public Folio release serves a bounded static workspace without Cloud a
       assert.equal(request(fn, ip, `${path}/`, method).uri, `${path}/index.html`);
     }
   }
-  for (const relative of ["files/workspace.html", "present/studio.html", "present/room.html", "assets/cover.webp", "assets/folio.css", "assets/folio.js"]) {
+  for (const relative of [
+    "files/workspace.html", "present/studio.html", "present/room.html",
+    "assets/cover.webp", "assets/folio.css", "assets/folio.js",
+    "files/visuals.html", "present/visuals.html", "experience/index.html", "assets/visuals.css", "assets/experience.js"
+  ]) {
     for (const method of ["GET", "HEAD"]) {
       const path = `/folio/${relative}`;
       assert.equal(request(fn, ip, path, method).uri, path);
@@ -75,6 +79,17 @@ test("the public Folio release serves a bounded static workspace without Cloud a
     assert.equal(request(fn, ip, path).statusCode, 404);
   }
   assert.equal(request(fn, ip, "/folio/files/", "POST", "a.b.c").statusCode, 403);
+  assert.equal(request(fn, ip, "/folio/experience/index.html", "POST", "a.b.c").statusCode, 403);
+  const onAlias = (path, query) => request(fn, ip, path, "GET", undefined, "www.paigecloud.tech", query)
+    .headers.location.value;
+  for (const app of ["files", "present"]) {
+    assert.equal(onAlias("/folio/experience/index.html", { app: { value: app }, private: { value: "ignored" } }),
+      `https://paigecloud.tech/folio/experience/index.html?app=${app}`);
+  }
+  assert.equal(onAlias("/folio/experience/index.html", { app: { value: "other" } }),
+    "https://paigecloud.tech/folio/experience/index.html");
+  assert.equal(onAlias("/folio/files/visuals.html", { app: { value: "present" } }),
+    "https://paigecloud.tech/folio/files/visuals.html");
   assert.equal(request(fn, ip, "/folio/present/room.html", "GET", undefined, "www.paigecloud.tech", {
     edition: { value: "pinned" }, version: { value: "v13" }, title: { value: "Quarter+4%26Costs" }, extra: { value: "ignored" }
   }).headers.location.value, "https://paigecloud.tech/folio/present/room.html?version=v13&edition=pinned&title=Quarter+4%26Costs");
@@ -91,6 +106,18 @@ test("the public Folio release serves a bounded static workspace without Cloud a
   assert.doesNotMatch(policy, /allow-same-origin/);
   assert.match(policy, /connect-src 'none'; form-action 'none'/);
   assert.match(template, /PathPattern: \/folio\/\*\n\s+TargetOriginId: folio-website[\s\S]*?ResponseHeadersPolicyId: !Ref FolioWebsiteSecurity/);
+});
+
+test("the interpolated viewer request function stays within the CloudFront size limit", () => {
+  const candidate = code.replace(/^ {8}/gm, "")
+    .replaceAll("${EvaluatorIp}", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+    .replaceAll("${SiteAccessMode}", "route-governed")
+    .replaceAll("${PublicCertificateArn}", "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001")
+    .replaceAll("${PrivatePreviewDelivery}", "false")
+    .replaceAll("${FolioWebsiteRevision}", "a".repeat(64));
+  assert.doesNotMatch(candidate, /\$\{[A-Za-z0-9]+\}/);
+  const bytes = Buffer.byteLength(candidate);
+  assert.ok(bytes < 10_000, `Interpolated code size is ${bytes} bytes`);
 });
 
 test("private Preview is opt-in and routes only the exact authenticated surface", () => {

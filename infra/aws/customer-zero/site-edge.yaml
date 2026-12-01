@@ -94,9 +94,10 @@ Resources:
         var accountAssets = ['/account.css', '/account.js'];
         var experienceAssets = ['/experience/index.html', '/experience/index.css', '/experience/workspace.html',
           '/experience/workspace.css', '/experience/workspace.js'];
-        var folioAssets = ['/folio/files/index.html', '/folio/files/workspace.html', '/folio/present/index.html',
-          '/folio/present/studio.html', '/folio/present/room.html', '/folio/assets/cover.webp',
-          '/folio/assets/folio.css', '/folio/assets/folio.js'];
+        var folioAssets = ['/files/index.html', '/files/workspace.html', '/files/visuals.html',
+          '/present/index.html', '/present/studio.html', '/present/room.html', '/present/visuals.html',
+          '/experience/index.html', '/assets/cover.webp', '/assets/folio.css', '/assets/folio.js',
+          '/assets/visuals.css', '/assets/experience.js'];
         var authPrefix = '/api/cloud/auth/';
         var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
         var workload = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/[a-z0-9][a-z0-9-]{0,47}\/(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
@@ -143,11 +144,13 @@ Resources:
             /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cookie.value);
         }
 
-        function folioQuery(query) {
+        function folioQuery(query, uri) {
           var fields = ['source', 'version', 'edition', 'title'].filter(function (name) {
             var field = query && query[name];
             return field && /^(?:[A-Za-z0-9_.!~*'()+-]|%[A-Fa-f0-9]{2}){1,256}$/.test(field.value);
           }).map(function (name) { return name + '=' + query[name].value; });
+          var app = query && query.app && query.app.value;
+          if (uri === '/folio/experience/index.html' && (app === 'files' || app === 'present')) fields.push('app=' + app);
           return fields.length ? '?' + fields.join('&') : '';
         }
 
@@ -161,7 +164,7 @@ Resources:
             if (!reads || isApi) return fault(403, 'Forbidden', 'canonical_host_required', request, isApi,
               'Use PAIGE Cloud', 'Open this page at paigecloud.tech.');
             var source = request.querystring && request.querystring.from && request.querystring.from.value;
-            var suffix = folio ? folioQuery(request.querystring) :
+            var suffix = folio ? folioQuery(request.querystring, uri) :
               (['get-started', 'header-sign-in', 'footer-sign-in'].indexOf(source) === -1 ? '' : '?from=' + source);
             var redirect = response(307, 'Temporary Redirect', 'text/html', request.method, '');
             redirect.headers.location = { value: 'https://paigecloud.tech' + uri + suffix };
@@ -181,7 +184,7 @@ Resources:
               return folioRedirect;
             }
             if (uri === '/folio/files/' || uri === '/folio/present/') request.uri = uri + 'index.html';
-            if (folioAssets.indexOf(request.uri) !== -1) return request;
+            if (folioAssets.indexOf(request.uri.slice('/folio'.length)) !== -1) return request;
             return response(404, 'Not Found', 'text/plain', request.method, 'Folio page not found.');
           }
           if (uri === '/experience' || uri.indexOf('/experience/') === 0) {
