@@ -360,13 +360,16 @@ function projectWorkspaceHash(organization, project, section = "overview") {
 
 function projectWorkspaceRoute() {
   if (!focusedProjectsReady) return null;
-  const match = location.hash.match(/^#projects\/([a-f0-9-]{36})\/([a-z0-9][a-z0-9-]{0,47})(?:\/([a-z-]+))?$/);
+  const [path, query] = location.hash.split(/\?(.*)/s);
+  const match = path.match(/^#projects\/([a-f0-9-]{36})\/([a-z0-9][a-z0-9-]{0,47})(?:\/([a-z-]+))?$/);
   if (!match) return null;
   const section = match[3] ?? "overview";
   const recognized = (catalogReady && Object.hasOwn(companySections, section)) ||
     (catalogReady && privatePreviewPanel && section === "preview-setup") ||
     (topologyReady && companySectionForRoute(section) === section);
-  return (!match[3] || recognized) && { organization: match[1], project: match[2], section };
+  if ((match[3] && !recognized) || (query !== undefined && section !== "repositories")) return null;
+  return { organization: match[1], project: match[2], section,
+    repositoryTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
 function showCompanyDashboard(scope, status = "") {
@@ -1721,14 +1724,21 @@ function openPrivatePreviewSetup(organization, project, registryPath, revision) 
     findPreview("runtime").textContent = app.inspectionEnvironment === "preview"
       ? "Workload inspection available" : "Not provisioned by setup";
     findPreview("open-company").href = companyHome;
-    findPreview("next").hidden = true;
+    const next = findPreview("next");
+    next.hidden = true;
+    const repositoryReview = document.createElement("a");
+    repositoryReview.className = "mission-link";
+    repositoryReview.href = projectWorkspaceHash(organization.id, project.id, "repositories") + "?" +
+      new URLSearchParams({ application: app.id, environment: "preview" });
+    repositoryReview.textContent = "Review repository connection";
+    next.replaceChildren(repositoryReview);
     status.textContent = "";
     show("result");
     try {
       const { binding } = await requestJson(`/api/cloud/v1${path}/${encodeURIComponent(app.id)}/environments/preview/repository-binding`, "GET");
       if (!current()) return;
       source.textContent = binding ? `${binding.repository} · ${binding.ref}` : "Not connected";
-      findPreview("next").hidden = Boolean(binding);
+      next.hidden = Boolean(binding);
     } catch (error) {
       if (!current()) return;
       if (error.status === 401) {
@@ -2429,6 +2439,111 @@ function repositoryBindingPanel(app, applicationsPath, projectGeneration) {
   return panel;
 }
 
+function repositoryReviewItem(records, applicationsPath, scope, revision) {
+  const item = document.createElement("li");
+  item.className = "repository-review-item";
+  item.innerHTML = `
+    <section class="repository-review" aria-label="Repository review">
+      <div class="repository-review-scope">
+        <label class="organization-picker">Application <select></select></label>
+        <label class="organization-picker">Environment <select></select></label>
+      </div>
+      <p role="status"></p>
+      <p data-repository-requirements hidden>Before connecting, verify a reviewed branch and a repository metadata read grant.</p>
+      <dl class="registry-registration-effects" hidden>
+        <div><dt>Repository</dt><dd></dd></div>
+        <div><dt>GitHub ID</dt><dd></dd></div>
+        <div><dt>Recorded ref</dt><dd></dd></div>
+        <div><dt>Recorded at</dt><dd><time></time></dd></div>
+      </dl>
+      <button type="button" class="plain-button" hidden>Retry binding check</button>
+    </section>`;
+  const [application, environment] = item.querySelectorAll("select");
+  const status = item.querySelector("[role='status']");
+  const requirements = item.querySelector("[data-repository-requirements]");
+  const evidence = item.querySelector("dl");
+  const [repository, identifier, ref] = evidence.querySelectorAll("dd");
+  const recorded = evidence.querySelector("time");
+  const retry = item.querySelector("button");
+  const route = location.hash;
+  let generation = 0;
+  const target = scope.repositoryTarget;
+  const selected = target && target.getAll("application").length === 1 && target.getAll("environment").length === 1
+    ? records.find(app => app.id === target.get("application") && app.environments.includes(target.get("environment")))
+    : undefined;
+  application.add(new Option("Select an application", ""));
+  for (const app of records) application.add(new Option(`${app.name} · ${app.id}`, app.id));
+  application.disabled = records.length === 0;
+
+  function selectEnvironments(preferred) {
+    const app = records.find(entry => entry.id === application.value);
+    const environments = app?.environments ?? [];
+    environment.replaceChildren(new Option("Select an environment", ""),
+      ...environments.map(id => new Option(id, id)));
+    environment.disabled = environments.length === 0;
+    environment.value = preferred ?? (environments.length === 1 ? environments[0] : "");
+  }
+
+  async function read() {
+    const request = ++generation;
+    const app = records.find(entry => entry.id === application.value);
+    const environmentId = environment.value;
+    const current = () => !workspaceClosed && item.isConnected && revision === projectRevision &&
+      scope.organization === organizationControl.value && route === location.hash && request === generation;
+    if (!current()) return;
+    requirements.hidden = evidence.hidden = retry.hidden = true;
+    repository.textContent = identifier.textContent = ref.textContent = recorded.textContent = "";
+    recorded.removeAttribute("datetime");
+    if (!app || !app.environments.includes(environmentId)) {
+      status.textContent = !records.length ? "No applications are registered for this company."
+        : app && !app.environments.length ? "This application has no registered environments."
+        : "Choose an application and environment to check its binding.";
+      return;
+    }
+    status.textContent = "Checking repository binding…";
+    const path = `${applicationsPath}/${encodeURIComponent(app.id)}/environments/${encodeURIComponent(environmentId)}/repository-binding`;
+    try {
+      const { binding } = await requestJson(`/api/cloud/v1${path}`, "GET");
+      if (!current()) return;
+      if (binding === null) {
+        status.textContent = "Not connected";
+        requirements.hidden = false;
+        return;
+      }
+      const date = typeof binding?.recordedAt === "string" ? new Date(binding.recordedAt) : null;
+      if (!binding?.repository || !binding.repositoryId || !binding.ref || !Number.isFinite(date?.getTime())) {
+        throw new Error("Invalid binding evidence");
+      }
+      repository.textContent = binding.repository;
+      identifier.textContent = binding.repositoryId;
+      ref.textContent = binding.ref;
+      recorded.dateTime = date.toISOString();
+      recorded.textContent = date.toLocaleString();
+      evidence.hidden = false;
+      status.textContent = "Recorded binding";
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) {
+        clearWorkspace();
+        location.replace("/sign-in");
+        return;
+      }
+      const denied = [403, 404].includes(error.status);
+      status.textContent = denied ? "Repository binding is unavailable in your current scope." : "Repository binding could not be checked.";
+      retry.hidden = denied;
+    }
+  }
+
+  application.addEventListener("change", () => { selectEnvironments(); void read(); });
+  environment.addEventListener("change", read);
+  retry.addEventListener("click", () => { environment.focus(); void read(); });
+  application.value = selected?.id ?? (!target && records.length === 1 ? records[0].id : "");
+  selectEnvironments(selected?.id ? target.get("environment") : undefined);
+  if (target && !selected) status.textContent = "That application or environment is unavailable in this company.";
+  else queueMicrotask(read);
+  return item;
+}
+
 function renderProject(project, registryPath, revision, pendingRelease, focused = false) {
   const row = document.createElement("li");
   const details = document.createElement("details");
@@ -2439,6 +2554,8 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
   const apps = document.createElement("ul");
   const retry = document.createElement("button");
   const applicationsPath = `${registryPath}/${encodeURIComponent(project.id)}/applications`;
+  const scope = focused ? projectWorkspaceRoute() : null;
+  const route = location.hash;
   name.textContent = project.name;
   role.textContent = `${project.id} · ${project.role}`;
   message.setAttribute("role", "status");
@@ -2552,8 +2669,10 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
 
   let applicationRevision = 0;
   async function loadApplications(announcement = "", appId, releaseTarget, focusCurrent = () => true) {
-    if (revision !== projectRevision) return;
+    if (revision !== projectRevision || (focused && route !== location.hash)) return;
     const read = ++applicationRevision;
+    const stillCurrent = () => revision === projectRevision && read === applicationRevision &&
+      (!focused || route === location.hash);
     if (applicationEditor) applicationEditor.hidden = true;
     if (attentionScope?.project === project.id) clearObservedAttention();
     if (focused) retry.hidden = true;
@@ -2568,11 +2687,13 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
     message.textContent = "Loading applications…";
     try {
       const records = await readRegistryList(applicationsPath);
-      if (revision !== projectRevision || read !== applicationRevision) return;
-      const items = records.map(renderApplication);
+      if (!stillCurrent()) return;
+      const reviewingRepository = scope?.section === "repositories";
+      const items = reviewingRepository
+        ? [repositoryReviewItem(records, applicationsPath, scope, revision)]
+        : records.map(renderApplication);
       apps.replaceChildren(...items);
-      const scope = focused && commandReady && privatePreviewPanel && projectWorkspaceRoute();
-      if (scope?.section === "overview" && project.role === "owner" && scope.project === project.id) {
+      if (commandReady && privatePreviewPanel && scope?.section === "overview" && project.role === "owner" && scope.project === project.id) {
         const configured = records.some(hasPrivatePreview);
         if (!records.length || configured) {
           commandSetup.dataset.previewTarget = projectWorkspaceHash(scope.organization, project.id, "preview-setup");
@@ -2592,7 +2713,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       }
       resetEditor(applicationEditor);
       if (applicationEditor) applicationEditor.hidden = false;
-      message.textContent = announcement || (records.length ? "" : "No applications registered.");
+      message.textContent = announcement || (records.length || reviewingRepository ? "" : "No applications registered.");
       if (releaseTarget && details.open && isReleaseNavigationCurrent(releaseTarget)) {
         const index = records.findIndex(app => app.id === releaseTarget.application &&
           app.releaseInventoryEnvironment === releaseTarget.environment);
@@ -2609,7 +2730,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
         target.focus();
       }
     } catch (error) {
-      if (revision !== projectRevision || read !== applicationRevision) return;
+      if (!stillCurrent()) return;
       apps.replaceChildren();
       if (error.status === 401) {
         clearWorkspace();
@@ -2681,6 +2802,7 @@ function showMissionScope(organization, message, action = "") {
 
 async function loadProjects(openProject, announcement = "", releaseTarget, atlasTarget, focused = projectWorkspaceRoute()) {
   const revision = ++projectRevision;
+  const route = location.hash;
   mapProject = undefined;
   clearObservedAttention();
   clearCommandActivity();
@@ -2728,7 +2850,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   projectStatus.textContent = "Loading projects…";
   try {
     const projects = await readRegistryList(path);
-    if (revision !== projectRevision) return;
+    if (revision !== projectRevision || (focused && route !== location.hash)) return;
     showWorkspaceChoices(projects, focused?.project);
     renderCompanyDirectory(projects);
     if (focused) {
@@ -2798,7 +2920,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       projectStatus.textContent = "Release evidence is unavailable in your current scope.";
     }
   } catch (error) {
-    if (revision !== projectRevision) return;
+    if (revision !== projectRevision || (focused && route !== location.hash)) return;
     if (error.status === 401) {
       clearWorkspace();
       location.replace("/sign-in");
