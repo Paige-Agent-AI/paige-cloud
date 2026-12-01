@@ -1141,7 +1141,7 @@
 }
 @media (max-width: 639px) {
   .mission-surface:has(.intelligent-command) .ic-organization { display: none; }
-  .mission-surface:has(.intelligent-command) .account-header .brand { flex: 1; }
+  .mission-surface:has(.intelligent-command) .account-header .brand { flex: 1 0 max-content; }
   .mission-surface:has(.intelligent-command) .mission-header-scope { order: 2; flex-basis: 100%; flex-wrap: wrap; }
   .ic-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ic-summary div:nth-child(3) { border-inline-start: 0; }
@@ -1157,11 +1157,13 @@
 }
 
 .mission-surface .account-workspace { --mission-registry-workbench: 1; }
+.mission-surface .account-workspace { --mission-configuration-workbench: 1; }
 .intelligent-command[data-mission-view="projects"]:has(.registry-directory-applications) .mission-organization:not(:has([data-account-form="organization"]:not([hidden]))),
 .intelligent-command[data-mission-view="projects"]:has(.registry-directory-applications) :is(.account-facts, .project-workspace-link),
 .registry-directory-link { display: none; }
 .intelligent-command[data-mission-view="projects"] .registry-directory-applications,
-.intelligent-command[data-mission-view="environments"] .registry-directory-environments {
+.intelligent-command[data-mission-view="environments"] .registry-directory-environments,
+.intelligent-command[data-mission-view="configuration"] .registry-directory-configuration {
   display: inline-grid;
   align-content: center;
   float: inline-end;
@@ -1180,7 +1182,8 @@
   border-block-end: 0;
 }
 .intelligent-command[data-company-view="applications"]:has(.registry-workbench) #projects-heading,
-.intelligent-command[data-company-view="environments"]:has(.registry-workbench) #projects-heading {
+.intelligent-command[data-company-view="environments"]:has(.registry-workbench) #projects-heading,
+.intelligent-command[data-company-view="configuration"]:has(.configuration-workbench) #projects-heading {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -1299,6 +1302,32 @@
 .registry-workbench-operations > li > :is(strong, span) { display: none; }
 .registry-workbench-operations > li > details, .registry-workbench-operations .environment-settings { inline-size: 100%; }
 .intelligent-command[data-company-view="environments"] .registry-workbench-operations :is([data-mission-feature="observation"], [data-mission-feature="release-inventory"]):not([hidden]) { display: block; }
+.intelligent-command[data-company-view="configuration"] .configuration-workbench [data-mission-feature="observation"]:not([hidden]) { display: block; }
+.intelligent-command .project-list li.configuration-workbench {
+  display: block;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.72rem;
+  background: var(--paper);
+}
+.configuration-comparison { min-width: 0; }
+.configuration-comparison h3 { margin-block: 0.7rem 0.2rem; font-size: 1rem; }
+.configuration-revisions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem; margin-block: 0.7rem; }
+.configuration-revisions article {
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-inline-start: 0.2rem solid var(--good, var(--ink-muted));
+  border-radius: 0.45rem;
+  background: var(--white);
+}
+.configuration-revisions article:last-child { border-inline-start-color: var(--orb-gold); }
+.configuration-revisions h4 { margin: 0; font-size: 0.84rem; }
+.configuration-revisions strong { display: block; margin-block: 0.25rem; font-size: clamp(1rem, 3vw, 2.1rem); }
+.intelligent-command .configuration-revisions p:not(:empty) { padding: 0; font-size: 0.8rem; }
+.configuration-comparison table { width: 100%; margin-block: 0.8rem; border-collapse: collapse; font-size: 0.85rem; }
+.configuration-comparison caption { padding-block-end: 0.4rem; text-align: start; font-weight: 650; }
+.configuration-comparison :is(th, td) { text-align: start; padding: 0.5rem; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.configuration-comparison thead { background: var(--white); }
 @media (max-width: 1099px) {
   .registry-workbench-grid:not(.registry-workbench-environments) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
   .registry-workbench-grid:not(.registry-workbench-environments) > :last-child { grid-column: 1 / -1; }
