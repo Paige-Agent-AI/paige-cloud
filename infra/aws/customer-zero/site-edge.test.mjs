@@ -65,13 +65,26 @@ test("private Preview is opt-in and routes only the exact authenticated surface"
   assert.match(template, /PathPattern: .*private-preview\/content\n\s+TargetOriginId: accounts/);
 });
 
-function request(fn, ip, uri, method = "GET", token, host = "paigecloud.tech", querystring = {}) {
+function request(fn, ip, uri, method = "GET", token, host = "paigecloud.tech", querystring = {}, extraHeaders = {}) {
   return fn({ viewer: { ip }, request: { uri, method,
     querystring,
-    headers: { host: { value: host }, "x-paige-viewer-ip": { value: "192.0.2.99" } },
+    headers: { host: { value: host }, "x-paige-viewer-ip": { value: "192.0.2.99" }, ...extraHeaders },
     cookies: token ? { "__Host-paige_cloud_session": { value: token } } : {}
   } });
 }
+
+test("edge forwards the Preview agent assertion only on the release surface", () => {
+  const path = `${registry}/platform/applications/design/environments/preview/private-preview`;
+  const fn = handler("route-governed", "", "true");
+  const ip = externalIps[0];
+  const headers = { "x-paige-preview-assertion": { value: "signed-at-origin" } };
+  for (const method of ["GET", "POST"]) assert.equal(request(fn, ip, path, method, null, "paigecloud.tech", {}, headers).uri, path);
+  assert.equal(request(fn, ip, path + "/content", "GET", null, "paigecloud.tech", {}, headers).statusCode, 401);
+  assert.equal(request(fn, ip, `${registry}/platform/applications`, "GET", null, "paigecloud.tech", {}, headers).statusCode, 401);
+  const requestPolicy = template.split("  PreviewReleaseRequestPolicy:\n")[1].split("\n  BrowserSecurity:")[0];
+  assert.match(requestPolicy, /Headers: \[Origin, Content-Type, X-Paige-Preview-Assertion\]/);
+  assert.match(template, /PathPattern: .*private-preview\n(?:.|\n){0,430}OriginRequestPolicyId: !Ref PreviewReleaseRequestPolicy/);
+});
 
 test("custom domain sign-in is canonical and alternate hosts cannot submit account requests", () => {
   const fn = handler("route-governed", "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001");

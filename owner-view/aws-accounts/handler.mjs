@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { developerCapabilities, developerCapabilitiesPath } from "./developer-capabilities.mjs";
 import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
+import { previewAgentHeader } from "./private-preview-agent.mjs";
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
@@ -119,7 +120,7 @@ function requireResourceId(value) {
 }
 
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
-  privatePreviewRelease, enrollmentMode = "evaluator-only" }) {
+  privatePreviewRelease, privatePreviewAgent, enrollmentMode = "evaluator-only" }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
   if (typeof edgeKey !== "string" || Buffer.byteLength(edgeKey) < 32) throw new Error("A private edge key is required");
@@ -311,8 +312,16 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
   async function handlePrivatePreview(event, method, [, organization, project, application, environment, content]) {
     if (!privatePreviewRelease || !uuid.test(organization) ||
         (method !== "GET" && (method !== "POST" || content))) throw new RequestError(404, "not_found");
-    if (method === "POST" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
-    const actor = await requireAccount(event);
+    const agentRequest = event.headers?.[previewAgentHeader] !== undefined;
+    if (method === "POST" && !agentRequest && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    if (agentRequest && (content || event.cookies?.length || event.headers?.origin !== undefined)) {
+      throw new RequestError(401, "preview_agent_denied");
+    }
+    if (typeof event.body === "string" && Buffer.byteLength(event.body) > maxPreviewRequestBytes) {
+      throw new RequestError(400, "invalid_body");
+    }
+    const actor = agentRequest ? privatePreviewAgent?.authenticate(event, method) : await requireAccount(event);
+    if (!actor) throw new RequestError(401, "preview_agent_denied");
     const intent = method === "POST"
       ? readJson(event, ["action", "operationId", "expectedOperation", "digest", "html"], maxPreviewRequestBytes)
       : undefined;
@@ -322,11 +331,14 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     const result = await privatePreviewRelease.execute({
       actor,
       scope: { organization, project, application, environment },
+      kind: agentRequest ? "agent" : "account",
       action: intent?.action ?? (content ? "content" : "metadata"),
       intent,
       async registeredApplications() {
-        if (await requireAccount(event) !== actor) return null;
-        return records.registryApplications(actor, organization, project);
+        const currentActor = agentRequest ? privatePreviewAgent.authenticate(event, method) : await requireAccount(event);
+        if (currentActor !== actor) return null;
+        // The sponsor keeps the target under active project custody. Only the agent is attributed to the operation.
+        return records.registryApplications(agentRequest ? privatePreviewAgent.sponsor : actor, organization, project);
       }
     });
     if (result.status !== 200) throw new RequestError(result.status, result.error);

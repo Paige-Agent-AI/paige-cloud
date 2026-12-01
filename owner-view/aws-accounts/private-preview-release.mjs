@@ -55,14 +55,14 @@ export function previewDocument(content, digest) {
 }
 
 export function createPrivatePreviewRelease({ grants, store, clock = () => new Date() }) {
-  function grantFor(actor, scope, action) {
-    return grants.find(entry => entry.account === actor && matchesScope(entry.scope, scope) &&
+  function grantFor(actor, scope, kind, action) {
+    return grants.find(entry => entry.account === actor && (entry.kind ?? "account") === kind && matchesScope(entry.scope, scope) &&
       (!action || entry.actions.includes(action)) && Date.parse(entry.expiresAt) > clock().getTime());
   }
 
-  async function eligible(actor, scope, action, registeredApplications) {
+  async function eligible(actor, scope, kind, action, registeredApplications) {
     if (scope.environment !== "preview") return null;
-    const grant = grantFor(actor, scope, action);
+    const grant = grantFor(actor, scope, kind, action);
     if (!grant) return null;
     const apps = await registeredApplications();
     const app = apps?.find(item => item.id === scope.application);
@@ -89,8 +89,9 @@ export function createPrivatePreviewRelease({ grants, store, clock = () => new D
 
   async function change(scope, grant, intent, revalidate) {
     const { action, operationId, expectedOperation, digest, html } = intent;
-    if (!idPattern.test(operationId ?? "") || !(expectedOperation === null || idPattern.test(expectedOperation ?? "")) ||
-        !sha256.test(digest ?? "") || (action === "rollback" && html !== undefined)) {
+    if (typeof operationId !== "string" || !idPattern.test(operationId) ||
+        (expectedOperation !== null && (typeof expectedOperation !== "string" || !idPattern.test(expectedOperation))) ||
+        typeof digest !== "string" || !sha256.test(digest) || (action === "rollback" && html !== undefined)) {
       return failure(400, "invalid_preview_operation");
     }
     const current = await store.readState(scope);
@@ -98,7 +99,8 @@ export function createPrivatePreviewRelease({ grants, store, clock = () => new D
     const existing = state.operations.find(entry => entry.id === operationId);
     if (existing) {
       const same = existing.action === action && existing.expectedOperation === expectedOperation &&
-        existing.release.digest === digest && existing.actor === grant.account;
+        existing.release.digest === digest && existing.actor === grant.account &&
+        (existing.actorKind ?? "account") === (grant.kind ?? "account");
       return same ? { status: 200, result: { receipt: existing, serving: state.serving } }
         : failure(409, "preview_operation_conflict");
     }
@@ -127,7 +129,8 @@ export function createPrivatePreviewRelease({ grants, store, clock = () => new D
     }
     if (!release.version) return failure(503, "preview_integrity_unverified");
     if (!await revalidate()) return failure(404, "not_found");
-    const receipt = { id: operationId, actor: grant.account, action, expectedOperation, release, at: clock().toISOString() };
+    const receipt = { id: operationId, actor: grant.account, ...(grant.kind && { actorKind: grant.kind }),
+      action, expectedOperation, release, at: clock().toISOString() };
     const next = { serving: release, operations: [...state.operations, receipt] };
     if (!await store.compareAndSetState(scope, current?.tag, next)) return failure(409, "preview_changed");
     return { status: 200, result: { receipt, serving: release } };
@@ -136,11 +139,11 @@ export function createPrivatePreviewRelease({ grants, store, clock = () => new D
   return {
     actionsFor(actor, scope, app) {
       if (app.privatePreview?.blueprint !== "hosted-private-preview-v1" || app.privatePreview.environment !== scope.environment) return [];
-      return grantFor(actor, scope)?.actions ?? [];
+      return grantFor(actor, scope, "account")?.actions ?? [];
     },
-    async execute({ actor, scope, action, intent, registeredApplications }) {
+    async execute({ actor, scope, kind = "account", action, intent, registeredApplications }) {
       if (!actionNames.includes(action)) return failure(404, "not_found");
-      const revalidate = () => eligible(actor, scope, action, registeredApplications);
+      const revalidate = () => eligible(actor, scope, kind, action, registeredApplications);
       const grant = await revalidate();
       if (!grant) return failure(404, "not_found");
       if (action === "publish" || action === "rollback") return change(scope, grant, intent, revalidate);

@@ -198,7 +198,9 @@ Resources:
                 !(request.method === 'GET' || (request.method === 'POST' && !uri.endsWith('/content')))) {
               return fault(404, 'Not Found', 'not_found', request, true, '', '');
             }
-            if (!hasSessionCookie(request)) return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
+            var assertion = request.headers['x-paige-preview-assertion'];
+            var agent = !uri.endsWith('/content') && assertion && typeof assertion.value === 'string' && assertion.value.length <= 2048;
+            if (!agent && !hasSessionCookie(request)) return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
             return request;
           }
           if ((request.method === 'GET' && uri === '/api/cloud/v1/developer/capabilities') ||
@@ -222,6 +224,21 @@ Resources:
         HeadersConfig:
           HeaderBehavior: whitelist
           Headers: [Origin, Content-Type, X-Paige-Viewer-IP]
+        QueryStringsConfig:
+          QueryStringBehavior: none
+
+  PreviewReleaseRequestPolicy:
+    Condition: PreviewDeliveryEnabled
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-preview-release'
+        CookiesConfig:
+          CookieBehavior: whitelist
+          Cookies: [__Host-paige_cloud_session]
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers: [Origin, Content-Type, X-Paige-Preview-Assertion]
         QueryStringsConfig:
           QueryStringBehavior: none
 
@@ -364,6 +381,20 @@ Resources:
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
+          - !If
+            - PreviewDeliveryEnabled
+            - PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/preview/private-preview
+              TargetOriginId: accounts
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: !Ref PreviewReleaseRequestPolicy
+              ResponseHeadersPolicyId: !Ref BrowserSecurity
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
+            - !Ref AWS::NoValue
           - !If
             - PreviewDeliveryEnabled
             - PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/preview/private-preview/content
