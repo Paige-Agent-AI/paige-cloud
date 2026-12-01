@@ -24,7 +24,7 @@
   font-size: 1rem;
   color: var(--text);
 }
-.account-entry-page .account-header .brand img { width: 1.8rem; }
+.account-entry-page .account-brand-mark { color: var(--gold); flex-shrink: 0; }
 .account-entry-page .account-entry {
   padding: 0;
   background: var(--nav);
