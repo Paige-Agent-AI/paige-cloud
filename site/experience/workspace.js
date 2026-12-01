@@ -7305,20 +7305,24 @@ const dpModes={
 const dpArtifacts={
   v4:{version:"v4",digest:"9499b001df99fdc23c420f5eb18bbfb193553093cec20e2bb38608e5a6c7cc0f",config:"cfg-r11",receipt:"serving-preview-045"},
   v5:{version:"v5",digest:relFixtures.stable.artifact.split("sha256:")[1],config:"cfg-r12",receipt:"preview-readback-r12"},
-  v6:{version:"v6",digest:relFixtures.unknown.artifact.split("sha256:")[1],config:"cfg-r13",receipt:"build-preview-049"}
+  v6:{version:"v6",digest:relFixtures.unknown.artifact.split("sha256:")[1],config:"cfg-r13",receipt:"build-preview-049"},
+  v7:{version:"v7",digest:"5aa8888e7541410ae47864087f028c2b236e25c2ab63167505605e929da1a0af",config:"cfg-r14",receipt:"build-preview-050"}
 };
 const dpSource={commit:"83726650fddc865530565b50a36089dab49772f8",ref:"refs/heads/main",repo:connectRepository.id,binding:"binding-017-preview",review:"review-preview-049",ci:"ci-preview-049/build · ci-preview-049/test"};
+const dpIntakeSource={...dpSource,commit:"adec72c3b683cdc7148be996eb45fbdcbe9d9123",review:"source-review-preview-050",ci:"ci-preview-050/build · ci-preview-050/test"};
+const dpSourceFor=artifact=>artifact===dpArtifacts.v7?dpIntakeSource:dpSource;
 const dpObservations={
   v4:{release:"release-v4",digest:"9499b001df99fdc23c420f5eb18bbfb193553093cec20e2bb38608e5a6c7cc0f",config:"cfg-r11"},
   v5:{release:"release-v5",digest:"77e87fb184876c2838f2320d4c2d5f9fec3736338c184b3ea657dea696b0df55",config:"cfg-r12"},
-  v6:{release:"release-v6",digest:"9b4e57ebaa396a9b09a1fe2da8fb80fdee5f2e873dc370e8f504c2af55945893",config:"cfg-r13"}
+  v6:{release:"release-v6",digest:"9b4e57ebaa396a9b09a1fe2da8fb80fdee5f2e873dc370e8f504c2af55945893",config:"cfg-r13"},
+  v7:{release:"release-v7",digest:"5aa8888e7541410ae47864087f028c2b236e25c2ab63167505605e929da1a0af",config:"cfg-r14"}
 };
 const dpStates=new Map();
 let dpPlan=null;
 function dpState(){
   if(!dpStates.has(scope.company)){
     const initial={artifact:dpArtifacts.v5,health:"Healthy",id:dpArtifacts.v5.receipt,time:"30 Nov 2026 · 16:58 UTC",op:"Release readback"};
-    dpStates.set(scope.company,{app:registryApp()?.id||"",env:"",mode:"current",serving:initial,previous:{artifact:dpArtifacts.v4,health:"Healthy",id:dpArtifacts.v4.receipt,time:"29 Nov 2026 · 14:58 UTC"},pending:null,history:[initial],sequence:100});
+    dpStates.set(scope.company,{app:registryApp()?.id||"",env:"",mode:"current",serving:initial,previous:{artifact:dpArtifacts.v4,health:"Healthy",id:dpArtifacts.v4.receipt,time:"29 Nov 2026 · 14:58 UTC"},pending:null,history:[initial],sequence:100,intake:null});
   }
   return dpStates.get(scope.company);
 }
@@ -7343,13 +7347,36 @@ const dpApprovalWindow=5*60*1000;
 const dpCost="$0.00 sample resource delta · no live estimate";
 const dpReleaseName=artifact=>"release-"+artifact.version;
 const dpArtifactID=artifact=>"sha256:"+artifact.digest;
-function dpSourceHold(){
+const dpCandidate=()=>dpState().intake?.artifact||dpArtifacts.v6;
+function dpSourceHold(artifact=dpCandidate()){
   if(!dpSourceVisible())return "Source access is revoked. Review a qualified source before deploying.";
   if(!dpSourceQualified())return "Current repository ownership, grant or exact-head evidence needs revalidation.";
   if(dpState().mode==="failed")return "Build validation failed. Review the build log before preparing another release.";
-  if(dpState().history.some(item=>item.artifact===dpArtifacts.v6&&item.health==="Unhealthy"))
+  if(dpState().history.some(item=>item.artifact===artifact&&item.health==="Unhealthy"))
     return "This release has an unhealthy readback. Review a corrected release before deploying.";
   return "";
+}
+const dpIntakeStates={pending:"Review requested",approved:"Artifact approved",rejected:"Review rejected",expired:"Review expired"};
+function dpIntakeDialog(key){
+  const intake=dpState().intake;
+  const state=intake?.state;
+  const requested=state==="pending";
+  const approved=state==="approved";
+  const hold=dpSourceHold(dpArtifacts.v7);
+  const title=!state?"Submit a Preview build":"Artifact review";
+  const text=hold||(!state?"Request a review of this build for the selected Preview.":
+    requested?"Approve these exact bytes for this Preview. A release still requires a separate confirmation.":
+    approved?"This exact artifact is eligible for release review.":"Submit the build again to request a new review.");
+  const controls=hold?"":requested?relButton("Reject","close","dp-intake-decide","rejected")+
+    relButton("Expire sample request","clock","dp-intake-decide","expired")+
+    relButton("Approve artifact","check","dp-intake-decide","approved",{cl:"btn primary"}):approved?"":
+    relButton("Request review","arrow","dp-intake-submit","",{cl:"btn primary"});
+  const artifact=dpArtifacts.v7;
+  const rows=[["Target",dpTarget()],["Build",artifact.receipt],["SHA-256",artifact.digest],["Reviewed source",dpIntakeSource.commit],
+    ["Checks",dpIntakeSource.ci],...(intake?[["Review receipt",intake.id],["Decision",dpIntakeStates[state]]]:[])];
+  showDialog(title,'<div class="dp-dialog dp-intake-dialog"><p class="tmeta">Sample data · no upload · reload resets the walkthrough</p><p>'+esc(text)+'</p>'+
+    facts(rows.map(([name,value])=>[name,esc(value)]))+'<div class="dialog-actions dp-dialog-actions">'+
+    relButton("Close","close","dp-intake-close")+controls+'</div></div>',key,"#dialog-title");
 }
 function dpClock(sequence,seconds=0){
   const time=new Date(Date.UTC(2026,10,30,17,4*(sequence-101),seconds));
@@ -7359,6 +7386,7 @@ function dpClock(sequence,seconds=0){
 function dpReadRows(record){
   return [["Target",dpTarget()],["Release",dpReleaseName(record.artifact)],["Artifact",dpArtifactID(record.artifact)],["Configuration pin",record.artifact.config],
     ["Serving health",record.health],["Readback receipt",record.id],
+    ...(record.artifactApproval?[["Artifact approval",record.artifactApproval]]:[]),
     ...(record.operation?[["Operation",record.operation],["Approval receipt",record.operation+"-approval · "+dpApprovalActor],["Admission receipt",record.operation+"-admission"],["Elapsed",record.elapsed+" · sample window"]]:[]),["Observed",record.time],["Source","Independent sample serving observation"+(record.probe?" · "+record.probe:"")],
     ...(record.reconciled?[["Reconciled",record.reconciled]]:[]),
     ...(record.discrepancy?[["Earlier conflicting receipt",record.discrepancy.id+" · "+record.discrepancy.time],
@@ -7367,6 +7395,7 @@ function dpReadRows(record){
 }
 function dpOperationRows(op){
   return [["Target",dpTarget()],["Operation",op.id+" · "+op.kind],["Expected artifact",dpArtifactID(op.target)],["Expected configuration",op.target.config],
+    ...(op.artifactApproval?[["Artifact approval",op.artifactApproval]]:[]),
     ["Approval receipt",op.id+"-approval · "+dpApprovalActor+" · single use"],["Admission receipt",op.id+"-admission · "+dpClock(op.sequence)],["Status",op.status==="unknown"?"Terminal readback missing":op.status==="mismatch"?"Observed artifact or configuration differs":"Awaiting serving readback"],
     ...(op.observed?[["Conflicting receipt",op.observed.id+" · "+op.observed.time],["Observed artifact","sha256:"+op.observed.digest],["Observed configuration",op.observed.config]]:[]),
     ["Authority","Local design simulation"]];
@@ -7392,15 +7421,19 @@ function dpReleaseCard(){
     '<p class="dp-meta">'+record.id+' · '+record.time+'</p><div class="dp-card-actions">'+relButton("Serving receipt","file","dp-serving")+'</div></section>';
 }
 function dpCandidateCard(){
-  const s=dpState(),artifact=dpArtifacts.v6,visible=dpSourceVisible();
-  const status=s.pending?(s.pending.status==="pending"?"Readback pending":"Reviews held"):s.mode==="failed"?"Build failed":!visible?"Source unavailable":dpSourceHold()?"Review held":s.serving.artifact===artifact?"Observed serving":"Ready for review";
+  const s=dpState(),artifact=dpCandidate(),visible=dpSourceVisible();
+  const source=dpSourceFor(artifact);
+  const intake=s.intake,admitted=!intake||intake.state==="approved";
+  const status=s.pending?(s.pending.status==="pending"?"Readback pending":"Reviews held"):s.mode==="failed"?"Build failed":!visible?"Source unavailable":dpSourceHold()?"Review held":s.serving.artifact===artifact?"Observed serving":intake?dpIntakeStates[intake.state]:"Previously reviewed";
   return '<section class="dp-release dp-candidate" aria-labelledby="dp-candidate-title"><header><h2 id="dp-candidate-title">Candidate release</h2>'+
-    tag(status,"branch",status==="Ready for review"?"available":"stale")+'</header>'+
+    tag(status,"branch",["Previously reviewed","Artifact approved","Observed serving"].includes(status)?"available":"stale")+'</header>'+
     '<div class="dp-release-content"><strong class="dp-version">'+artifact.version+'</strong><div><b>'+(visible?dpReleaseName(artifact):"Source evidence withheld")+'</b><small>'+
     (visible?artifact.config+' · '+(s.mode==="failed"?"No admitted artifact":artifact.digest.slice(0,12)+"…"):"Review is held")+'</small></div></div>'+
-    '<p class="dp-meta">'+(visible?(s.mode==="failed"?"Build validation failed before dispatch":dpSource.ref+" · "+dpSource.commit.slice(0,12)):"Revalidate provider access before deploying.")+'</p>'+
+    '<p class="dp-meta">'+(visible?(s.mode==="failed"?"Build validation failed before dispatch":source.ref+" · "+source.commit.slice(0,12)):"Revalidate provider access before deploying.")+'</p>'+
     '<div class="dp-card-actions">'+(s.mode==="failed"&&visible?relButton("Build log","file","dp-build"):"")+
-    (visible&&dpCanReview()&&!s.pending&&s.serving.artifact!==artifact?relButton("Review release","arrow","dp-review","deploy",{cl:"btn primary"}):"")+'</div></section>';
+    (visible&&dpCanReview()&&!s.pending?
+      relButton(intake?"Artifact review":"Submit a build","file","dp-intake")+
+      (admitted&&s.serving.artifact!==artifact?relButton("Review release","arrow","dp-review","deploy",{cl:"btn primary"}):""):"")+'</div></section>';
 }
 function dpOperation(){
   const s=dpState(),op=s.pending;
@@ -7458,16 +7491,21 @@ function dpHold(plan){
   if(Date.now()>plan.expiresAt)return "The local review expired. Close it and reopen the exact release plan.";
   if(s.pending)return "An admitted operation must be reconciled first.";
   if(s.serving.id!==plan.prior.id||s.mode!==plan.mode)return "Serving evidence changed. Reopen the review.";
-  if(plan.kind==="deploy")return s.serving.artifact===plan.target?"This release is already observed in the environment.":dpSourceHold();
+  if(plan.kind==="deploy"){
+    if(s.intake!==plan.intake||s.intake&&s.intake.state!=="approved")return "Artifact approval changed. Reopen the review.";
+    return s.serving.artifact===plan.target?"This release is already observed in the environment.":dpSourceHold();
+  }
   return s.previous!==plan.previous||s.previous?.artifact!==plan.target||s.previous.health!=="Healthy"?"The earlier artifact/configuration pair is no longer qualified. Reopen the review.":"";
 }
 function dpReview(){
   const plan=dpPlan,rollback=plan.kind==="rollback",hold=dpHold(plan),sourceVisible=dpSourceVisible();
+  const source=dpSourceFor(plan.target);
   const rows=[["Artifact",!rollback&&(!sourceVisible||dpState().mode==="failed")?"Unavailable for this release review":dpArtifactID(plan.target)],["Configuration pin",plan.target.config]];
   if(!rollback&&sourceVisible&&dpState().mode!=="failed"){
-    rows.push(["Repository binding",dpSource.repo+" · "+dpSource.binding],["Reviewed ref",dpSource.ref+" · new candidate"],["Exact source SHA",dpSource.commit],
-      ["Exact-head review / CI",dpSourceQualified()?dpSource.review+" · "+dpSource.ci:"Current qualification unavailable"],
+    rows.push(["Repository binding",source.repo+" · "+source.binding],["Reviewed ref",source.ref+" · new candidate"],["Exact source SHA",source.commit],
+      ["Exact-head review / CI",dpSourceQualified()?source.review+" · "+source.ci:"Current qualification unavailable"],
       ["Artifact build",plan.target.receipt+" · this candidate SHA"]);
+    if(plan.intake)rows.push(["Artifact approval",plan.intake.id+" · Workspace reviewer · sample"]);
   }
   if(rollback)rows.push(["Prior serving proof",plan.previous.id+" · "+plan.previous.health+" · "+plan.previous.time]);
   rows.push([rollback?"Compatibility":"Planning risk",rollback?"compat-preview-"+plan.target.version+" · Prior artifact/config pair compatible":"Candidate health remains unverified until serving readback"],
@@ -7486,7 +7524,8 @@ function dpApply(){
   const plan=dpPlan,s=dpState();
   if(dpHold(plan)){dpReview();return;}
   const id="preview-"+plan.kind+"-"+(++s.sequence);
-  s.pending={id,sequence:s.sequence,kind:plan.kind,target:plan.target,prior:plan.prior,mode:plan.mode,status:"pending"};
+  s.pending={id,sequence:s.sequence,kind:plan.kind,target:plan.target,prior:plan.prior,mode:plan.mode,status:"pending",
+    artifactApproval:plan.kind==="deploy"?plan.intake?.id:plan.previous?.artifactApproval};
   closeDialog();dpResetPlan();dpClearCurrent();render();
   document.getElementById("dp-operation-title")?.focus({preventScroll:true});
   announce(id+" admitted in the local sample. Verify serving next.");
@@ -7497,7 +7536,7 @@ function dpReadback(delayed){
   if(!delayed&&op.mode==="delayed"){
     op.status="unknown";dpClearCurrent();render("rel-dp-reconcile");announce("Terminal readback missing. Deployment and rollback are held.");return;
   }
-  const observed=dpObservations[op.kind==="deploy"?(op.mode==="mismatch"&&!delayed?"v5":"v6"):op.target.version];
+  const observed=dpObservations[op.kind==="deploy"&&op.mode==="mismatch"&&!delayed?op.prior.artifact.version:op.target.version];
   if(!observed||observed.release!==dpReleaseName(op.target)||observed.digest!==op.target.digest||observed.config!==op.target.config){
     op.status="mismatch";op.observed=observed?Object.freeze({...observed,id:op.id+"-mismatch",time:dpClock(op.sequence,48)}):null;dpClearCurrent();render("rel-dp-operation");
     announce("Serving readback differs from plan. Further changes are held.");return;
@@ -7505,7 +7544,7 @@ function dpReadback(delayed){
   const elapsed=delayed?168:op.kind==="rollback"?31:48;
   const result={artifact:dpArtifacts[observed.release.slice(-2)],health:op.kind==="deploy"&&op.mode==="unhealthy"?"Unhealthy":"Healthy",
     id:op.id+"-readback",time:dpClock(op.sequence,elapsed),probe:"preview-probe-"+op.sequence,
-    operation:op.id,elapsed:delayed?"2m 48s":elapsed+" s",discrepancy:op.observed||null,
+    operation:op.id,artifactApproval:op.artifactApproval,elapsed:delayed?"2m 48s":elapsed+" s",discrepancy:op.observed||null,
     reconciled:delayed?(op.status==="mismatch"?"Follow-up receipt matched the approved pair after an earlier mismatch.":"Delayed terminal receipt matched the original admission."):"",op:op.kind==="rollback"?"Rollback readback":"Deploy readback"};
   s.serving=result;s.history.push(result);
   s.previous=op.kind==="deploy"&&op.prior.health==="Healthy"?op.prior:null;
@@ -7533,16 +7572,28 @@ function dpAction(action,value,key){
   }
   if(action==="rel-dp-operation"&&s.pending){relReceipt("Admission receipt",dpOperationRows(s.pending),key);return true;}
   if(action==="rel-dp-build"&&s.mode==="failed"&&dpSourceVisible()){
-    relReceipt("Sample build log",[["Target",dpTarget()],["Build","build-preview-049 · Failed"],
+    relReceipt("Sample build log",[["Target",dpTarget()],["Build",dpCandidate().receipt+" · Failed"],
       ["Validation","Release manifest check failed"],["Artifact admission","Withheld · no deployment admitted"]],key);return true;
   }
   if(action==="rel-dp-verify"||action==="rel-dp-reconcile"){dpReadback(action==="rel-dp-reconcile");return true;}
   if(action==="rel-dp-cancel"){closeDialog(dpPlan?.key);dpResetPlan();return true;}
   if(!dpCanReview())return true;
+  if(action==="rel-dp-intake-close"){closeDialog("rel-dp-intake");return true;}
+  if(action==="rel-dp-intake"&&!s.pending&&dpSourceVisible()){dpIntakeDialog(key);return true;}
+  if(modal.open&&modal.querySelector(".dp-intake-dialog")&&!s.pending&&!dpSourceHold(dpArtifacts.v7)){
+    if(action==="rel-dp-intake-submit"&&!["pending","approved"].includes(s.intake?.state)){
+      s.intake=Object.freeze({state:"pending",id:"review-preview-"+(++s.sequence),artifact:dpArtifacts.v7});
+      render();dpIntakeDialog("rel-dp-intake");announce("Sample artifact review requested.");return true;
+    }
+    if(action==="rel-dp-intake-decide"&&s.intake?.state==="pending"&&["approved","rejected","expired"].includes(value)){
+      s.intake=Object.freeze({...s.intake,state:value});
+      closeDialog();render("rel-dp-intake");announce(dpIntakeStates[value]);return true;
+    }
+  }
   if(action==="rel-dp-review"&&!s.pending&&["deploy","rollback"].includes(value)){
-    if(value==="deploy"&&!dpSourceVisible())return true;
-    const target=value==="deploy"?dpArtifacts.v6:s.previous?.artifact;
-    if(target){dpPlan={kind:value,key,company:scope.company,scope:dpKey(),targetLabel:dpTarget(),prior:s.serving,previous:s.previous,target,mode:s.mode,expiresAt:Date.now()+dpApprovalWindow};dpReview();}
+    if(value==="deploy"&&(!dpSourceVisible()||s.intake&&s.intake.state!=="approved"))return true;
+    const target=value==="deploy"?dpCandidate():s.previous?.artifact;
+    if(target){dpPlan={kind:value,key,company:scope.company,scope:dpKey(),targetLabel:dpTarget(),prior:s.serving,previous:s.previous,target,intake:s.intake,mode:s.mode,expiresAt:Date.now()+dpApprovalWindow};dpReview();}
     return true;
   }
   if(action==="rel-dp-confirm"&&dpPlan&&modal.open&&modal.querySelector(".dp-dialog")){dpApply();return true;}
