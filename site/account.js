@@ -295,6 +295,8 @@ const catalogReady = Boolean(commandReady && companyDashboard && companyDirector
 const companyTopology = find("[data-company-topology]");
 const topologyReady = Boolean(catalogReady && companyTopology && find("[data-atlas-destination]") &&
   getComputedStyle(workspace).getPropertyValue("--mission-company-topology").trim() === "1");
+const registryWorkbenchReady = topologyReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-registry-workbench").trim() === "1";
 const compactMission = topologyReady ? matchMedia("(max-width: 639px)") : legacyCompactMission;
 const mapFocus = find("[data-map-focus]");
 const mapLegend = find("[data-map-legend]");
@@ -740,7 +742,10 @@ function projectWorkspaceRoute() {
   const recognized = (catalogReady && Object.hasOwn(companySections, section)) ||
     (catalogReady && privatePreviewPanel && section === "preview-setup") ||
     (topologyReady && companySectionForRoute(section) === section);
-  if ((match[3] && !recognized) || (query !== undefined && !["repositories", "deployments", "infrastructure"].includes(section))) return null;
+  const scopedSections = registryWorkbenchReady
+    ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
+    : ["repositories", "deployments", "infrastructure"];
+  if ((match[3] && !recognized) || (query !== undefined && !scopedSections.includes(section))) return null;
   return { organization: match[1], project: match[2], section,
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
@@ -1968,7 +1973,7 @@ function renderMissionRoute(moveFocus = false) {
   intro.hidden = !description;
   find("#projects-heading").textContent = targetProject
     ? (["overview", "preview-setup"].includes(targetProject.section) ? "Applications" : companySectionLabel(targetProject.section))
-    : view === "overview" ? "Projects" : "Project scope";
+    : view === "overview" ? "Projects" : registryWorkbenchReady && view === "projects" ? "Company registry" : "Project scope";
   if (projectBack) projectBack.hidden = !targetProject;
   for (const link of document.querySelectorAll("[data-mission-route]")) {
     const route = link.dataset.missionRoute;
@@ -1989,7 +1994,13 @@ function renderMissionRoute(moveFocus = false) {
   }
   if (moveFocus) {
     setMissionMenu(false);
-    missionHeading.focus();
+    if (registryWorkbenchReady && (["projects", "environments"].includes(view) ||
+        ["applications", "environments"].includes(targetProject?.section))) {
+      missionHeading.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    } else {
+      missionHeading.focus();
+    }
   }
   if (targetProject || leavingProject) {
     if (targetProject && organizations.some(organization => organization.id === targetProject.organization)) {
@@ -3587,6 +3598,165 @@ function privatePreviewReleasePanel(app, applicationsPath) {
   return panel;
 }
 
+function registryWorkbenchItem(records, project, scope, renderApplication, preferredApplication, applicationEditor) {
+  const item = commandElement("li", "registry-workbench");
+  const environmentsView = scope.section === "environments";
+  const header = commandElement("header", "registry-workbench-header");
+  const scopeLabel = commandElement("small", "", `${activeOrganization()?.name ?? ""} / ${project.name}`);
+  const identity = commandElement("div");
+  identity.append(scopeLabel, commandElement("h2", "", environmentsView ? "Environment inventory" : `${project.name} registry`));
+  const status = commandElement("span", "registry-workbench-state", project.role === "owner" ? "Live registry" : "Read-only registry");
+  header.append(identity, status);
+  item.append(header);
+  const openEditor = (title, editor) => {
+    const button = commandElement("button", "button button-dark registry-workbench-link", title);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      editor.open = true;
+      editor.querySelector("input")?.focus();
+    });
+    return button;
+  };
+  if (!environmentsView && applicationEditor) header.append(openEditor("Register application", applicationEditor));
+  const query = scope.registeredTarget;
+  const requested = query?.get("application");
+  const requestedEnvironment = query?.get("environment");
+  const invalidQuery = query && (!requested || query.getAll("application").length !== 1 ||
+    query.getAll("environment").length > 1 || (query.has("environment") && !requestedEnvironment) ||
+    [...query.keys()].some(key => key !== "application" && key !== "environment"));
+  if (!records.length) {
+    const empty = commandElement("section", "registry-workbench-empty");
+    empty.append(commandElement("h3", "", query ? "Application unavailable" : "No applications registered"),
+      commandElement("p", "", environmentsView ? "Register an application before adding environments." : "Registered applications and their environments will appear here."));
+    item.append(empty);
+    return item;
+  }
+
+  const makePanel = (title, className = "") => {
+    const panel = commandElement("section", `registry-workbench-panel ${className}`);
+    const heading = commandElement("h3", "", title);
+    panel.append(heading);
+    return { panel, heading };
+  };
+  const grid = commandElement("div", `registry-workbench-grid${environmentsView ? " registry-workbench-environments" : ""}`);
+  const toolbar = commandElement("div", "registry-workbench-toolbar");
+  const inventory = makePanel("Applications");
+  const targets = makePanel(environmentsView ? "Registered environments" : "Environments & dependencies");
+  const inspector = makePanel(environmentsView ? "Environment inspector" : "Application inspector");
+  const choices = commandElement("div", "registry-workbench-choices");
+  const appSelect = environmentsView ? commandElement("select", "registry-workbench-app-select") : undefined;
+  const targetBody = commandElement("div", "registry-workbench-body registry-workbench-targets");
+  const inspectorBody = commandElement("div", "registry-workbench-body");
+  const link = (title, section, app, environment) => {
+    const result = commandElement("a", "mission-link registry-workbench-link", title);
+    const query = new URLSearchParams({ application: app.id });
+    if (environment) query.set("environment", environment);
+    const target = projectWorkspaceHash(scope.organization, project.id, section);
+    result.href = section === "repositories" && !environment ? target : `${target}?${query}`;
+    return result;
+  };
+  let selected = invalidQuery ? undefined : query ? records.find(app => app.id === requested)
+    : (records.find(app => app.id === preferredApplication) ?? records[0]);
+  let environment = selected?.environments.includes(requestedEnvironment) ? requestedEnvironment : undefined;
+  const appButtons = new Map();
+  const selectTarget = (app, target) => {
+    const parameters = new URLSearchParams({ application: app.id });
+    if (target) parameters.set("environment", target);
+    location.hash = `${projectWorkspaceHash(scope.organization, project.id, scope.section)}?${parameters}`;
+  };
+
+  const fact = (facts, label, value) => {
+    facts.append(commandElement("dt", "", label), commandElement("dd", "", value));
+  };
+  const openSelection = (app, target, unavailableTarget = false) => {
+    selected = app;
+    environment = target;
+    for (const [id, button] of appButtons) button.setAttribute("aria-pressed", String(id === selected?.id));
+    targetBody.replaceChildren();
+    inspectorBody.replaceChildren();
+    if (!selected) {
+      targetBody.append(commandElement("p", "", "This application is unavailable in the current registry. Select an application to continue."));
+      return;
+    }
+    for (const id of selected.environments) {
+      const targetCard = commandElement("div", "registry-workbench-environment");
+      const row = commandElement("div", "registry-workbench-environment-head");
+      const targetName = commandElement("strong", "", id);
+      row.append(targetName, commandElement("small", "", "Registered"));
+      targetCard.append(row);
+      if (environmentsView) {
+        const select = link(`Inspect ${id}`, "environments", app, id);
+        if (id === environment) select.setAttribute("aria-current", "location");
+        targetCard.append(select);
+      } else {
+        targetCard.append(link("Open environment", "environments", selected, id));
+      }
+      targetBody.append(targetCard);
+    }
+    if (!selected.environments.length) targetBody.append(commandElement("p", "", "No environments registered for this application."));
+    if (unavailableTarget) inspectorBody.append(commandElement("p", "", "This environment is unavailable. Select a registered environment to continue."));
+    if (unavailableTarget) return;
+    const selectedName = commandElement("strong", "registry-workbench-selected", environmentsView && environment ? environment : selected.name);
+    selectedName.dataset.registrySelected = selected.id;
+    const facts = commandElement("dl", "registry-workbench-facts");
+    fact(facts, "Application ID", selected.id);
+    fact(facts, "Project access", project.role);
+    fact(facts, "Registered repository", selected.sourceRepository || "None recorded");
+    if (environment) fact(facts, "Workload inspection", selected.inspectionEnvironment === environment ? "Available on demand" : "No inspection binding recorded");
+    inspectorBody.append(selectedName, facts);
+    if (!environmentsView) {
+      const actions = commandElement("div", "registry-workbench-actions");
+      const singleEnvironment = selected.environments.length === 1 ? selected.environments[0] : undefined;
+      actions.append(link("Repository connections", "repositories", selected, singleEnvironment), link("Environments", "environments", selected));
+      inspectorBody.append(actions);
+    }
+    if (environmentsView && !unavailableTarget) {
+      const operational = commandElement("ul", "registry-workbench-operations");
+      operational.setAttribute("aria-label", "Environment configuration and registration");
+      const record = renderApplication(selected, environment);
+      const environmentEditor = record.querySelector("[data-company-environment-editor]");
+      if (environmentEditor) toolbar.append(openEditor("Add environment", environmentEditor));
+      operational.append(record);
+      inspectorBody.append(operational);
+    }
+  };
+
+  for (const app of records) {
+    if (appSelect) {
+      const option = commandElement("option", "", app.name);
+      option.value = app.id;
+      appSelect.append(option);
+      continue;
+    }
+    const button = commandElement("button", "registry-workbench-choice");
+    button.append(commandElement("strong", "", app.name), commandElement("small", "", `${app.environments.length} ${app.environments.length === 1 ? "environment" : "environments"}`));
+    button.addEventListener("click", () => selectTarget(app));
+    appButtons.set(app.id, button);
+    choices.append(button);
+  }
+  if (appSelect) {
+    const label = commandElement("label", "", "Application");
+    label.append(appSelect);
+    appSelect.value = selected?.id ?? "";
+    appSelect.addEventListener("change", () => {
+      const app = records.find(record => record.id === appSelect.value);
+      if (app) selectTarget(app, app.environments[0]);
+    });
+    toolbar.append(label);
+    item.append(toolbar);
+  } else {
+    inventory.panel.append(choices);
+    grid.append(inventory.panel);
+  }
+  targets.panel.append(targetBody);
+  inspector.panel.append(inspectorBody);
+  grid.append(targets.panel, inspector.panel);
+  item.append(grid);
+  openSelection(selected, environment ?? (environmentsView && !query?.has("environment") ? selected?.environments[0] : undefined),
+    Boolean(requestedEnvironment && !environment));
+  return item;
+}
+
 function renderProject(project, registryPath, revision, pendingRelease, focused = false) {
   const row = document.createElement("li");
   const details = document.createElement("details");
@@ -3626,9 +3796,17 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
         rememberProjectTrigger(organizationControl.value, project.id);
       }
     });
+    if (registryWorkbenchReady) {
+      for (const [section, label] of [["applications", "Open registry"], ["environments", "Open environments"]]) {
+        const destination = commandElement("a", `mission-link registry-directory-link registry-directory-${section}`, label);
+        destination.href = projectWorkspaceHash(organizationControl.value, project.id, section);
+        destination.setAttribute("aria-label", `${label} for ${project.name}`);
+        row.prepend(destination);
+      }
+    }
     row.prepend(open);
   }
-  function renderApplication(app) {
+  function renderApplication(app, selectedEnvironment) {
     const item = document.createElement("li");
     if (focused && commandReady) item.dataset.applicationRecord = app.id;
     const label = document.createElement("strong");
@@ -3648,12 +3826,13 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
     const configuration = document.createElement("div");
     configuration.className = "environment-settings";
     configuration.dataset.missionFeature = "configuration";
-    const settings = new Map(app.environments.map(environment => [
+    const shownEnvironments = typeof selectedEnvironment === "string" ? [selectedEnvironment] : app.environments;
+    const settings = new Map(shownEnvironments.map(environment => [
       environment, environmentConfiguration(app, environment, applicationsPath, revision, project.role === "owner")
     ]));
     configuration.append(...Array.from(settings.values(), result => result.details));
     item.append(configuration);
-    if (app.inspectionEnvironment) {
+    if (app.inspectionEnvironment && settings.has(app.inspectionEnvironment)) {
       item.append(workloadInspection(app, applicationsPath, revision, settings.get(app.inspectionEnvironment), {
         organization: organizationControl.value,
         project: project.id,
@@ -3668,7 +3847,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       unavailable.textContent = "No workload inspection is bound to this application.";
       item.append(unavailable);
     }
-    if (releaseInventoryReady && app.releaseInventoryEnvironment) {
+    if (releaseInventoryReady && app.releaseInventoryEnvironment && settings.has(app.releaseInventoryEnvironment)) {
       item.append(workloadReleaseInventory(app, applicationsPath, revision, settings.get(app.releaseInventoryEnvironment)));
     }
     const template = find("#environment-editor");
@@ -3701,6 +3880,9 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
     applicationEditor.hidden = true;
     applicationEditor.dataset.missionFeature = "registry";
     applicationEditor.querySelector("button[type='submit']").textContent = "Review registration";
+    if (registryWorkbenchReady && scope?.section === "applications") {
+      applicationEditor.querySelector("summary").textContent = "Register application";
+    }
     wireEditor(applicationEditor, saveApplication, {
       organization: registrationOrganization.name,
       company: `${project.name} · ${project.id}`,
@@ -3734,13 +3916,16 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       const reviewingRepository = scope?.section === "repositories";
       const reviewingDeployments = scope?.section === "deployments";
       const inspectingCompute = scope?.section === "infrastructure";
+      const registryWorkbench = registryWorkbenchReady && ["applications", "environments"].includes(scope?.section);
       const items = reviewingRepository
         ? [repositoryReviewItem(records, applicationsPath, scope, revision)]
         : reviewingDeployments
           ? [deploymentEvidenceItem(records, applicationsPath, scope, revision)]
           : inspectingCompute
             ? [computeWorkbenchItem(records, applicationsPath, scope, revision, project.name)]
-            : records.map(renderApplication);
+            : registryWorkbench
+              ? [registryWorkbenchItem(records, project, scope, renderApplication, appId, applicationEditor)]
+              : records.map(renderApplication);
       apps.replaceChildren(...items);
       if (commandReady && privatePreviewPanel && scope?.section === "overview" && project.role === "owner" && scope.project === project.id) {
         const configured = records.some(hasPrivatePreview);
@@ -3762,7 +3947,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       }
       resetEditor(applicationEditor);
       if (applicationEditor) applicationEditor.hidden = false;
-      message.textContent = announcement || (records.length || reviewingRepository || reviewingDeployments || inspectingCompute ? "" : "No applications registered.");
+      message.textContent = announcement || (records.length || reviewingRepository || reviewingDeployments || inspectingCompute || registryWorkbench ? "" : "No applications registered.");
       if (releaseTarget && details.open && isReleaseNavigationCurrent(releaseTarget)) {
         const index = records.findIndex(app => app.id === releaseTarget.application &&
           app.releaseInventoryEnvironment === releaseTarget.environment);
@@ -3773,7 +3958,9 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
           control.focus();
         }
       }
-      const target = items[records.findIndex(app => app.id === appId)]?.querySelector("strong");
+      const selectedRecord = registryWorkbench && appId ? items[0]?.querySelector("[data-registry-selected]") : undefined;
+      const target = registryWorkbench ? (selectedRecord?.dataset.registrySelected === appId ? selectedRecord : undefined)
+        : items[records.findIndex(app => app.id === appId)]?.querySelector("strong");
       if (target && details.open && focusCurrent()) {
         target.tabIndex = -1;
         target.focus();
