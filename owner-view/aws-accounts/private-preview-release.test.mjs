@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 import { createAccountHandler } from "./handler.mjs";
 import { createPrivatePreviewRelease, parsePrivatePreviewGrants } from "./private-preview-release.mjs";
+import { createPreviewAgentAuthentication, previewAgentHeader, signPreviewAgentRequest } from "./private-preview-agent.mjs";
 
 const organization = "00000000-0000-4000-8000-000000000001";
 const publisher = "00000000-0000-4000-8000-000000000002";
 const reviewer = "00000000-0000-4000-8000-000000000003";
 const ungranted = "00000000-0000-4000-8000-000000000004";
+const agent = "00000000-0000-4000-8000-000000000005";
 const origin = "https://cloud.example.test";
 const edgeKey = "private-edge-key-for-account-fixture";
 const route = `/api/cloud/v1/organizations/${organization}/projects/example/applications/design/environments/preview/private-preview`;
@@ -24,11 +26,16 @@ function setup() {
   let state;
   let now = new Date("2026-12-01T06:00:00Z");
   const expiresAt = "2026-12-01T07:00:00Z";
-  const grants = parsePrivatePreviewGrants(`${organization}/example/design/preview`, JSON.stringify([
+  const target = `${organization}/example/design/preview`;
+  const grants = parsePrivatePreviewGrants(target, JSON.stringify([
     { account: publisher, expiresAt, actions: ["metadata", "publish", "rollback"],
       reviewedArtifacts: approved.map(({ digest, bytes }) => ({ digest, bytes })) },
     { account: reviewer, expiresAt, actions: ["content"] }
   ]));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const privatePreviewAgent = createPreviewAgentAuthentication({ origin, target, clock: () => now.getTime(),
+    configuration: JSON.stringify({ id: agent, sponsor: publisher, publicKey: publicKey.export({ format: "jwk" }).x, expiresAt }) });
+  grants.push({ ...grants[0], kind: "agent", account: agent });
   const storage = {
     async readState() { return state ? { state, tag } : null; },
     async putArtifact(scope, digest, content) {
@@ -43,7 +50,7 @@ function setup() {
       return true;
     }
   };
-  const handler = createAccountHandler({ origin, edgeKey, enrollmentMode: "members",
+  const handler = createAccountHandler({ origin, edgeKey, enrollmentMode: "members", privatePreviewAgent,
     privatePreviewRelease: createPrivatePreviewRelease({ grants, store: storage, clock: () => now }),
     identity: { async verify(token) { return { email: "user@example.test", account: token.split(".")[1] }; } },
     records: {
@@ -55,13 +62,17 @@ function setup() {
       }
     }
   });
-  async function request(method, account, path = route, body, callerOrigin = origin) {
+  async function request(method, account, path = route, body, callerOrigin = origin, assertion) {
     return handler({ rawPath: path, requestContext: { http: { method } },
-      headers: { "x-paige-cloud-edge": edgeKey, "content-type": "application/json", origin: callerOrigin },
+      headers: { "x-paige-cloud-edge": edgeKey, "content-type": "application/json",
+        ...(callerOrigin && { origin: callerOrigin }), ...(assertion && { [previewAgentHeader]: assertion }) },
       cookies: account ? [`__Host-paige_cloud_session=session.${account}.test`] : [],
       body: body && JSON.stringify(body) });
   }
-  return { request, blobs, state: () => state, revoke: account => active.delete(account), expire: () => { now = new Date(expiresAt); } };
+  const signRequest = (method, body, overrides) => signPreviewAgentRequest(privateKey,
+    { agent, origin, method, path: route, body: body && JSON.stringify(body), seconds: now.getTime() / 1000, ...overrides });
+  return { request, blobs, state: () => state, signRequest,
+    revoke: account => active.delete(account), expire: () => { now = new Date(expiresAt); } };
 }
 
 function publish(release, id, expectedOperation) {
@@ -114,4 +125,52 @@ test("the preview route rejects unauthorized, stale, foreign and unreviewed effe
   expire();
   assert.equal((await request("POST", publisher, route, publish(approved[1], 2, operationId(1)))).statusCode, 404);
   assert.equal(state().operations.length, 1);
+});
+
+test("the dedicated agent signs its own update and rollback through the same release history", async () => {
+  const { request, state, signRequest, revoke } = setup();
+  const [first, second] = approved;
+  assert.equal((await request("POST", publisher, route, publish(first, 1, null))).statusCode, 200);
+  const status = await request("GET", null, route, undefined, null, signRequest("GET"));
+  assert.equal(JSON.parse(status.body).operation, operationId(1));
+
+  const update = publish(second, 2, operationId(1));
+  const assertion = signRequest("POST", update);
+  assert.equal((await request("POST", null, route, { ...update, digest: first.digest }, null, assertion)).statusCode, 401);
+  assert.equal((await request("POST", publisher, route, update, null, assertion)).statusCode, 401);
+  assert.equal((await request("POST", null, route, update, origin, assertion)).statusCode, 401);
+  assert.equal((await request("GET", null, `${route}/content`, undefined, null, assertion)).statusCode, 401);
+  assert.equal((await request("POST", null, route.replace("/example/", "/foreign/"), update, null, assertion)).statusCode, 401);
+  assert.equal((await request("POST", null, route.replace("/preview/", "/production/"), update, null, assertion)).statusCode, 404);
+  assert.equal((await request("POST", null, route, update, null, signRequest("POST", update, { origin: "https://elsewhere.example.test" }))).statusCode, 401);
+  assert.equal((await request("POST", null, route, update, null, signRequest("POST", update, { seconds: 0 }))).statusCode, 401);
+  for (const field of ["operationId", "expectedOperation", "digest"]) {
+    const malformed = { ...update, [field]: [update[field]] };
+    assert.equal((await request("POST", null, route, malformed, null, signRequest("POST", malformed))).statusCode, 400);
+  }
+  const wrongKey = generateKeyPairSync("ed25519").privateKey;
+  const now = JSON.parse(Buffer.from(assertion.split(".")[1], "base64url").toString("utf8")).iat;
+  const forged = signPreviewAgentRequest(wrongKey, { agent, origin, path: route, method: "POST", body: JSON.stringify(update), seconds: now });
+  assert.equal((await request("POST", null, route, update, null, forged)).statusCode, 401);
+  assert.equal(state().operations.length, 1);
+
+  const published = await request("POST", null, route, update, null, assertion);
+  assert.equal(published.statusCode, 200);
+  assert.equal(JSON.parse(published.body).receipt.actorKind, "agent");
+  assert.equal(JSON.parse(published.body).receipt.actor, agent);
+  assert.equal((await request("POST", null, route, update, null, assertion)).statusCode, 200);
+  assert.equal(state().operations.length, 2);
+
+  const rollback = { action: "rollback", operationId: operationId(3), expectedOperation: operationId(2), digest: first.digest };
+  assert.equal((await request("POST", null, route, rollback, null, signRequest("POST", rollback))).statusCode, 200);
+  assert.equal(state().serving.digest, first.digest);
+  assert.equal(state().operations.at(-1).actor, agent);
+  revoke(publisher);
+  assert.equal((await request("GET", null, route, undefined, null, signRequest("GET"))).statusCode, 404);
+});
+
+test("an agent grant expires independently of freshly generated assertions", async () => {
+  const { request, signRequest, expire } = setup();
+  expire();
+  assert.equal((await request("GET", null, route, undefined, null, signRequest("GET"))).statusCode, 401);
 });

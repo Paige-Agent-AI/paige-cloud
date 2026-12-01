@@ -24,6 +24,7 @@ import { createAccountHandler } from "./handler.mjs";
 import { createPasswordSignIn } from "./cognito-sign-in.mjs";
 import { createWorkloadObservation, parseInspectionScope, parseInspectionRecoveryPoint } from "./workload-observation.mjs";
 import { createPrivatePreviewRelease, parsePrivatePreviewGrants } from "./private-preview-release.mjs";
+import { createPreviewAgentAuthentication } from "./private-preview-agent.mjs";
 import { privatePreviewStorage } from "./private-preview-storage.mjs";
 
 function createCognitoIdentity({ userPoolId, clientId }) {
@@ -282,13 +283,30 @@ if (CLOUD_INSPECTION_ALIAS) {
   });
 }
 
-const { CLOUD_PREVIEW_TARGET, CLOUD_PREVIEW_GRANTS, CLOUD_PREVIEW_BUCKET } = process.env;
+const { CLOUD_PREVIEW_TARGET, CLOUD_PREVIEW_GRANTS, CLOUD_PREVIEW_BUCKET, CLOUD_PREVIEW_AGENT_GRANT } = process.env;
 let privatePreviewRelease;
+let privatePreviewAgent;
 if (CLOUD_PREVIEW_TARGET) {
   try {
     if (!CLOUD_PREVIEW_BUCKET) throw new Error("Private Preview bucket is required");
+    const grants = parsePrivatePreviewGrants(CLOUD_PREVIEW_TARGET, CLOUD_PREVIEW_GRANTS);
+    if (CLOUD_PREVIEW_AGENT_GRANT) {
+      try {
+        const configured = createPreviewAgentAuthentication({ origin: CLOUD_SITE_ORIGIN, target: CLOUD_PREVIEW_TARGET,
+          configuration: CLOUD_PREVIEW_AGENT_GRANT });
+        const sponsor = grants.find(grant => grant.account === configured.sponsor && grant.actions.includes("publish"));
+        if (!sponsor?.reviewedArtifacts.length || grants.some(grant => grant.account === configured.id)) {
+          throw new Error("Preview agent requires a distinct identity and reviewed artifacts");
+        }
+        grants.push({ ...sponsor, account: configured.id, kind: "agent", expiresAt: configured.expiresAt,
+          actions: ["metadata", "publish", "rollback"] });
+        privatePreviewAgent = configured;
+      } catch {
+        console.error("The private Preview agent grant could not be validated");
+      }
+    }
     privatePreviewRelease = createPrivatePreviewRelease({
-      grants: parsePrivatePreviewGrants(CLOUD_PREVIEW_TARGET, CLOUD_PREVIEW_GRANTS),
+      grants,
       store: privatePreviewStorage(new S3Client({}), CLOUD_PREVIEW_BUCKET)
     });
   } catch {
@@ -307,5 +325,6 @@ export const handler = createAccountHandler({
   }),
   records,
   workloadObservation,
-  privatePreviewRelease
+  privatePreviewRelease,
+  privatePreviewAgent
 });

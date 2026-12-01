@@ -50,6 +50,11 @@ Parameters:
     Default: ''
     NoEcho: true
     MaxLength: 2400
+  PrivatePreviewAgentGrant:
+    Type: String
+    Default: ''
+    NoEcho: true
+    MaxLength: 512
   EvaluatorApiEnabled:
     Type: String
     Default: 'false'
@@ -270,6 +275,7 @@ Resources:
           CLOUD_RELEASE_INVENTORY_ENABLED: !Ref ReleaseInventoryEnabled
           CLOUD_PREVIEW_TARGET: !If [EnablePrivatePreview, !Ref PrivatePreviewTarget, !Ref AWS::NoValue]
           CLOUD_PREVIEW_GRANTS: !If [EnablePrivatePreview, !Ref PrivatePreviewGrants, !Ref AWS::NoValue]
+          CLOUD_PREVIEW_AGENT_GRANT: !If [EnablePrivatePreview, !Ref PrivatePreviewAgentGrant, !Ref AWS::NoValue]
           CLOUD_PREVIEW_BUCKET: !If [EnablePrivatePreview, !Ref ArtifactBucket, !Ref AWS::NoValue]
 
   AccountsLog:
