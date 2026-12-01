@@ -844,7 +844,7 @@ function companySectionForRoute(route) {
   if (route === "projects") return "applications";
   if (Object.hasOwn(companySections, route)) return route;
   if (topologyReady && (["deployments", "infrastructure", "configuration", "observability"].includes(route) ||
-      (unavailablePages.has(route) && route !== "security" && (route !== "workspaces" || serviceWorkbenchReady)))) return route;
+      (unavailablePages.has(route) && (serviceWorkbenchReady || !["security", "workspaces"].includes(route))))) return route;
 }
 
 function companySectionLabel(section) {
@@ -1816,7 +1816,13 @@ if (commandReady) {
   }
   activeProject.addEventListener("change", () => {
     if (!activeOrganization() || workspaceClosed || activeProject.disabled) return;
-    const target = activeProject.value ? projectWorkspaceHash(organizationControl.value, activeProject.value) : "#overview";
+    const organization = organizationControl.value;
+    const project = activeProject.value;
+    const current = projectWorkspaceRoute();
+    if (current?.organization === organization && current.project === project) return;
+    const route = current?.section ?? location.hash.slice(1);
+    const section = companySectionForRoute(route === "preview-setup" ? "applications" : route);
+    const target = project ? projectWorkspaceHash(organization, project, section) : "#overview";
     if (target === location.hash) return;
     ++projectRevision;
     clearCommandActivity();
@@ -1858,6 +1864,16 @@ if (catalogReady) {
     return link;
   };
   const groups = [...missionNavigation.querySelectorAll(".mission-nav-group")];
+  const sharedRoutes = ["organization", "developer", "account"];
+  const sharedGroup = serviceWorkbenchReady ? commandElement("div", "mission-nav-group") : null;
+  if (sharedGroup) {
+    sharedGroup.setAttribute("role", "group");
+    sharedGroup.setAttribute("aria-label", "Organization and account");
+    const label = commandElement("p", "", "Organization & account");
+    label.setAttribute("aria-hidden", "true");
+    sharedGroup.append(label);
+    missionNavigation.append(sharedGroup);
+  }
   for (const [index, pages] of missionCatalog.entries()) {
     const group = groups[index];
     group.hidden = false;
@@ -1867,7 +1883,8 @@ if (catalogReady) {
       const link = existing ?? pageLink(route, label);
       if (route !== "account") link.dataset.missionRoute = route;
       link.textContent = label;
-      group.append(link);
+      const destination = sharedGroup && sharedRoutes.includes(route) ? sharedGroup : group;
+      destination.append(link);
     }
   }
   if (topologyReady) commandActivity.after(companyDirectory);
@@ -2160,7 +2177,8 @@ function showServiceView(route, organization, project) {
   const message = find("[data-mission-capability-state]");
   const unavailable = unavailablePages.get(route);
   panel.hidden = !unavailable;
-  message.textContent = unavailable ?? "";
+  const companySecurity = serviceWorkbenchReady && route === "security" && project;
+  message.textContent = companySecurity ? "Application and environment access management is unavailable in this workspace." : unavailable ?? "";
   if (!serviceWorkbenchReady) return;
   const heading = panel.querySelector("h2");
   const description = panel.querySelector(".service-workbench");
@@ -2183,7 +2201,7 @@ function showServiceView(route, organization, project) {
     section.append(commandElement("h3", "", title), commandElement("p", "", detail));
     grid.append(section);
   }
-  const [destination, text] = design.destination;
+  const [destination, text] = companySecurity ? ["organization", "Open organization access"] : design.destination;
   const link = commandElement("a", "mission-link service-next", text);
   const companyRoute = companySectionForRoute(destination);
   link.href = project && companyRoute
