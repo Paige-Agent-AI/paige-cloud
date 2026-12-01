@@ -81,6 +81,8 @@ Resources:
         var marketingAssets = ['/', '/index.html', '/site.css', '/site.js',
           '/cloud-bracket.svg', '/favicon.svg', '/favicon.ico', '/instrument-sans.woff2', '/instrument-sans-OFL.txt'];
         var accountAssets = ['/account.css', '/account.js'];
+        var experienceAssets = ['/experience/index.html', '/experience/index.css', '/experience/workspace.html',
+          '/experience/workspace.css', '/experience/workspace.js'];
         var authPrefix = '/api/cloud/auth/';
         var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
         var workload = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/[a-z0-9][a-z0-9-]{0,47}\/(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
@@ -141,6 +143,19 @@ Resources:
             return redirect;
           }
           var evaluator = event.viewer.ip === '${EvaluatorIp}';
+          if (uri === '/experience' || uri.indexOf('/experience/') === 0) {
+            if (!reads || ('${SiteAccessMode}' !== 'route-governed' && !evaluator)) {
+              return response(403, 'Forbidden', 'text/plain', request.method, 'This experience is unavailable.');
+            }
+            if (uri === '/experience') {
+              var directory = response(308, 'Permanent Redirect', 'text/html', request.method, '');
+              directory.headers.location = { value: '/experience/' };
+              return directory;
+            }
+            if (uri === '/experience/') request.uri = '/experience/index.html';
+            if (experienceAssets.indexOf(request.uri) !== -1) return request;
+            return response(404, 'Not Found', 'text/plain', request.method, 'Experience not found.');
+          }
           // Replace client input. The origin accepts this budget signal only through the trusted edge.
           request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
           var accountPage = accountPages.indexOf(uri) !== -1;
@@ -217,6 +232,32 @@ Resources:
             ContentSecurityPolicy: "default-src 'self'; img-src 'self' data:; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'"
             Override: true
 
+  ExperienceSecurity:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub '${AWS::StackName}-experience'
+        SecurityHeadersConfig:
+          ContentTypeOptions:
+            Override: true
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: no-referrer
+            Override: true
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            Override: true
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+            Override: true
+        CustomHeadersConfig:
+          Items:
+            - Header: X-Robots-Tag
+              Value: 'noindex, nofollow'
+              Override: true
+
   WebsitePolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -271,6 +312,15 @@ Resources:
             - EventType: viewer-request
               FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
         CacheBehaviors:
+          - PathPattern: /experience/*
+            TargetOriginId: website
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            ResponseHeadersPolicyId: !Ref ExperienceSecurity
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
           - PathPattern: /api/cloud/auth/*
             TargetOriginId: accounts
             ViewerProtocolPolicy: https-only

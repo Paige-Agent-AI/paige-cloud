@@ -12,6 +12,35 @@ const workspace = "/mission-control";
 const registry = "/api/cloud/v1/organizations/00000000-0000-4000-8000-000000000001/projects";
 const settings = `${registry}/platform/applications/independent/environments/development/configuration/revisions/33`;
 
+test("public interactive experience serves only static read-only assets", () => {
+  const fn = handler("route-governed");
+  for (const ip of externalIps) {
+    assert.equal(request(fn, ip, "/experience").headers.location.value, "/experience/");
+    for (const method of ["GET", "HEAD"]) {
+      assert.equal(request(fn, ip, "/experience/", method).uri, "/experience/index.html");
+      for (const path of ["index.html", "index.css", "workspace.html", "workspace.css", "workspace.js"]) {
+        assert.equal(request(fn, ip, `/experience/${path}`, method).uri, `/experience/${path}`);
+      }
+      assert.equal(request(fn, ip, "/experience/private.html", method).statusCode, 404);
+    }
+    assert.equal(request(fn, ip, "/experience/workspace.html", "POST", "a.b.c").statusCode, 403);
+    assert.equal(request(fn, ip, workspace).statusCode, 303);
+    assert.equal(request(fn, ip, registry).statusCode, 401);
+    for (const rollback of ["evaluator-only", "marketing-public"]) {
+      assert.equal(request(handler(rollback), ip, "/experience/").statusCode, 403);
+    }
+  }
+});
+
+test("sample responses have their own policy and cannot send form or network requests", () => {
+  const policy = template.split("  ExperienceSecurity:\n")[1].split("  WebsitePolicy:")[0];
+  assert.match(policy, /script-src 'self'; style-src 'self' 'unsafe-inline'/);
+  assert.match(policy, /connect-src 'none'; form-action 'none'/);
+  assert.match(policy, /X-Robots-Tag/);
+  assert.match(template, /PathPattern: \/experience\/\*[\s\S]*?ResponseHeadersPolicyId: !Ref ExperienceSecurity/);
+  assert.doesNotMatch(template.split("  BrowserSecurity:\n")[1].split("  ExperienceSecurity:")[0], /'unsafe-inline'/);
+});
+
 function handler(mode, certificate = "") {
   const functionCode = code.replaceAll("${EvaluatorIp}", evaluatorIp)
     .replaceAll("${SiteAccessMode}", mode)
