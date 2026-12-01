@@ -1,0 +1,108 @@
+.experience-index {
+  min-height: 100vh;
+  font-family: Instrument, system-ui, sans-serif;
+}
+
+.experience-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--header);
+  padding: 12px clamp(16px, 4vw, 48px);
+  background: var(--nav);
+  border-bottom: 1px solid var(--line);
+}
+
+.experience-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-weight: 730;
+  text-decoration: none;
+}
+
+.experience-index main {
+  width: min(100%, 1420px);
+  margin-inline: auto;
+  padding: clamp(16px, 4vw, 48px);
+}
+
+.experience-intro {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.experience-intro h1 {
+  margin: 0;
+  font-size: 1.375rem;
+}
+
+.experience-intro p {
+  max-width: 60ch;
+  margin: 6px 0 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.experience-directory {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 24px;
+  margin-block: 24px;
+}
+
+.experience-directory h2 {
+  margin: 0 0 8px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line2);
+  font-size: 0.9375rem;
+}
+
+.experience-directory ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.experience-directory li {
+  min-height: 30px;
+  color: var(--quiet);
+  line-height: 1.4;
+}
+
+.experience-directory a {
+  display: inline-block;
+  min-height: 30px;
+  padding-block: 5px;
+  color: var(--text);
+  text-decoration-color: var(--line2);
+}
+
+.experience-directory a:hover,
+.experience-directory a:focus-visible {
+  color: var(--gold);
+  text-decoration-color: var(--gold);
+}
+
+.experience-directory small {
+  display: block;
+  margin: -3px 0 7px;
+  color: var(--muted);
+}
+
+.experience-index header .btn,
+.experience-intro .btn {
+  min-height: 40px;
+  text-decoration: none;
+}
+
+@media (pointer: coarse) {
+  .experience-directory a { min-height: 44px; padding-block: 10px; }
+}
