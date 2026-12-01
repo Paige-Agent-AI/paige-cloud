@@ -1141,7 +1141,7 @@
 }
 @media (max-width: 639px) {
   .mission-surface:has(.intelligent-command) .ic-organization { display: none; }
-  .mission-surface:has(.intelligent-command) .account-header .brand { flex: 1; }
+  .mission-surface:has(.intelligent-command) .account-header .brand { flex: 1 0 max-content; }
   .mission-surface:has(.intelligent-command) .mission-header-scope { order: 2; flex-basis: 100%; flex-wrap: wrap; }
   .ic-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ic-summary div:nth-child(3) { border-inline-start: 0; }
@@ -1182,7 +1182,8 @@
   border-block-end: 0;
 }
 .intelligent-command[data-company-view="applications"]:has(.registry-workbench) #projects-heading,
-.intelligent-command[data-company-view="environments"]:has(.registry-workbench) #projects-heading {
+.intelligent-command[data-company-view="environments"]:has(.registry-workbench) #projects-heading,
+.intelligent-command[data-company-view="configuration"]:has(.configuration-workbench) #projects-heading {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
