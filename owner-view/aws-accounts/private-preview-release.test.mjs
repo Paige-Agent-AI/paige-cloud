@@ -19,7 +19,7 @@ const approved = ["Business room", "Files home"].map(title => {
   return { body, digest: createHash("sha256").update(body).digest("hex"), bytes: body.length };
 });
 
-function setup() {
+function setup({ intake = false } = {}) {
   const blobs = new Map();
   const active = new Set([publisher, reviewer, ungranted]);
   let tag = 0;
@@ -28,14 +28,14 @@ function setup() {
   const expiresAt = "2026-12-01T07:00:00Z";
   const target = `${organization}/example/design/preview`;
   const grants = parsePrivatePreviewGrants(target, JSON.stringify([
-    { account: publisher, expiresAt, actions: ["metadata", "publish", "rollback"],
+    { account: publisher, expiresAt, actions: ["metadata", "publish", "rollback", ...(intake ? ["submit", "publish-reviewed"] : [])],
       reviewedArtifacts: approved.map(({ digest, bytes }) => ({ digest, bytes })) },
-    { account: reviewer, expiresAt, actions: ["content"] }
+    { account: reviewer, expiresAt, actions: ["content", ...(intake ? ["metadata", "review"] : [])] }
   ]));
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const privatePreviewAgent = createPreviewAgentAuthentication({ origin, target, clock: () => now.getTime(),
     configuration: JSON.stringify({ id: agent, sponsor: publisher, publicKey: publicKey.export({ format: "jwk" }).x, expiresAt }) });
-  grants.push({ ...grants[0], kind: "agent", account: agent });
+  grants.push({ ...grants[0], kind: "agent", account: agent, actions: ["metadata", "publish", "rollback"] });
   const storage = {
     async readState() { return state ? { state, tag } : null; },
     async putArtifact(scope, digest, content) {
@@ -79,6 +79,49 @@ function publish(release, id, expectedOperation) {
   return { action: "publish", operationId: operationId(id), expectedOperation, digest: release.digest,
     html: release.body.toString("base64") };
 }
+
+test("a submitted artifact stays private until an exact scoped approval and release", async () => {
+  const { request, state, blobs, signRequest } = setup({ intake: true });
+  const body = Buffer.from("<!doctype html><title>New build</title>");
+  const digest = createHash("sha256").update(body).digest("hex");
+  const submissionId = operationId(20);
+  const candidate = { action: "submit", submissionId, digest, html: body.toString("base64") };
+  const release = { action: "publish", submissionId, digest, operationId: operationId(21), expectedOperation: null };
+  const review = { action: "review", submissionId, digest, decision: "approved" };
+  assert.equal((await request("POST", publisher, route, candidate)).statusCode, 200);
+  assert.equal((await request("POST", publisher, route, candidate)).statusCode, 200);
+  assert.equal(blobs.size, 1);
+  assert.equal(state().serving, null);
+  assert.equal((await request("GET", reviewer, route + "/content")).statusCode, 404);
+  assert.equal((await request("GET", publisher, `${route}/review/${submissionId}`)).statusCode, 404);
+  const preview = await request("GET", reviewer, `${route}/review/${submissionId}`);
+  assert.equal(preview.statusCode, 200);
+  assert.match(preview.headers["content-type"], /^text\/plain/);
+  assert.deepEqual(Buffer.from(preview.body, "base64"), body);
+  assert.match(preview.headers["content-security-policy"], /^sandbox /);
+  assert.equal((await request("POST", publisher, route, review)).statusCode, 404);
+  assert.equal((await request("POST", publisher, route, release)).statusCode, 409);
+  assert.equal((await request("POST", reviewer, route, { ...review, digest: approved[0].digest })).statusCode, 409);
+  assert.equal((await request("POST", reviewer, route, review)).statusCode, 200);
+  assert.equal((await request("POST", reviewer, route, review)).statusCode, 200);
+  assert.equal(state().serving, null);
+  const agentStatus = await request("GET", null, route, undefined, null, signRequest("GET"));
+  assert.deepEqual(JSON.parse(agentStatus.body), { serving: null });
+  assert.equal((await request("POST", null, route, release, null, signRequest("POST", release))).statusCode, 404);
+  assert.equal((await request("POST", publisher, route, release)).statusCode, 200);
+  assert.equal((await request("POST", publisher, route, release)).statusCode, 200);
+  const serving = await request("GET", reviewer, route + "/content");
+  assert.deepEqual(Buffer.from(serving.body, "base64"), body);
+  assert.equal(state().operations.length, 1);
+  assert.deepEqual(state().operations[0].approval, { submissionId, reviewer, at: "2026-12-01T06:00:00.000Z" });
+  assert.equal((await request("POST", publisher, route, publish(approved[0], 22, operationId(21)))).statusCode, 200);
+  assert.deepEqual(JSON.parse((await request("GET", null, route, undefined, null, signRequest("GET"))).body).previous, []);
+  const rollback = { action: "rollback", operationId: operationId(23), expectedOperation: operationId(22), digest };
+  assert.equal((await request("POST", null, route, rollback, null, signRequest("POST", rollback))).statusCode, 404);
+  assert.equal((await request("POST", publisher, route, rollback)).statusCode, 200);
+  assert.equal((await request("POST", publisher, route, rollback)).statusCode, 200);
+  assert.deepEqual(state().operations.at(-1).approval, state().operations[0].approval);
+});
 
 test("scoped publisher changes an immutable release and rolls back through the account route", async () => {
   const { request, state, blobs } = setup();
