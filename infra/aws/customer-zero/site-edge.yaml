@@ -28,6 +28,11 @@ Parameters:
     Default: ''
     AllowedPattern: '([0-9a-f]{40})?'
     Description: Exact Git commit identifying the verified website asset prefix. Blank uses the existing bucket root.
+  FolioWebsiteRevision:
+    Type: String
+    Default: ''
+    AllowedPattern: '([0-9a-f]{64})?'
+    Description: SHA-256 of the verified Folio public website manifest. Blank disables the Folio public route.
   PrivatePreviewDelivery:
     Type: String
     Default: 'false'
@@ -37,6 +42,7 @@ Conditions:
   RouteGovernedAccess: !Equals [!Ref SiteAccessMode, route-governed]
   PublicDomain: !Not [!Equals [!Ref PublicCertificateArn, '']]
   VersionedWebsite: !Not [!Equals [!Ref WebsiteReleaseRevision, '']]
+  FolioWebsiteEnabled: !And [!Condition RouteGovernedAccess, !Condition PublicDomain, !Not [!Equals [!Ref FolioWebsiteRevision, '']]]
   PreviewDeliveryEnabled: !And [!Condition RouteGovernedAccess, !Equals [!Ref PrivatePreviewDelivery, 'true']]
 
 Resources:
@@ -88,6 +94,9 @@ Resources:
         var accountAssets = ['/account.css', '/account.js'];
         var experienceAssets = ['/experience/index.html', '/experience/index.css', '/experience/workspace.html',
           '/experience/workspace.css', '/experience/workspace.js'];
+        var folioAssets = ['/folio/files/index.html', '/folio/files/workspace.html', '/folio/present/index.html',
+          '/folio/present/studio.html', '/folio/present/room.html', '/folio/assets/cover.webp',
+          '/folio/assets/folio.css', '/folio/assets/folio.js'];
         var authPrefix = '/api/cloud/auth/';
         var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
         var workload = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/[a-z0-9][a-z0-9-]{0,47}\/(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
@@ -134,21 +143,47 @@ Resources:
             /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cookie.value);
         }
 
+        function folioQuery(query) {
+          var fields = ['source', 'version', 'edition', 'title'].filter(function (name) {
+            var field = query && query[name];
+            return field && /^(?:[A-Za-z0-9_.!~*'()+-]|%[A-Fa-f0-9]{2}){1,256}$/.test(field.value);
+          }).map(function (name) { return name + '=' + query[name].value; });
+          return fields.length ? '?' + fields.join('&') : '';
+        }
+
         function handler(event) {
           var request = event.request;
           var uri = request.uri;
           var reads = request.method === 'GET' || request.method === 'HEAD';
           var isApi = uri.indexOf('/api/') === 0;
+          var folio = uri === '/folio' || uri.indexOf('/folio/') === 0;
           if ('${PublicCertificateArn}' !== '' && request.headers.host.value !== 'paigecloud.tech') {
             if (!reads || isApi) return fault(403, 'Forbidden', 'canonical_host_required', request, isApi,
               'Use PAIGE Cloud', 'Open this page at paigecloud.tech.');
             var source = request.querystring && request.querystring.from && request.querystring.from.value;
-            var suffix = ['get-started', 'header-sign-in', 'footer-sign-in'].indexOf(source) === -1 ? '' : '?from=' + source;
+            var suffix = folio ? folioQuery(request.querystring) :
+              (['get-started', 'header-sign-in', 'footer-sign-in'].indexOf(source) === -1 ? '' : '?from=' + source);
             var redirect = response(307, 'Temporary Redirect', 'text/html', request.method, '');
             redirect.headers.location = { value: 'https://paigecloud.tech' + uri + suffix };
             return redirect;
           }
           var evaluator = event.viewer.ip === '${EvaluatorIp}';
+          if (folio) {
+            if ('${SiteAccessMode}' !== 'route-governed' || '${FolioWebsiteRevision}' === '' || '${PublicCertificateArn}' === '') {
+              return response(404, 'Not Found', 'text/plain', request.method, 'Folio page not found.');
+            }
+            if (!reads) return response(403, 'Forbidden', 'text/plain', request.method, 'This website is read only.');
+            var folioDirectory = uri === '/folio' || uri === '/folio/' ? '/folio/files/' :
+              (uri === '/folio/files' || uri === '/folio/present' ? uri + '/' : '');
+            if (folioDirectory) {
+              var folioRedirect = response(308, 'Permanent Redirect', 'text/plain', request.method, '');
+              folioRedirect.headers.location = { value: folioDirectory + folioQuery(request.querystring) };
+              return folioRedirect;
+            }
+            if (uri === '/folio/files/' || uri === '/folio/present/') request.uri = uri + 'index.html';
+            if (folioAssets.indexOf(request.uri) !== -1) return request;
+            return response(404, 'Not Found', 'text/plain', request.method, 'Folio page not found.');
+          }
           if (uri === '/experience' || uri.indexOf('/experience/') === 0) {
             if (!reads || ('${SiteAccessMode}' !== 'route-governed' && !evaluator)) {
               return response(403, 'Forbidden', 'text/plain', request.method, 'This experience is unavailable.');
@@ -289,6 +324,25 @@ Resources:
               Value: 'noindex, nofollow'
               Override: true
 
+  FolioWebsiteSecurity:
+    Condition: FolioWebsiteEnabled
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Run the approved Folio public examples without access to the Cloud account origin.
+        must: Preserve opaque browser origin, block network submission, and limit subresources to the Folio asset path.
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub '${AWS::StackName}-folio-public'
+        SecurityHeadersConfig:
+          ContentTypeOptions: { Override: true }
+          FrameOptions: { FrameOption: DENY, Override: true }
+          ReferrerPolicy: { ReferrerPolicy: no-referrer, Override: true }
+          StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, Override: true }
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: "sandbox allow-scripts allow-forms; default-src 'none'; script-src https://paigecloud.tech/folio/assets/; style-src https://paigecloud.tech/folio/assets/ 'unsafe-inline'; img-src https://paigecloud.tech/folio/assets/; connect-src 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+            Override: true
+
   WebsitePolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -343,6 +397,15 @@ Resources:
             OriginAccessControlId: !Ref WebsiteAccess
             S3OriginConfig:
               OriginAccessIdentity: ''
+          - !If
+            - FolioWebsiteEnabled
+            - Id: folio-website
+              DomainName: !GetAtt Website.RegionalDomainName
+              OriginPath: !Sub '/folio-releases/${FolioWebsiteRevision}'
+              OriginAccessControlId: !Ref WebsiteAccess
+              S3OriginConfig:
+                OriginAccessIdentity: ''
+            - !Ref AWS::NoValue
           - Id: accounts
             DomainName: !Ref AccountsApiHostname
             OriginCustomHeaders:
@@ -361,6 +424,18 @@ Resources:
             - EventType: viewer-request
               FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
         CacheBehaviors:
+          - !If
+            - FolioWebsiteEnabled
+            - PathPattern: /folio/*
+              TargetOriginId: folio-website
+              ViewerProtocolPolicy: redirect-to-https
+              AllowedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              ResponseHeadersPolicyId: !Ref FolioWebsiteSecurity
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
+            - !Ref AWS::NoValue
           - PathPattern: /experience/*
             TargetOriginId: website
             ViewerProtocolPolicy: redirect-to-https

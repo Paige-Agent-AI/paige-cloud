@@ -41,13 +41,57 @@ test("sample responses have their own policy and cannot send form or network req
   assert.doesNotMatch(template.split("  BrowserSecurity:\n")[1].split("  ExperienceSecurity:")[0], /'unsafe-inline'/);
 });
 
-function handler(mode, certificate = "", privatePreview = "false") {
+function handler(mode, certificate = "", privatePreview = "false", folioRelease = "") {
   const functionCode = code.replaceAll("${EvaluatorIp}", evaluatorIp)
     .replaceAll("${SiteAccessMode}", mode)
     .replaceAll("${PublicCertificateArn}", certificate)
-    .replaceAll("${PrivatePreviewDelivery}", privatePreview);
+    .replaceAll("${PrivatePreviewDelivery}", privatePreview)
+    .replaceAll("${FolioWebsiteRevision}", folioRelease);
   return runInNewContext(functionCode + "\nhandler");
 }
+
+test("the public Folio release serves a bounded static workspace without Cloud account authority", () => {
+  const revision = "a".repeat(64);
+  const certificate = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001";
+  const fn = handler("route-governed", certificate, "true", revision);
+  const ip = externalIps[0];
+  for (const path of ["/folio", "/folio/"]) {
+    assert.equal(request(fn, ip, path).headers.location.value, "/folio/files/");
+  }
+  for (const app of ["files", "present"]) {
+    const path = `/folio/${app}`;
+    assert.equal(request(fn, ip, path).headers.location.value, `${path}/`);
+    for (const method of ["GET", "HEAD"]) {
+      assert.equal(request(fn, ip, `${path}/`, method).uri, `${path}/index.html`);
+    }
+  }
+  for (const relative of ["files/workspace.html", "present/studio.html", "present/room.html", "assets/cover.webp", "assets/folio.css", "assets/folio.js"]) {
+    for (const method of ["GET", "HEAD"]) {
+      const path = `/folio/${relative}`;
+      assert.equal(request(fn, ip, path, method).uri, path);
+    }
+  }
+  for (const path of ["/folio/private.html", "/folio/files/.env", "/folio/assets/../index.html", "/folio/assets/key.json", "/folio/files/other.html"]) {
+    assert.equal(request(fn, ip, path).statusCode, 404);
+  }
+  assert.equal(request(fn, ip, "/folio/files/", "POST", "a.b.c").statusCode, 403);
+  assert.equal(request(fn, ip, "/folio/present/room.html", "GET", undefined, "www.paigecloud.tech", {
+    edition: { value: "pinned" }, version: { value: "v13" }, title: { value: "Quarter+4%26Costs" }, extra: { value: "ignored" }
+  }).headers.location.value, "https://paigecloud.tech/folio/present/room.html?version=v13&edition=pinned&title=Quarter+4%26Costs");
+  assert.equal(request(fn, ip, "/folio/present", "GET", undefined, "paigecloud.tech", {
+    edition: { value: "sample" }, title: { value: "invalid#fragment" }
+  }).headers.location.value, "/folio/present/?edition=sample");
+  assert.equal(request(fn, ip, workspace).statusCode, 303);
+  assert.equal(request(fn, ip, registry).statusCode, 401);
+  assert.equal(request(handler("route-governed", certificate), ip, "/folio/").statusCode, 404);
+  assert.equal(request(handler("route-governed", "", "true", revision), ip, "/folio/").statusCode, 404);
+  assert.equal(request(handler("marketing-public", certificate, "true", revision), ip, "/folio/").statusCode, 404);
+  const policy = template.split("  FolioWebsiteSecurity:\n")[1].split("\n  WebsitePolicy:")[0];
+  assert.match(policy, /sandbox allow-scripts allow-forms; default-src 'none'/);
+  assert.doesNotMatch(policy, /allow-same-origin/);
+  assert.match(policy, /connect-src 'none'; form-action 'none'/);
+  assert.match(template, /PathPattern: \/folio\/\*\n\s+TargetOriginId: folio-website[\s\S]*?ResponseHeadersPolicyId: !Ref FolioWebsiteSecurity/);
+});
 
 test("private Preview is opt-in and routes only the exact authenticated surface", () => {
   const path = `${registry}/platform/applications/design/environments/preview/private-preview`;
