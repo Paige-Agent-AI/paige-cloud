@@ -41,6 +41,15 @@ Parameters:
     Type: String
     MinLength: 1
     AllowedPattern: '(?!null$).+'
+  PrivatePreviewTarget:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(/[a-z0-9][a-z0-9-]{0,47}){2}/preview)'
+  PrivatePreviewGrants:
+    Type: String
+    Default: ''
+    NoEcho: true
+    MaxLength: 2400
   EvaluatorApiEnabled:
     Type: String
     Default: 'false'
@@ -63,6 +72,11 @@ Parameters:
     AllowedPattern: '(|[1-9][0-9]*/[a-f0-9]{40})'
 
 Rules:
+  PrivatePreviewRequiresGrants:
+    RuleCondition: !Not [!Equals [!Ref PrivatePreviewTarget, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref PrivatePreviewGrants, '']]
+        AssertDescription: Private Preview requires explicitly approved account grants.
   SesDeliveryRequiresReceipts:
     RuleCondition: !Not [!Equals [!Ref VerifiedEmailSenderDomain, '']]
     Assertions:
@@ -86,6 +100,7 @@ Rules:
         AssertDescription: Release inventory requires the existing exact workload binding.
 
 Conditions:
+  EnablePrivatePreview: !Not [!Equals [!Ref PrivatePreviewTarget, '']]
   UseVerifiedSesSender: !Not [!Equals [!Ref VerifiedEmailSenderDomain, '']]
   EnableAuthenticatorMfa: !Equals [!Ref AuthenticatorMfaMode, OPTIONAL]
   PublishEvaluatorRoutes: !Equals [!Ref EvaluatorApiEnabled, 'true']
@@ -253,6 +268,9 @@ Resources:
           CLOUD_INSPECTION_ALIAS: !Ref InspectionAliasArn
           CLOUD_INSPECTION_RECOVERY_POINT: !Ref InspectionRecoveryPoint
           CLOUD_RELEASE_INVENTORY_ENABLED: !Ref ReleaseInventoryEnabled
+          CLOUD_PREVIEW_TARGET: !If [EnablePrivatePreview, !Ref PrivatePreviewTarget, !Ref AWS::NoValue]
+          CLOUD_PREVIEW_GRANTS: !If [EnablePrivatePreview, !Ref PrivatePreviewGrants, !Ref AWS::NoValue]
+          CLOUD_PREVIEW_BUCKET: !If [EnablePrivatePreview, !Ref ArtifactBucket, !Ref AWS::NoValue]
 
   AccountsLog:
     Type: AWS::Logs::LogGroup
@@ -293,6 +311,23 @@ Resources:
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt AccountsLog.Arn
+              - !If
+                - EnablePrivatePreview
+                - Effect: Allow
+                  Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                  Resource:
+                    - !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}/private-previews/${PrivatePreviewTarget}/release.json'
+                    - !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}/private-previews/${PrivatePreviewTarget}/artifacts/*.html'
+                - !Ref AWS::NoValue
+              - !If
+                - EnablePrivatePreview
+                - Effect: Allow
+                  Action: s3:ListBucket
+                  Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}'
+                  Condition:
+                    StringEquals:
+                      s3:prefix: !Sub 'private-previews/${PrivatePreviewTarget}/release.json'
+                - !Ref AWS::NoValue
               - !If
                 - EnableInspection
                 - Effect: Allow

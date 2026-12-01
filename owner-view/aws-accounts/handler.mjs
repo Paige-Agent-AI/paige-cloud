@@ -3,10 +3,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { developerCapabilities, developerCapabilitiesPath } from "./developer-capabilities.mjs";
+import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
 const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding)(?:\/revisions\/([1-9][0-9]{0,9}))?$/;
+const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content))?$/;
 const maxConfigurationRevision = 2147483647;
 const resourceId = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const repositoryName = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/;
@@ -51,9 +53,9 @@ function reply(statusCode, body, cookies) {
   };
 }
 
-function readJson(event, keys) {
+function readJson(event, keys, limit = 8192) {
   if (event.isBase64Encoded || typeof event.body !== "string" ||
-      Buffer.byteLength(event.body) > 8192 ||
+      Buffer.byteLength(event.body) > limit ||
       event.headers?.["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
     throw new RequestError(400, "invalid_body");
   }
@@ -117,7 +119,7 @@ function requireResourceId(value) {
 }
 
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
-  enrollmentMode = "evaluator-only" }) {
+  privatePreviewRelease, enrollmentMode = "evaluator-only" }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
   if (typeof edgeKey !== "string" || Buffer.byteLength(edgeKey) < 32) throw new Error("A private edge key is required");
@@ -220,6 +222,13 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
         } : record;
       });
     }
+    if (method === "GET" && project && privatePreviewRelease) {
+      result = result.map(record => {
+        const scope = { organization, project, application: record.id, environment: "preview" };
+        const actions = privatePreviewRelease.actionsFor(actor, scope, record);
+        return actions.length ? { ...record, privatePreviewActions: actions } : record;
+      });
+    }
     return reply(200, result);
   }
 
@@ -299,6 +308,31 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, result);
   }
 
+  async function handlePrivatePreview(event, method, [, organization, project, application, environment, content]) {
+    if (!privatePreviewRelease || !uuid.test(organization) ||
+        (method !== "GET" && (method !== "POST" || content))) throw new RequestError(404, "not_found");
+    if (method === "POST" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    const intent = method === "POST"
+      ? readJson(event, ["action", "operationId", "expectedOperation", "digest", "html"], maxPreviewRequestBytes)
+      : undefined;
+    if (method === "POST" && !["publish", "rollback"].includes(intent.action)) {
+      throw new RequestError(400, "invalid_preview_operation");
+    }
+    const result = await privatePreviewRelease.execute({
+      actor,
+      scope: { organization, project, application, environment },
+      action: intent?.action ?? (content ? "content" : "metadata"),
+      intent,
+      async registeredApplications() {
+        if (await requireAccount(event) !== actor) return null;
+        return records.registryApplications(actor, organization, project);
+      }
+    });
+    if (result.status !== 200) throw new RequestError(result.status, result.error);
+    return result.document ?? reply(200, result.result);
+  }
+
   async function handle(event) {
     const method = event.requestContext?.http?.method;
     const path = event.rawPath;
@@ -329,6 +363,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (workload?.[5] === "inspection" && !workload[6]) return handleObservation(event, method, workload);
     if (workload?.[5] === "published-releases" && !workload[6]) return handleReleaseInventory(event, method, workload);
     if (workload?.[5] === "repository-binding" && !workload[6]) return handleRepositoryBinding(event, method, workload);
+    const preview = typeof path === "string" && path.match(previewReleasePath);
+    if (preview) return handlePrivatePreview(event, method, preview);
     const registry = typeof path === "string" && path.match(registryPath);
     if (registry) return handleRegistry(event, method, registry[1], registry[2]);
     const route = typeof path === "string" && path.startsWith(prefix + "/") ? path.slice(prefix.length) : "";

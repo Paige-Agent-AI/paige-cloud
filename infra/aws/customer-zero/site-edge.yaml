@@ -28,11 +28,16 @@ Parameters:
     Default: ''
     AllowedPattern: '([0-9a-f]{40})?'
     Description: Exact Git commit identifying the verified website asset prefix. Blank uses the existing bucket root.
+  PrivatePreviewDelivery:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
 
 Conditions:
   RouteGovernedAccess: !Equals [!Ref SiteAccessMode, route-governed]
   PublicDomain: !Not [!Equals [!Ref PublicCertificateArn, '']]
   VersionedWebsite: !Not [!Equals [!Ref WebsiteReleaseRevision, '']]
+  PreviewDeliveryEnabled: !And [!Condition RouteGovernedAccess, !Equals [!Ref PrivatePreviewDelivery, 'true']]
 
 Resources:
   Website:
@@ -86,6 +91,7 @@ Resources:
         var authPrefix = '/api/cloud/auth/';
         var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
         var workload = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/[a-z0-9][a-z0-9-]{0,47}\/(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
+        var privatePreview = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/preview\/private-preview(?:\/content)?$/;
 
         function response(status, description, type, method, body) {
           var result = { statusCode: status, statusDescription: description, headers: {
@@ -187,6 +193,14 @@ Resources:
             if (!hasSessionCookie(request)) return signinRedirect(request);
             return request;
           }
+          if (privatePreview.test(uri)) {
+            if ('${PrivatePreviewDelivery}' !== 'true' ||
+                !(request.method === 'GET' || (request.method === 'POST' && !uri.endsWith('/content')))) {
+              return fault(404, 'Not Found', 'not_found', request, true, '', '');
+            }
+            if (!hasSessionCookie(request)) return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
+            return request;
+          }
           if ((request.method === 'GET' && uri === '/api/cloud/v1/developer/capabilities') ||
               auth === 'account' || /^organizations(?:\/[a-fA-F0-9-]{36})?$/.test(auth) ||
               registry.test(uri) || workload.test(uri)) {
@@ -274,6 +288,24 @@ Resources:
               StringEquals:
                 AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Edge}'
 
+  PrivatePreviewSecurity:
+    Condition: PreviewDeliveryEnabled
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub '${AWS::StackName}-private-preview'
+        SecurityHeadersConfig:
+          ContentTypeOptions: { Override: true }
+          FrameOptions: { FrameOption: DENY, Override: true }
+          ReferrerPolicy: { ReferrerPolicy: no-referrer, Override: true }
+          StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, Override: true }
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            Override: true
+        CustomHeadersConfig:
+          Items:
+            - { Header: X-Robots-Tag, Value: 'noindex, nofollow', Override: true }
+
   Edge:
     Type: AWS::CloudFront::Distribution
     Metadata:
@@ -332,6 +364,18 @@ Resources:
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
+          - !If
+            - PreviewDeliveryEnabled
+            - PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/preview/private-preview/content
+              TargetOriginId: accounts
+              ViewerProtocolPolicy: https-only
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: !Ref AccountsRequestPolicy
+              ResponseHeadersPolicyId: !Ref PrivatePreviewSecurity
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
+            - !Ref AWS::NoValue
           - PathPattern: /api/cloud/v1/*
             TargetOriginId: accounts
             ViewerProtocolPolicy: https-only

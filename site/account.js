@@ -3017,6 +3017,16 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
         : "Choose an application and environment to review release evidence.";
       return;
     }
+    if (target === "preview" && app.privatePreviewActions?.length) {
+      status.textContent = "";
+      serving.append(privatePreviewReleasePanel(app, applicationsPath));
+      evidence.hidden = false;
+      evidence.querySelector("h3").textContent = "Private Preview";
+      evidence.querySelector("section:last-child").hidden = true;
+      return;
+    }
+    evidence.querySelector("h3").textContent = "Live alias and published versions";
+    evidence.querySelector("section:last-child").hidden = false;
     if (!releaseInventoryReady || app.releaseInventoryEnvironment !== target) {
       status.textContent = "No deployment evidence for this application and environment.";
       return;
@@ -3028,6 +3038,123 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
   if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, update)) update();
   else status.textContent = "That application or environment is unavailable in this company.";
   return item;
+}
+
+function privatePreviewReleasePanel(app, applicationsPath) {
+  const panel = document.createElement("div");
+  const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/preview/private-preview`;
+  const info = document.createElement("p");
+  info.setAttribute("role", "status");
+  panel.className = "release-inventory";
+  panel.append(info);
+  const active = action => app.privatePreviewActions.includes(action);
+  if (active("content")) {
+    const link = document.createElement("a");
+    link.className = "mission-link";
+    link.href = path + "/content";
+    link.textContent = "Open private Preview";
+    const access = document.createElement("small");
+    access.textContent = "Reviewers must sign in with a granted PAIGE Cloud account before opening this link.";
+    panel.append(link, access);
+  }
+  if (!active("metadata")) return panel;
+
+  const form = document.createElement("form");
+  form.innerHTML = `<label>Reviewed HTML file <input type="file" accept="text/html,.html"></label>
+    <button class="plain-button" type="button">Review release</button>
+    <label>Rollback target <select></select></label>
+    <button class="plain-button" type="button">Review rollback</button>
+    <button class="plain-button" type="submit" hidden>Confirm Preview change</button>`;
+  const [publishButton, rollbackButton, submit] = form.querySelectorAll("button");
+  const file = form.querySelector("input");
+  const prior = form.querySelector("select");
+  file.parentElement.hidden = publishButton.hidden = !active("publish");
+  prior.parentElement.hidden = rollbackButton.hidden = !active("rollback");
+  panel.append(form);
+
+  let snapshot;
+  let pending;
+  let reviewGeneration = 0;
+  function clearReview() {
+    reviewGeneration++;
+    pending = undefined;
+    submit.hidden = true;
+  }
+  async function refresh() {
+    clearReview();
+    snapshot = undefined;
+    publishButton.disabled = rollbackButton.disabled = true;
+    info.textContent = "Checking the private Preview…";
+    try {
+      const result = await requestJson(path, "GET");
+      if (!panel.isConnected) return;
+      snapshot = result;
+      info.textContent = result.serving ? `Serving ${result.serving.digest}` : "No release is serving yet.";
+      prior.replaceChildren(...(result.previous ?? []).map(digest => new Option(digest, digest)));
+      publishButton.disabled = false;
+      rollbackButton.disabled = !prior.options.length;
+    } catch (error) {
+      if (panel.isConnected) info.textContent = error.status === 401 ? "Sign in to continue." : "Preview state is unavailable in this scope.";
+    }
+  }
+  function review(action, digest, html) {
+    if (!snapshot || !panel.isConnected) return;
+    pending = { action, digest, operationId: crypto.randomUUID(), expectedOperation: snapshot.operation ?? null,
+      ...(html !== undefined && { html }) };
+    info.textContent = `Review ${action === "publish" ? "publication" : "rollback"} for ${app.name} · Preview. SHA-256 ${digest}.`;
+    submit.hidden = false;
+  }
+  file.addEventListener("change", clearReview);
+  prior.addEventListener("change", clearReview);
+  publishButton.addEventListener("click", async () => {
+    clearReview();
+    const generation = reviewGeneration;
+    const input = file.files[0];
+    if (!input || input.size < 1 || input.size > 256 * 1024) {
+      info.textContent = "Select one reviewed HTML file up to 256 KB.";
+      return;
+    }
+    try {
+      const bytes = new Uint8Array(await input.arrayBuffer());
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      if (generation === reviewGeneration) review("publish", Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join(""),
+        btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join("")));
+    } catch {
+      if (panel.isConnected) info.textContent = "The selected file could not be verified.";
+    }
+  });
+  rollbackButton.addEventListener("click", () => { clearReview(); if (prior.value) review("rollback", prior.value); });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!pending || submit.disabled) return;
+    submit.disabled = file.disabled = prior.disabled = publishButton.disabled = rollbackButton.disabled = true;
+    try {
+      await requestJson(path, "POST", pending);
+      if (panel.isConnected) await refresh();
+    } catch (error) {
+      if (!panel.isConnected) return;
+      if (error.code === "preview_operation_limit") {
+        clearReview();
+        info.textContent = "This Preview has reached its release limit. Check its release history before requesting more capacity.";
+      } else if (error.status === 409) {
+        await refresh();
+        info.textContent = "The Preview changed. Review the current release before trying again.";
+      } else if (error.status >= 400 && error.status < 500) {
+        clearReview();
+        info.textContent = error.status === 400 ? "This file does not match the reviewed artifact." : "This change is unavailable in your current scope.";
+      } else {
+        info.textContent = "The result could not be confirmed. Retry this same operation to reconcile it.";
+      }
+    } finally {
+      if (panel.isConnected) {
+        submit.disabled = file.disabled = prior.disabled = false;
+        publishButton.disabled = !snapshot;
+        rollbackButton.disabled = !snapshot || !prior.options.length;
+      }
+    }
+  });
+  queueMicrotask(() => { if (panel.isConnected) void refresh(); });
+  return panel;
 }
 
 function renderProject(project, registryPath, revision, pendingRelease, focused = false) {
