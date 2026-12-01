@@ -1723,16 +1723,16 @@ function wireEditor(editor, operation, reviewScope) {
   async function save(values, submit, exit, message) {
     const revision = projectRevision;
     const route = missionRouteRevision;
-    const current = () => !workspaceClosed && revision === projectRevision && editor.isConnected &&
-      (!reviewScope || route === missionRouteRevision);
+    const current = () => !workspaceClosed && revision === projectRevision && editor.isConnected;
+    const visible = () => current() && (!reviewScope || route === missionRouteRevision);
     const buttonLabel = submit.textContent;
     submit.textContent = "Saving…";
     submit.disabled = exit.disabled = true;
     message.hidden = true;
     try {
-      await operation(values, current);
+      await operation(values, current, visible);
     } catch (error) {
-      if (!current()) return;
+      if (!visible()) return;
       if (error.status === 401) {
         clearWorkspace();
         location.replace("/sign-in");
@@ -2311,10 +2311,11 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
     return item;
   }
 
-  async function saveApplication(values, current) {
+  async function saveApplication(values, current, focusCurrent = current) {
     const saved = await requestJson(`/api/cloud/v1${applicationsPath}`, "POST", values);
     if (!current()) return;
-    await loadApplications(`Application saved: ${saved.name}. Environment: ${values.environment}.`, saved.id);
+    await loadApplications(`Application saved: ${saved.name}. Environment: ${values.environment}.`,
+      saved.id, undefined, focusCurrent);
   }
 
   const template = find("#application-editor");
@@ -2335,7 +2336,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
   }
 
   let applicationRevision = 0;
-  async function loadApplications(announcement = "", appId, releaseTarget) {
+  async function loadApplications(announcement = "", appId, releaseTarget, focusCurrent = () => true) {
     if (revision !== projectRevision) return;
     const read = ++applicationRevision;
     if (applicationEditor) applicationEditor.hidden = true;
@@ -2379,7 +2380,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
         }
       }
       const target = items[records.findIndex(app => app.id === appId)]?.querySelector("strong");
-      if (target && details.open) {
+      if (target && details.open && focusCurrent()) {
         target.tabIndex = -1;
         target.focus();
       }
