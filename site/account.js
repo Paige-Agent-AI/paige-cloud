@@ -2071,12 +2071,12 @@ async function loadDeveloperReference() {
       return item;
     }));
   } catch (error) {
+    if (!current()) return;
     if (error.status === 401 && !workspaceClosed) {
       clearWorkspace();
       location.replace("/sign-in");
       return;
     }
-    if (!current()) return;
     developerStatus.textContent = "API reference is unavailable. Try again.";
     developerRetry.hidden = false;
   }
@@ -2271,7 +2271,7 @@ function showServiceView(route, organization, project) {
   const link = commandElement("a", "mission-link service-next", text);
   const companyRoute = companySectionForRoute(destination);
   link.href = project && companyRoute
-    ? projectWorkspaceHash(organization.id, project.id, companyRoute)
+    ? scopeNavigationHref(destination, { organization: organization.id, project: project.id, section: route })
     : `#${destination}`;
   grid.lastElementChild.append(link);
   body.append(grid);
@@ -2341,7 +2341,7 @@ function renderMissionRoute(moveFocus = false) {
     if ((registryWorkbenchReady && (["projects", "environments"].includes(view) ||
         ["applications", "environments"].includes(targetProject?.section))) ||
         (configurationWorkbenchReady && (view === "configuration" || targetProject?.section === "configuration")) ||
-        (accessWorkbenchReady && ["organization", "developer"].includes(view)) ||
+        (accessWorkbenchReady && ["organization", "developer"].includes(targetProject?.section ?? view)) ||
         (deliveryWorkbenchReady && ["repositories", "deployments"].includes(targetProject?.section ?? view)) ||
         (serviceWorkbenchReady && (unavailablePages.has(targetProject?.section ?? view) ||
           ["infrastructure", "observability"].includes(targetProject?.section ?? view)))) {
