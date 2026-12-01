@@ -366,6 +366,7 @@ function refreshDashboardScope() {
   dashboard.railTitle.textContent = isCompany ? selected.textContent : organization?.name || "Workspace";
   dashboard.railScope.textContent = isCompany ? "Company workspace" : "Organization workspace";
   dashboard.railContext.hidden = !organization;
+  dashboard.presence.sync();
 }
 
 function renderDashboardSummary({ company, applications, environments, organization, companies }) {
@@ -415,8 +416,116 @@ function filterDashboardAtlas() {
   drawAtlasLinks();
 }
 
+function mountMissionPresence(assistant) {
+  const station = commandElement("div", "ic-workstation");
+  missionAtlas.before(station);
+  station.append(missionAtlas);
+  const panel = commandElement("aside", "ic-presence");
+  panel.id = "mission-paige-presence";
+  panel.hidden = true;
+  panel.setAttribute("aria-labelledby", "mission-paige-title");
+  const header = commandElement("header");
+  const title = commandElement("h2", "", "PAIGE Chat");
+  title.id = "mission-paige-title";
+  const close = commandElement("button", "plain-button ic-close", "×");
+  close.setAttribute("aria-label", "Close PAIGE Chat");
+  header.append(title, close);
+  const context = commandElement("p", "ic-presence-scope");
+  const availability = commandElement("p", "ic-presence-availability", "Chat is unavailable in this workspace. Drafts stay in this tab.");
+  availability.id = "mission-paige-availability";
+  const composer = commandElement("div", "ic-presence-composer");
+  const draft = commandElement("textarea");
+  draft.rows = 3;
+  draft.maxLength = 4000;
+  draft.placeholder = "Draft a message…";
+  draft.setAttribute("aria-label", "PAIGE message draft");
+  draft.setAttribute("aria-describedby", availability.id);
+  const composerActions = commandElement("div", "ic-composer-actions");
+  for (const label of ["Dictate", "PAIGE Live", "Send"]) {
+    const control = commandElement("button", "plain-button", label);
+    control.disabled = true;
+    composerActions.append(control);
+  }
+  composer.append(draft, composerActions);
+  panel.append(header, context, availability, composer);
+  station.append(panel);
+
+  const wide = matchMedia("(min-width: 1171px)");
+  const drafts = new Map();
+  const visibility = new Map();
+  const deniedOrganizations = new Set();
+  let key = "";
+  assistant.setAttribute("aria-controls", panel.id);
+  function show(open) {
+    panel.hidden = !open;
+    assistant.setAttribute("aria-expanded", String(open));
+    drawAtlasLinks();
+  }
+  function sync() {
+    const organization = activeOrganization();
+    const route = projectWorkspaceRoute();
+    const project = activeProject.selectedOptions[0];
+    const allowed = !workspaceClosed && organization && !deniedOrganizations.has(organization.id) && (!route ||
+      (route.organization === organization.id && route.project === project?.value));
+    const target = route && allowed ? environmentTarget() : null;
+    const next = allowed ? JSON.stringify([organization.id, route?.project, target?.application.id, target?.environment]) : "";
+    if (next !== key) {
+      key = next;
+      draft.value = drafts.get(key) ?? "";
+    }
+    context.textContent = key ? [organization.name, route ? project.textContent : "", target?.application.name, target?.environment].filter(Boolean).join(" / ") : "";
+    const overview = workspace.dataset.missionView === "overview" || workspace.dataset.companyView === "overview";
+    show(Boolean(key && (visibility.get(key) ?? (wide.matches && overview))));
+  }
+  function dismiss() {
+    if (key) visibility.set(key, false);
+    show(false);
+    assistant.focus();
+  }
+  function forget(matchesScope) {
+    for (const candidate of new Set([...drafts.keys(), ...visibility.keys()])) {
+      if (!matchesScope(JSON.parse(candidate))) continue;
+      drafts.delete(candidate);
+      visibility.delete(candidate);
+    }
+    if (key && matchesScope(JSON.parse(key))) clear();
+  }
+  function clear() {
+    key = "";
+    draft.value = "";
+    context.textContent = "";
+    show(false);
+  }
+  draft.addEventListener("input", () => { if (key) drafts.set(key, draft.value); });
+  close.addEventListener("click", dismiss);
+  panel.addEventListener("keydown", event => { if (event.key === "Escape") dismiss(); });
+  assistant.addEventListener("click", () => {
+    if (!key || workspaceClosed || commandScope.hidden) return;
+    const open = panel.hidden;
+    visibility.set(key, open);
+    show(open);
+    if (open) draft.focus();
+  });
+  wide.addEventListener("change", sync);
+  return {
+    sync,
+    resetSession() { drafts.clear(); visibility.clear(); deniedOrganizations.clear(); clear(); },
+    acceptRegistry(organization, projects) {
+      deniedOrganizations.delete(organization);
+      const allowedProjects = new Set(projects.map(project => project.id));
+      forget(([orgId, project]) => orgId === organization && project && !allowedProjects.has(project));
+    },
+    denyOrganization(organization) {
+      deniedOrganizations.add(organization);
+      forget(([orgId]) => orgId === organization);
+    },
+    denyProject(organization, project) {
+      forget(([orgId, projectId]) => orgId === organization && projectId === project);
+    }
+  };
+}
+
 function installIntelligentCommand() {
-  const headerActions = find(".mission-header-actions");
   const summary = commandElement("dl", "ic-summary");
   summary.setAttribute("aria-label", "Scoped workspace summary");
   summary.hidden = true;
@@ -538,30 +647,9 @@ function installIntelligentCommand() {
   });
   activityHeading.firstChild.replaceWith(activityToggle);
 
-  const assistant = find("[data-mission-assistant]");
-  const presence = createDashboardDialog("Ask PAIGE", "ic-presence");
-  const presenceScope = commandElement("p", "ic-presence-scope");
-  const availability = commandElement("p", "", "PAIGE conversation is unavailable for this workspace.");
-  const browse = commandElement("button", "plain-button ic-toolbar-button", "Search workspace commands");
-  browse.addEventListener("click", () => {
-    presence.close();
-    headerActions.querySelector("[data-mission-command]").click();
-  });
-  presence.append(presenceScope, availability, browse);
-  assistant.setAttribute("aria-haspopup", "dialog");
-  assistant.addEventListener("click", () => {
-    if (workspaceClosed || commandScope.hidden) return;
-    if (presence.open) { presence.close(); return; }
-    const scope = activeProject.selectedOptions[0];
-    presenceScope.textContent = scope?.value ? `${activeOrganization()?.name} / ${scope.textContent}` : activeOrganization()?.name || "Account workspace";
-    presence.show();
-  });
-  presence.addEventListener("keydown", event => {
-    if (event.key === "Escape") { presence.close(); assistant.focus(); }
-  });
-  presence.addEventListener("close", () => { presenceScope.textContent = ""; });
+  const presence = mountMissionPresence(find("[data-mission-assistant]"));
   return { organization, organizationPicker: find("[data-organization-picker]"), company, switcher, summary, railTitle, railScope, railContext, viewChoices,
-    filter, empty, inspector, inspect, legacyList, presence, presenceScope };
+    filter, empty, inspector, inspect, legacyList, presence };
 }
 
 function setDashboardMapView(view) {
@@ -932,6 +1020,7 @@ function showEnvironmentChoices(records = []) {
   find("[data-environment-picker]").hidden = workspace.dataset.missionView !== "project" ||
     (catalogReady && workspace.dataset.companyView !== "overview");
   paintReleaseTrail();
+  dashboard?.presence.sync();
 }
 
 function environmentKey(application, environment) {
@@ -1627,6 +1716,7 @@ if (commandReady) {
     else paintAtlas(mapProject.organization, [], mapProject.path, mapProject.revision, mapProject.project, mapProject.applications);
     filterCommandActivity();
     paintReleaseTrail();
+    dashboard?.presence.sync();
   });
   commandSetup.addEventListener("click", () => {
     if (commandSetup.dataset.previewTarget) {
@@ -1815,7 +1905,6 @@ missionObservationLink?.addEventListener("click", event => {
 function renderMissionRoute(moveFocus = false) {
   if (!missionViewsReady || workspaceClosed) return;
   resetDashboardInspector();
-  if (dashboard?.presence.open) dashboard.presence.close();
   const requested = location.hash.slice(1);
   const targetProject = projectWorkspaceRoute();
   const leavingProject = workspace.dataset.missionView === "project";
@@ -1836,6 +1925,7 @@ function renderMissionRoute(moveFocus = false) {
     capability.hidden = !unavailable;
     find("[data-mission-capability-state]").textContent = unavailable ?? "";
   }
+  if (!targetProject && !leavingProject) dashboard?.presence.sync();
   if (commandReady) commandActivity.hidden = targetProject ? !["overview", "observability"].includes(targetProject.section) : !["overview", "observability"].includes(view);
   if (view !== "overview") resetAtlasInspector("Select a project to see its applications and environments.");
   else drawAtlasLinks();
@@ -1893,9 +1983,9 @@ function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
   if (dashboard) {
-    for (const dialog of [dashboard.switcher, dashboard.presence]) if (dialog.open) dialog.close();
+    if (dashboard.switcher.open) dashboard.switcher.close();
+    dashboard.presence.resetSession();
     dashboard.summary.replaceChildren();
-    dashboard.presenceScope.textContent = "";
     resetDashboardInspector();
   }
   pendingReleaseEvidence = undefined;
@@ -3143,8 +3233,8 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
             [...activeProject.options].find(option => option.value === project.id)?.remove();
             activeProject.value = "";
             activeProject.disabled = activeProject.options.length < 2;
+            dashboard?.presence.denyProject(focused.organization, project.id);
             refreshDashboardScope();
-            if (dashboard?.presence.open) dashboard.presence.close();
             resetDashboardInspector();
             clearCommandActivity();
             showEnvironmentChoices();
@@ -3253,6 +3343,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   try {
     const projects = await readRegistryList(path);
     if (revision !== projectRevision || (focused && route !== location.hash)) return;
+    dashboard?.presence.acceptRegistry(organization, projects);
     showWorkspaceChoices(projects, focused?.project);
     renderCompanyDirectory(projects);
     if (focused) {
@@ -3329,6 +3420,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       location.replace("/sign-in");
     } else {
       const denied = error.status === 403 || error.status === 404;
+      if (denied) dashboard?.presence.denyOrganization(organization);
       if (denied && commandReady) paintAtlas();
       projectStatus.textContent = denied ? "This organization is no longer available to you."
         : `${announcement ? announcement + " " : ""}Projects are temporarily unavailable.`;
@@ -3370,7 +3462,7 @@ function renderOrganizations(records, selectedId) {
 }
 
 organizationControl?.addEventListener("change", () => {
-  if (dashboard?.presence.open) dashboard.presence.close();
+  dashboard?.presence.sync();
   resetDashboardInspector();
   if (projectWorkspaceRoute()) {
     ++projectRevision;
