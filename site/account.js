@@ -1728,9 +1728,10 @@ function wireEditor(editor, operation, reviewScope) {
     const buttonLabel = submit.textContent;
     submit.textContent = "Saving…";
     submit.disabled = exit.disabled = true;
+    if (reviewScope) button.disabled = true;
     message.hidden = true;
     try {
-      await operation(values, current, visible);
+      await operation(values, current, reviewScope ? visible : undefined);
     } catch (error) {
       if (!visible()) return;
       if (error.status === 401) {
@@ -1759,6 +1760,7 @@ function wireEditor(editor, operation, reviewScope) {
     } finally {
       submit.textContent = buttonLabel;
       submit.disabled = exit.disabled = false;
+      if (reviewScope) button.disabled = false;
     }
   }
   if (reviewScope) editor.addEventListener("toggle", () => {
@@ -2311,7 +2313,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
     return item;
   }
 
-  async function saveApplication(values, current, focusCurrent = current) {
+  async function saveApplication(values, current, focusCurrent) {
     const saved = await requestJson(`/api/cloud/v1${applicationsPath}`, "POST", values);
     if (!current()) return;
     await loadApplications(`Application saved: ${saved.name}. Environment: ${values.environment}.`,
