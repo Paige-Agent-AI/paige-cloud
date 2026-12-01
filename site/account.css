@@ -423,6 +423,13 @@
 
 .release-inventory { flex-basis: 100%; min-width: 0; }
 .release-inventory [role="status"] { color: var(--ink-muted); font-size: .85rem; }
+.preview-release-form { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; margin-block: .65rem; }
+.preview-release-form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; min-width: 0; max-width: 100%; }
+.preview-release-form input, .preview-release-form select { min-width: 0; max-width: 100%; min-height: 2.75rem; }
+.preview-release-form fieldset { box-sizing: border-box; flex: 1 0 100%; min-width: 0; margin-inline: 0; padding: .65rem; border: 1px solid var(--line); }
+.preview-release-form fieldset p { overflow-wrap: anywhere; margin-block: .4rem; }
+.preview-release-form button { min-height: 2.75rem; }
+[data-private-preview], .release-inventory [role="status"] { overflow-wrap: anywhere; }
 .published-versions { list-style: none; margin: 0; padding: 0; }
 .published-versions li {
   display: grid;

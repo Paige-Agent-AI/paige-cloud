@@ -100,7 +100,7 @@ Resources:
         var authPrefix = '/api/cloud/auth/';
         var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
         var workload = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/[a-z0-9][a-z0-9-]{0,47}\/(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
-        var privatePreview = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/preview\/private-preview(?:\/content)?$/;
+        var privatePreview = /^(\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/preview\/private-preview)(?:\/(content|review\/[a-f0-9-]{36}))?$/;
 
         function response(status, description, type, method, body) {
           var result = { statusCode: status, statusDescription: description, headers: {
@@ -228,13 +228,14 @@ Resources:
             if (!hasSessionCookie(request)) return signinRedirect(request);
             return request;
           }
-          if (privatePreview.test(uri)) {
+          var preview = uri.match(privatePreview);
+          if (preview) {
             if ('${PrivatePreviewDelivery}' !== 'true' ||
-                !(request.method === 'GET' || (request.method === 'POST' && !uri.endsWith('/content')))) {
+                !(request.method === 'GET' || (request.method === 'POST' && !preview[2]))) {
               return fault(404, 'Not Found', 'not_found', request, true, '', '');
             }
             var assertion = request.headers['x-paige-preview-assertion'];
-            var agent = !uri.endsWith('/content') && assertion && typeof assertion.value === 'string' && assertion.value.length <= 2048;
+            var agent = !preview[2] && assertion && typeof assertion.value === 'string' && assertion.value.length <= 2048;
             if (!agent && !hasSessionCookie(request)) return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
             return request;
           }
@@ -473,6 +474,18 @@ Resources:
           - !If
             - PreviewDeliveryEnabled
             - PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/preview/private-preview/content
+              TargetOriginId: accounts
+              ViewerProtocolPolicy: https-only
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: !Ref AccountsRequestPolicy
+              ResponseHeadersPolicyId: !Ref PrivatePreviewSecurity
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
+            - !Ref AWS::NoValue
+          - !If
+            - PreviewDeliveryEnabled
+            - PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/preview/private-preview/review/*
               TargetOriginId: accounts
               ViewerProtocolPolicy: https-only
               CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad

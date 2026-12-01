@@ -98,7 +98,11 @@ test("private Preview is opt-in and routes only the exact authenticated surface"
   const ip = externalIps[0];
   assert.equal(request(handler("route-governed"), ip, path, "GET", "a.b.c").statusCode, 404);
   const enabled = handler("route-governed", "", "true");
+  const review = path + "/review/00000000-0000-4000-8000-000000000001";
   assert.equal(request(enabled, ip, path + "/content").statusCode, 401);
+  assert.equal(request(enabled, ip, review).statusCode, 401);
+  assert.equal(request(enabled, ip, review, "GET", "a.b.c").uri, review);
+  assert.equal(request(enabled, ip, review, "POST", "a.b.c").statusCode, 404);
   assert.equal(request(enabled, ip, path, "POST", "a.b.c").uri, path);
   assert.equal(request(enabled, ip, path + "/content", "GET", "a.b.c").uri, path + "/content");
   assert.equal(request(enabled, ip, path + "/content", "POST", "a.b.c").statusCode, 404);
@@ -107,6 +111,7 @@ test("private Preview is opt-in and routes only the exact authenticated surface"
   assert.match(contentPolicy, /sandbox allow-scripts; default-src 'none'/);
   assert.doesNotMatch(contentPolicy, /allow-same-origin|allow-forms/);
   assert.match(template, /PathPattern: .*private-preview\/content\n\s+TargetOriginId: accounts/);
+  assert.match(template, /PathPattern: .*private-preview\/review\/\*\n\s+TargetOriginId: accounts[\s\S]*?ResponseHeadersPolicyId: !Ref PrivatePreviewSecurity/);
 });
 
 function request(fn, ip, uri, method = "GET", token, host = "paigecloud.tech", querystring = {}, extraHeaders = {}) {

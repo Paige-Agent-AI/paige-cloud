@@ -29,7 +29,8 @@ export function privatePreviewStorage(client, bucket) {
         if (!response.ETag || response.ContentLength > 64 * 1024) throw new Error("Invalid private preview history");
         versionId(response);
         const state = JSON.parse(await response.Body.transformToString());
-        if (!state.serving || !Array.isArray(state.operations)) throw new Error("Invalid private preview history");
+        if (!Array.isArray(state.operations) || (state.serving === null ? state.operations.length !== 0 : !state.serving) ||
+            (state.submissions !== undefined && !Array.isArray(state.submissions))) throw new Error("Invalid private preview history");
         return { state, tag: response.ETag };
       } catch (error) {
         if (error.name === "NoSuchKey") return null;

@@ -9,7 +9,7 @@ import { previewAgentHeader } from "./private-preview-agent.mjs";
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
 const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding)(?:\/revisions\/([1-9][0-9]{0,9}))?$/;
-const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content))?$/;
+const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content)|\/review\/([a-f0-9-]{36}))?$/;
 const maxConfigurationRevision = 2147483647;
 const resourceId = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const repositoryName = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/;
@@ -309,12 +309,13 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, result);
   }
 
-  async function handlePrivatePreview(event, method, [, organization, project, application, environment, content]) {
+  async function handlePrivatePreview(event, method, [, organization, project, application, environment, content, submissionId]) {
     if (!privatePreviewRelease || !uuid.test(organization) ||
-        (method !== "GET" && (method !== "POST" || content))) throw new RequestError(404, "not_found");
+        (submissionId && !uuid.test(submissionId)) ||
+        (method !== "GET" && (method !== "POST" || content || submissionId))) throw new RequestError(404, "not_found");
     const agentRequest = event.headers?.[previewAgentHeader] !== undefined;
     if (method === "POST" && !agentRequest && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
-    if (agentRequest && (content || event.cookies?.length || event.headers?.origin !== undefined)) {
+    if (agentRequest && (content || submissionId || event.cookies?.length || event.headers?.origin !== undefined)) {
       throw new RequestError(401, "preview_agent_denied");
     }
     if (typeof event.body === "string" && Buffer.byteLength(event.body) > maxPreviewRequestBytes) {
@@ -323,17 +324,17 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     const actor = agentRequest ? privatePreviewAgent?.authenticate(event, method) : await requireAccount(event);
     if (!actor) throw new RequestError(401, "preview_agent_denied");
     const intent = method === "POST"
-      ? readJson(event, ["action", "operationId", "expectedOperation", "digest", "html"], maxPreviewRequestBytes)
+      ? readJson(event, ["action", "operationId", "expectedOperation", "digest", "html", "submissionId", "decision"], maxPreviewRequestBytes)
       : undefined;
-    if (method === "POST" && !["publish", "rollback"].includes(intent.action)) {
+    if (method === "POST" && !["publish", "rollback", "submit", "review"].includes(intent.action)) {
       throw new RequestError(400, "invalid_preview_operation");
     }
     const result = await privatePreviewRelease.execute({
       actor,
       scope: { organization, project, application, environment },
       kind: agentRequest ? "agent" : "account",
-      action: intent?.action ?? (content ? "content" : "metadata"),
-      intent,
+      action: intent?.action ?? (submissionId ? "review-content" : content ? "content" : "metadata"),
+      intent, submissionId,
       async registeredApplications() {
         const currentActor = agentRequest ? privatePreviewAgent.authenticate(event, method) : await requireAccount(event);
         if (currentActor !== actor) return null;

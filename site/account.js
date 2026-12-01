@@ -3060,82 +3060,182 @@ function privatePreviewReleasePanel(app, applicationsPath) {
   if (!active("metadata")) return panel;
 
   const form = document.createElement("form");
+  form.className = "preview-release-form";
   form.innerHTML = `<label>Reviewed HTML file <input type="file" accept="text/html,.html"></label>
     <button class="plain-button" type="button">Review release</button>
+    <button class="plain-button" type="button">Submit a build</button>
+    <fieldset>
+      <legend>Submitted builds</legend>
+      <label>Build <select data-submitted-builds></select></label>
+      <p data-submission-details aria-live="polite"></p>
+      <a class="mission-link" data-review-content target="_blank" rel="noopener noreferrer" hidden>Review exact HTML source</a>
+      <button class="plain-button" type="button">Approve artifact</button>
+      <button class="plain-button" type="button">Reject artifact</button>
+      <button class="plain-button" type="button">Review approved release</button>
+    </fieldset>
     <label>Rollback target <select></select></label>
     <button class="plain-button" type="button">Review rollback</button>
+    <button class="plain-button" type="button">Verify serving</button>
     <button class="plain-button" type="submit" hidden>Confirm Preview change</button>`;
-  const [publishButton, rollbackButton, submit] = form.querySelectorAll("button");
+  const [publishButton, intakeButton, approveButton, rejectButton, approvedButton, rollbackButton, verifyButton, submit] = form.querySelectorAll("button");
   const file = form.querySelector("input");
-  const prior = form.querySelector("select");
-  file.parentElement.hidden = publishButton.hidden = !active("publish");
+  const [builds, prior] = form.querySelectorAll("select");
+  const submissionDetails = form.querySelector("[data-submission-details]");
+  const artifactLink = form.querySelector("[data-review-content]");
+  const submissionsPanel = form.querySelector("fieldset");
+  file.parentElement.hidden = !active("publish") && !active("submit");
+  if (active("submit")) file.parentElement.firstChild.textContent = "Preview build (HTML) ";
+  publishButton.hidden = !active("publish");
+  intakeButton.hidden = !active("submit");
+  verifyButton.hidden = !active("content");
   prior.parentElement.hidden = rollbackButton.hidden = !active("rollback");
   panel.append(form);
 
   let snapshot;
   let pending;
   let reviewGeneration = 0;
+  let busy = false;
+  const selectedBuild = () => snapshot?.submissions?.find(item => item.id === builds.value);
+  function updateControls() {
+    const selected = selectedBuild();
+    const canInspect = active("review") && ["pending", "approved"].includes(selected?.status);
+    const canDecide = canInspect && selected.status === "pending";
+    submissionsPanel.hidden = !snapshot?.submissions?.length && !active("submit") && !active("review");
+    artifactLink.hidden = !canInspect;
+    if (canInspect) artifactLink.href = `${path}/review/${encodeURIComponent(selected.id)}`;
+    else artifactLink.removeAttribute("href");
+    approveButton.hidden = rejectButton.hidden = !canDecide;
+    approvedButton.hidden = !active("publish-reviewed") || selected?.status !== "approved";
+    publishButton.disabled = intakeButton.disabled = !snapshot || busy;
+    approveButton.disabled = rejectButton.disabled = approvedButton.disabled = busy;
+    rollbackButton.disabled = !snapshot || !prior.options.length || busy;
+    verifyButton.disabled = !snapshot?.serving || busy;
+    file.disabled = prior.disabled = builds.disabled = submit.disabled = busy;
+    submissionDetails.textContent = selected ?
+      `${{ pending: "Review requested", approved: "Artifact approved", rejected: "Review rejected", expired: "Review expired" }[selected.status]}. SHA-256 ${selected.digest}. ${selected.bytes} bytes. ${selected.decision ? `Reviewer ${selected.decision.reviewer}. ` : ""}Review expires ${new Date(selected.expiresAt).toLocaleString()}.` : "No submitted builds.";
+  }
   function clearReview() {
     reviewGeneration++;
     pending = undefined;
     submit.hidden = true;
   }
   async function refresh() {
+    const previousBuild = builds.value;
     clearReview();
     snapshot = undefined;
-    publishButton.disabled = rollbackButton.disabled = true;
+    updateControls();
     info.textContent = "Checking the private Preview…";
     try {
       const result = await requestJson(path, "GET");
       if (!panel.isConnected) return;
       snapshot = result;
-      info.textContent = result.serving ? `Serving ${result.serving.digest}` : "No release is serving yet.";
-      prior.replaceChildren(...(result.previous ?? []).map(digest => new Option(digest, digest)));
-      publishButton.disabled = false;
-      rollbackButton.disabled = !prior.options.length;
+      info.textContent = result.serving ? `Serving ${result.serving.digest}${result.approval ? ` · Artifact approval ${result.approval.submissionId}` : ""}` : "No release is serving yet.";
+      prior.replaceChildren(...(result.previous ?? []).map(digest => new Option(`${digest.slice(0, 20)}…`, digest)));
+      const submissions = [...(result.submissions ?? [])].reverse();
+      builds.replaceChildren(...submissions.map(item => new Option(`${item.digest.slice(0, 16)}… · ${item.status}`, item.id)));
+      if (submissions.some(item => item.id === previousBuild)) builds.value = previousBuild;
+      updateControls();
     } catch (error) {
       if (panel.isConnected) info.textContent = error.status === 401 ? "Sign in to continue." : "Preview state is unavailable in this scope.";
     }
   }
-  function review(action, digest, html) {
-    if (!snapshot || !panel.isConnected) return;
-    pending = { action, digest, operationId: crypto.randomUUID(), expectedOperation: snapshot.operation ?? null,
-      ...(html !== undefined && { html }) };
-    info.textContent = `Review ${action === "publish" ? "publication" : "rollback"} for ${app.name} · Preview. SHA-256 ${digest}.`;
+  function review(intent, label) {
+    if (!snapshot || !panel.isConnected || busy) return;
+    reviewGeneration++;
+    pending = intent;
+    info.textContent = `${label} for ${app.name} · Preview. SHA-256 ${intent.digest}.`;
+    submit.textContent = `Confirm ${label.toLowerCase()}`;
     submit.hidden = false;
+    submit.focus();
+  }
+  function reviewRelease(action, digest, artifact) {
+    review({ action, digest, operationId: crypto.randomUUID(), expectedOperation: snapshot?.operation ?? null, ...artifact },
+      action === "publish" ? "Publish build" : "Roll back");
   }
   file.addEventListener("change", clearReview);
   prior.addEventListener("change", clearReview);
-  publishButton.addEventListener("click", async () => {
+  builds.addEventListener("change", () => { clearReview(); updateControls(); });
+  async function selectFile(forIntake) {
     clearReview();
     const generation = reviewGeneration;
     const input = file.files[0];
     if (!input || input.size < 1 || input.size > 256 * 1024) {
-      info.textContent = "Select one reviewed HTML file up to 256 KB.";
+      info.textContent = "Select one HTML file up to 256 KB.";
       return;
     }
     try {
       const bytes = new Uint8Array(await input.arrayBuffer());
-      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-      if (generation === reviewGeneration) review("publish", Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join(""),
-        btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join("")));
+      const checksum = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const digest = Array.from(checksum, byte => byte.toString(16).padStart(2, "0")).join("");
+      const html = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""));
+      if (generation !== reviewGeneration) return;
+      if (forIntake) review({ action: "submit", submissionId: crypto.randomUUID(), digest, html }, "Submit for review");
+      else reviewRelease("publish", digest, { html });
     } catch {
-      if (panel.isConnected) info.textContent = "The selected file could not be verified.";
+      if (panel.isConnected && generation === reviewGeneration) info.textContent = "The selected file could not be verified.";
+    }
+  }
+  publishButton.addEventListener("click", () => void selectFile(false));
+  intakeButton.addEventListener("click", () => void selectFile(true));
+  approveButton.addEventListener("click", () => {
+    const build = selectedBuild();
+    if (build?.status === "pending") review({ action: "review", submissionId: build.id, digest: build.digest, decision: "approved" }, "Approve artifact");
+  });
+  rejectButton.addEventListener("click", () => {
+    const build = selectedBuild();
+    if (build?.status === "pending") review({ action: "review", submissionId: build.id, digest: build.digest, decision: "rejected" }, "Reject artifact");
+  });
+  approvedButton.addEventListener("click", () => {
+    const build = selectedBuild();
+    if (build?.status === "approved") reviewRelease("publish", build.digest, { submissionId: build.id });
+  });
+  rollbackButton.addEventListener("click", () => { clearReview(); if (prior.value) reviewRelease("rollback", prior.value); });
+  verifyButton.addEventListener("click", async () => {
+    clearReview();
+    busy = true;
+    updateControls();
+    info.textContent = "Verifying the bytes served by this Preview…";
+    const expected = snapshot?.serving?.digest;
+    try {
+      const response = await fetch(path + "/content", { cache: "no-store", redirect: "error" });
+      if (!response.ok) throw new Error("Preview verification unavailable");
+      const checksum = new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()));
+      const digest = Array.from(checksum, byte => byte.toString(16).padStart(2, "0")).join("");
+      if (panel.isConnected) info.textContent = digest === expected && response.headers.get("x-paige-preview-sha256") === expected
+        ? `Verified serving bytes. SHA-256 ${digest}.` : "The serving bytes differ from this release record. Reload to check the current release.";
+    } catch {
+      if (panel.isConnected) info.textContent = "Serving verification is unavailable. Your release record is unchanged.";
+    } finally {
+      busy = false;
+      if (panel.isConnected) updateControls();
     }
   });
-  rollbackButton.addEventListener("click", () => { clearReview(); if (prior.value) review("rollback", prior.value); });
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (!pending || submit.disabled) return;
-    submit.disabled = file.disabled = prior.disabled = publishButton.disabled = rollbackButton.disabled = true;
+    if (!pending || busy) return;
+    const action = pending.action;
+    let completed = false;
+    busy = true;
+    updateControls();
     try {
-      await requestJson(path, "POST", pending);
-      if (panel.isConnected) await refresh();
+      const result = await requestJson(path, "POST", pending);
+      completed = true;
+      if (panel.isConnected) {
+        await refresh();
+        if (result.submission && snapshot) {
+          builds.value = result.submission.id;
+          updateControls();
+          info.textContent = submissionDetails.textContent;
+        }
+      }
     } catch (error) {
       if (!panel.isConnected) return;
-      if (error.code === "preview_operation_limit") {
+      if (["preview_operation_limit", "preview_submission_limit"].includes(error.code)) {
         clearReview();
         info.textContent = "This Preview has reached its release limit. Check its release history before requesting more capacity.";
+      } else if (error.code === "preview_approval_required") {
+        await refresh();
+        info.textContent = "This build needs a current artifact approval. Check the submitted build and request a new review if it expired.";
       } else if (error.status === 409) {
         await refresh();
         info.textContent = "The Preview changed. Review the current release before trying again.";
@@ -3146,10 +3246,13 @@ function privatePreviewReleasePanel(app, applicationsPath) {
         info.textContent = "The result could not be confirmed. Retry this same operation to reconcile it.";
       }
     } finally {
+      busy = false;
       if (panel.isConnected) {
-        submit.disabled = file.disabled = prior.disabled = false;
-        publishButton.disabled = !snapshot;
-        rollbackButton.disabled = !snapshot || !prior.options.length;
+        updateControls();
+        if (completed) {
+          const next = action === "submit" || action === "review" ? builds : !verifyButton.hidden ? verifyButton : prior;
+          if (!next.disabled) next.focus();
+        }
       }
     }
   });
