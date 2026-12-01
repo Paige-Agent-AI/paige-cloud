@@ -454,7 +454,9 @@ function mountMissionPresence(assistant) {
   const drafts = new Map();
   const visibility = new Map();
   const deniedOrganizations = new Set();
+  const deniedComputeTargets = new Set();
   let key = "";
+  let computeContext;
   assistant.setAttribute("aria-controls", panel.id);
   function show(open) {
     panel.hidden = !open;
@@ -467,13 +469,20 @@ function mountMissionPresence(assistant) {
     const project = activeProject.selectedOptions[0];
     const allowed = !workspaceClosed && organization && !deniedOrganizations.has(organization.id) && (!route ||
       (route.organization === organization.id && route.project === project?.value));
-    const target = route && allowed ? environmentTarget() : null;
-    const next = allowed ? JSON.stringify([organization.id, route?.project, target?.application.id, target?.environment]) : "";
+    if (route?.section !== "infrastructure") computeContext = undefined;
+    const selectedCompute = allowed && computeContext?.hash === location.hash &&
+      route?.organization === computeContext.organization && route?.project === computeContext.project ? computeContext : null;
+    const activeTarget = route && allowed ? environmentTarget() : null;
+    const target = selectedCompute ?? (activeTarget && !deniedComputeTargets.has(JSON.stringify([
+      organization.id, route.project, activeTarget.application.id, activeTarget.environment
+    ])) ? activeTarget : null);
+    const next = allowed ? JSON.stringify([organization.id, route?.project, target?.application.id, target?.environment, selectedCompute?.resource]) : "";
     if (next !== key) {
       key = next;
       draft.value = drafts.get(key) ?? "";
     }
-    context.textContent = key ? [organization.name, route ? project.textContent : "", target?.application.name, target?.environment].filter(Boolean).join(" / ") : "";
+    context.textContent = key ? [organization.name, route ? project.textContent : "", target?.application.name,
+      target?.environment, selectedCompute?.label].filter(Boolean).join(" / ") : "";
     const overview = workspace.dataset.missionView === "overview" || workspace.dataset.companyView === "overview";
     show(Boolean(key && (visibility.get(key) ?? (wide.matches && overview))));
   }
@@ -509,7 +518,30 @@ function mountMissionPresence(assistant) {
   wide.addEventListener("change", sync);
   return {
     sync,
-    resetSession() { drafts.clear(); visibility.clear(); deniedOrganizations.clear(); clear(); },
+    compute(target, open = false) {
+      if (target) deniedComputeTargets.delete(JSON.stringify([target.organization, target.project, target.application.id, target.environment]));
+      computeContext = target ? { ...target, hash: location.hash } : undefined;
+      sync();
+      if (open && target && key) {
+        visibility.set(key, true);
+        show(true);
+        draft.focus();
+      }
+    },
+    denyCompute({ organization, project, application, environment }) {
+      deniedComputeTargets.add(JSON.stringify([organization, project, application.id, environment]));
+      forget(([org, company, app, env]) => org === organization && company === project && app === application.id && env === environment);
+      computeContext = undefined;
+      sync();
+    },
+    resetSession() {
+      computeContext = undefined;
+      drafts.clear();
+      visibility.clear();
+      deniedOrganizations.clear();
+      deniedComputeTargets.clear();
+      clear();
+    },
     acceptRegistry(organization, projects) {
       deniedOrganizations.delete(organization);
       const allowedProjects = new Set(projects.map(project => project.id));
@@ -708,7 +740,7 @@ function projectWorkspaceRoute() {
   const recognized = (catalogReady && Object.hasOwn(companySections, section)) ||
     (catalogReady && privatePreviewPanel && section === "preview-setup") ||
     (topologyReady && companySectionForRoute(section) === section);
-  if ((match[3] && !recognized) || (query !== undefined && !["repositories", "deployments"].includes(section))) return null;
+  if ((match[3] && !recognized) || (query !== undefined && !["repositories", "deployments", "infrastructure"].includes(section))) return null;
   return { organization: match[1], project: match[2], section,
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
@@ -2984,6 +3016,301 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
   return item;
 }
 
+function computeWorkbenchItem(records, applicationsPath, scope, revision, companyName) {
+  const item = document.createElement("li");
+  item.className = "compute-workbench";
+  item.dataset.missionFeature = "observation";
+  item.innerHTML = `
+    <div class="compute-target">
+      <div class="registered-target-picker">
+        <label class="organization-picker">Application <select></select></label>
+        <label class="organization-picker">Environment <select></select></label>
+      </div>
+      <button class="plain-button" type="button" data-compute-refresh hidden>Check workload</button>
+    </div>
+    <p class="compute-status" role="status"></p>
+    <div class="compute-content" data-pane="workload" hidden>
+      <div class="compute-mobile" role="group" aria-label="Compute panel">
+        <button class="plain-button" type="button" data-compute-pane="workload" aria-pressed="true">Workload</button>
+        <button class="plain-button" type="button" data-compute-pane="dependencies" aria-pressed="false">Dependencies</button>
+        <button class="plain-button" type="button" data-compute-pane="utilization" aria-pressed="false">Utilization</button>
+      </div>
+      <section class="compute-pane compute-dependencies" aria-label="Dependencies">
+        <div class="compute-pane-head">
+          <h3>Dependencies</h3>
+          <div role="group" aria-label="Dependency view">
+            <button class="plain-button" type="button" data-compute-layout="graph">Graph</button>
+            <button class="plain-button" type="button" data-compute-layout="list">List</button>
+          </div>
+        </div>
+        <ol class="compute-path" aria-label="Workload dependency path">
+          <li><button class="plain-button" type="button" data-compute-node="workload"><strong></strong><span></span></button></li>
+          <li><span class="compute-edge">Reads ↓</span><button class="plain-button" type="button" data-compute-node="dependency"><strong>Versioned object</strong><span></span></button></li>
+        </ol>
+      </section>
+      <section class="compute-pane compute-inspector" aria-label="Resource inspector">
+        <div class="compute-pane-head">
+          <h3></h3>
+          <button class="plain-button" type="button" data-compute-chat>Ask PAIGE</button>
+        </div>
+        <dl class="compute-facts" data-compute-resource></dl>
+        <div class="compute-actions">
+          <button class="plain-button" type="button" data-compute-receipt>Source receipt</button>
+          <button class="plain-button" type="button" data-compute-review>Review a change</button>
+        </div>
+      </section>
+      <section class="compute-pane compute-utilization" aria-label="Utilization">
+        <div class="compute-pane-head"><h3>Utilization</h3><button class="plain-button" type="button" data-compute-metrics>Metric receipt</button></div>
+        <div class="compute-memory" hidden>
+          <label>Reported maximum memory <meter min="0"></meter></label>
+          <strong></strong>
+        </div>
+        <dl class="compute-facts" data-compute-utilization></dl>
+      </section>
+    </div>
+    <dialog class="mission-command-dialog compute-dialog" aria-label="Compute evidence">
+      <header><h2></h2><button class="plain-button" type="button" aria-label="Close compute evidence">Close</button></header>
+      <div class="compute-dialog-body">
+        <label data-compute-options>Change type
+          <select><option>Scale</option><option>Rolling restart</option></select>
+        </label>
+        <dl class="compute-facts"></dl>
+      </div>
+    </dialog>`;
+  const select = selector => item.querySelector(selector);
+  const [application, environment] = item.querySelectorAll(".registered-target-picker select");
+  const refresh = select("[data-compute-refresh]");
+  const status = select("[role='status']");
+  const content = select(".compute-content");
+  const pathList = select(".compute-path");
+  const nodes = [...item.querySelectorAll("[data-compute-node]")];
+  const layouts = [...item.querySelectorAll("[data-compute-layout]")];
+  const panes = [...item.querySelectorAll("[data-compute-pane]")];
+  const dialog = select("dialog");
+  const changeChoice = select("[data-compute-options] select");
+  const close = dialog.querySelector("header button");
+  const route = location.hash;
+  const deniedTargets = new Set();
+  let generation = 0, snapshot, selectedNode, dialogTrigger, dialogKind, expiry;
+  const routeCurrent = () => !workspaceClosed && item.isConnected && revision === projectRevision &&
+    scope.organization === organizationControl.value && route === location.hash;
+  const target = () => ({ organization: scope.organization, project: scope.project,
+    application: records.find(entry => entry.id === application.value), environment: environment.value });
+  const targetLabel = () => [organizationControl.selectedOptions?.[0]?.textContent, companyName,
+    target().application?.name, environment.value].filter(Boolean).join(" / ");
+  const targetKey = ({ application: app, environment: id }) => JSON.stringify([app?.id, id]);
+  const utc = date => new Date(date).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
+  const observedWorkload = () => snapshot.state === "healthy" ? "Check passed" : "Needs attention";
+  const dependencyStatus = () => snapshot.state === "healthy" ? "Read verified" :
+    snapshot.incident?.reason === "backend_access_denied" ? "Read denied" : "Read unverified";
+  const workloadLabel = () => target().application.name;
+  const resourceLabel = () => selectedNode === "workload" ? workloadLabel() : "Versioned object";
+  const freshnessWindow = 120000;
+  const expired = () => Date.now() - Date.parse(snapshot.observedAt) >= freshnessWindow;
+  const facts = (element, rows) => renderEvidenceFacts(element, rows, "Unverified");
+
+  function syncPresence(open = false) {
+    if (!routeCurrent()) return;
+    dashboard?.presence.compute(snapshot ? { ...target(), resource: selectedNode, label: resourceLabel() } : undefined, open);
+  }
+
+  function setLayout(layout) {
+    pathList.dataset.layout = layout;
+    layouts.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.computeLayout === layout)));
+  }
+
+  function paintSnapshot() {
+    const onWorkload = selectedNode === "workload";
+    const stale = expired();
+    const invocation = snapshot.compute?.invocation;
+    const verifiedMetrics = invocation?.source === "lambda_invocation_report" && Number.isFinite(invocation.durationMs) &&
+      Number.isInteger(invocation.memoryLimitMb) && Number.isInteger(invocation.reportedMaxMemoryMb) &&
+      invocation.reportedMaxMemoryMb > 0 && invocation.reportedMaxMemoryMb <= invocation.memoryLimitMb;
+    status.textContent = `${stale ? "Stale observation" : observedWorkload()} · ${utc(snapshot.observedAt)}`;
+    nodes[0].querySelector("strong").textContent = workloadLabel();
+    nodes[0].querySelector("span").textContent = stale ? "Observation stale" : observedWorkload();
+    nodes[1].querySelector("span").textContent = stale ? "Observation stale" : dependencyStatus();
+    nodes[0].dataset.state = stale ? "stale" : snapshot.state;
+    nodes[1].dataset.state = stale ? "stale" : snapshot.state;
+    nodes.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.computeNode === selectedNode)));
+    select(".compute-inspector h3").textContent = resourceLabel();
+    facts(select("[data-compute-resource]"), [
+      ["Scope", targetLabel()], ["Provider", onWorkload ? "AWS Lambda" : "Amazon S3"],
+      [stale ? "Last observation" : "Observation", onWorkload ? observedWorkload() : dependencyStatus()],
+      ...(stale ? [["Freshness", "Stale · Check the workload again for current evidence"]] : []),
+      ...(onWorkload ? [
+        ["Executed version", `v${snapshot.release.version} · ${snapshot.release.commit.slice(0, 8)}`],
+        ["Consumed configuration", snapshot.consumedConfiguration ? `r${snapshot.consumedConfiguration.revision}` : "Unverified"],
+        ["Capacity", "Serverless. Replica and readiness counts do not apply."]
+      ] : [["Source", "Workload’s scoped object check"]])
+    ]);
+    select("[data-compute-review]").hidden = !onWorkload;
+    const metric = select(".compute-memory");
+    metric.hidden = !onWorkload || !verifiedMetrics;
+    if (!metric.hidden) {
+      const meter = metric.querySelector("meter");
+      meter.max = invocation.memoryLimitMb;
+      meter.value = invocation.reportedMaxMemoryMb;
+      metric.querySelector("strong").textContent = `${invocation.reportedMaxMemoryMb} MB / ${invocation.memoryLimitMb} MB allocated`;
+    }
+    select("[data-compute-metrics]").hidden = !onWorkload;
+    facts(select("[data-compute-utilization]"), onWorkload ? [
+      ["Duration", verifiedMetrics ? `${invocation.durationMs} ms` : "Unobserved"],
+      ["CPU", "Unobserved"], ["Coverage", verifiedMetrics ? "One AWS Lambda invocation report" : "Invocation measurements unavailable"],
+      ...(stale ? [["Freshness", "Historical sample"]] : [])
+    ] : [["Coverage", "Utilization measurements are unavailable for this dependency"]]);
+    content.hidden = false;
+  }
+
+  function paintReceipt(kind) {
+    const metric = kind === "metric";
+    const hasReport = snapshot.compute?.invocation?.source === "lambda_invocation_report";
+    facts(dialog.querySelector("dl"), [
+      ["Scope", targetLabel()], ["Resource", resourceLabel()], ["Observed at", utc(snapshot.observedAt)],
+      ["Freshness", expired() ? "Stale observation" : "Observation within the last two minutes"],
+      ["Source", metric ? (hasReport ? "AWS Lambda invocation report" : "No verified invocation report") : "Verified workload response"],
+      ...(metric ? [
+        ["Measurements", hasReport ? "Allocated memory, reported maximum memory and duration. One invocation report." : "Unavailable"],
+        ...(hasReport ? [["Memory coverage", "The reported maximum can include earlier invocations in the same execution environment."]] : []),
+        ["CPU and history", "Unobserved"]
+      ] : [["Response SHA-256", snapshot.evidence.sha256]])
+    ]);
+  }
+
+  function showDialog(kind, trigger) {
+    if (!snapshot || !routeCurrent()) return;
+    dialogTrigger = trigger;
+    dialogKind = kind;
+    const review = kind === "review";
+    select("[data-compute-options]").hidden = !review;
+    dialog.querySelector("h2").textContent = review ? "Change review" : kind === "metric" ? "Metric receipt" : "Source receipt";
+    if (review) {
+      changeChoice.selectedIndex = 0;
+      paintReview();
+    } else paintReceipt(kind);
+    dialog.showModal();
+    close.focus();
+  }
+
+  function paintReview() {
+    const restart = changeChoice.selectedIndex === 1;
+    facts(dialog.querySelector("dl"), [
+      ["Target", targetLabel()],
+      ["Proposed action", restart ? "Rolling restart" : "Replica scaling"],
+      ["Decision", "Held · Unsupported for this Lambda workload"],
+      ["Current → Proposed", `Version ${snapshot.release.version} → unchanged`],
+      ["Dependency", `Versioned object · ${expired() ? "Observation stale" : dependencyStatus()}`],
+      ["Quota and estimated cost", "Unverified"],
+      ["Verification", "Check the workload again to verify the executed version and dependency read."],
+      ["Recovery", "No change has been made. Consult the reviewed deployment recovery path if health degrades."]
+    ]);
+  }
+
+  function clearObservation() {
+    clearTimeout(expiry);
+    snapshot = undefined;
+    if (dialog.open) dialog.close();
+    content.hidden = true;
+    for (const list of item.querySelectorAll("dl")) list.replaceChildren();
+    for (const label of item.querySelectorAll(".compute-inspector h3, .compute-path button span, .compute-memory strong")) {
+      label.textContent = "";
+    }
+    nodes[0].querySelector("strong").textContent = "";
+    const meter = select(".compute-memory meter");
+    meter.value = 0;
+    meter.max = 1;
+    syncPresence();
+  }
+
+  function updateTarget() {
+    generation++;
+    clearObservation();
+    const selected = target();
+    const app = selected.application;
+    const valid = app?.environments.includes(selected.environment);
+    const denied = deniedTargets.has(targetKey(selected));
+    refresh.hidden = denied || !valid || app.inspectionEnvironment !== selected.environment;
+    refresh.disabled = false;
+    status.textContent = denied ? "This workload is unavailable in your current scope." : refresh.hidden ? !records.length ? "No applications are registered for this company."
+      : valid ? "No workload inspection is bound to this application and environment."
+      : "Choose an application and environment to inspect a workload." : "Check the workload to load current evidence.";
+  }
+
+  refresh.addEventListener("click", async () => {
+    if (!routeCurrent() || refresh.hidden || refresh.disabled) return;
+    const request = ++generation;
+    const current = () => routeCurrent() && request === generation;
+    const selected = target();
+    clearObservation();
+    refresh.disabled = true;
+    status.textContent = "Checking workload and dependency…";
+    try {
+      const result = await requestJson(`/api/cloud/v1${applicationsPath}/${encodeURIComponent(selected.application.id)}/environments/${encodeURIComponent(selected.environment)}/inspection`, "POST");
+      if (!current()) return;
+      const { application: app, ...expected } = selected;
+      if (result.schema !== "paige.cloud.workload.inspect.v1" ||
+          !Object.entries({ ...expected, application: app.id }).every(([key, value]) => result.scope?.[key] === value) ||
+          !["healthy", "unavailable"].includes(result.state) || !Number.isFinite(Date.parse(result.observedAt)) ||
+          !/^[a-f0-9]{40}$/.test(result.release?.commit ?? "") || !/^[1-9]\d*$/.test(result.release?.version ?? "") ||
+          !/^[a-f0-9]{64}$/.test(result.evidence?.sha256 ?? "")) throw new Error("Workload evidence is invalid");
+      snapshot = result;
+      selectedNode = "workload";
+      paintSnapshot();
+      syncPresence();
+      recordWorkloadCheck({ ...expected, application: app.id, label: `${app.name} · ${selected.environment}` }, result);
+      expiry = setTimeout(() => {
+        if (!current() || snapshot !== result) return;
+        paintSnapshot();
+        if (dialog.open) {
+          if (dialogKind === "review") paintReview();
+          else paintReceipt(dialogKind);
+        }
+      }, Math.max(0, freshnessWindow - (Date.now() - Date.parse(result.observedAt))));
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) {
+        clearWorkspace();
+        location.replace("/sign-in");
+      } else if ([403, 404].includes(error.status)) {
+        deniedTargets.add(targetKey(selected));
+        const revoked = { ...selected, application: selected.application.id };
+        clearObservedAttention(revoked);
+        clearCommandActivity(revoked);
+        dashboard?.presence.denyCompute(selected);
+        refresh.hidden = true;
+        status.textContent = "This workload is unavailable in your current scope.";
+      } else {
+        status.textContent = error.status === 429 ? "Inspection limit reached. Try again in 30 seconds. Daily capacity resets at 00:00 UTC."
+          : "Workload evidence could not be verified. Try again in 30 seconds.";
+      }
+    } finally {
+      if (current()) refresh.disabled = false;
+    }
+  });
+
+  layouts.forEach(button => button.addEventListener("click", () => setLayout(button.dataset.computeLayout)));
+  panes.forEach(button => button.addEventListener("click", () => {
+    content.dataset.pane = button.dataset.computePane;
+    panes.forEach(choice => choice.setAttribute("aria-pressed", String(choice === button)));
+  }));
+  nodes.forEach(button => button.addEventListener("click", () => {
+    selectedNode = button.dataset.computeNode;
+    paintSnapshot();
+    syncPresence();
+  }));
+  select("[data-compute-chat]").addEventListener("click", () => syncPresence(true));
+  for (const [selector, kind] of [["[data-compute-review]", "review"], ["[data-compute-receipt]", "resource"], ["[data-compute-metrics]", "metric"]]) {
+    select(selector).addEventListener("click", event => showDialog(kind, event.currentTarget));
+  }
+  changeChoice.addEventListener("change", paintReview);
+  close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => { if (routeCurrent() && snapshot) dialogTrigger?.focus(); });
+  setLayout(matchMedia("(max-width: 760px)").matches ? "list" : "graph");
+  if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, updateTarget)) updateTarget();
+  else status.textContent = "That application or environment is unavailable in this company.";
+  return item;
+}
+
 function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
   const item = document.createElement("li");
   item.innerHTML = `
@@ -3406,11 +3733,14 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       if (!stillCurrent()) return;
       const reviewingRepository = scope?.section === "repositories";
       const reviewingDeployments = scope?.section === "deployments";
+      const inspectingCompute = scope?.section === "infrastructure";
       const items = reviewingRepository
         ? [repositoryReviewItem(records, applicationsPath, scope, revision)]
         : reviewingDeployments
           ? [deploymentEvidenceItem(records, applicationsPath, scope, revision)]
-          : records.map(renderApplication);
+          : inspectingCompute
+            ? [computeWorkbenchItem(records, applicationsPath, scope, revision, project.name)]
+            : records.map(renderApplication);
       apps.replaceChildren(...items);
       if (commandReady && privatePreviewPanel && scope?.section === "overview" && project.role === "owner" && scope.project === project.id) {
         const configured = records.some(hasPrivatePreview);
@@ -3432,7 +3762,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       }
       resetEditor(applicationEditor);
       if (applicationEditor) applicationEditor.hidden = false;
-      message.textContent = announcement || (records.length || reviewingRepository || reviewingDeployments ? "" : "No applications registered.");
+      message.textContent = announcement || (records.length || reviewingRepository || reviewingDeployments || inspectingCompute ? "" : "No applications registered.");
       if (releaseTarget && details.open && isReleaseNavigationCurrent(releaseTarget)) {
         const index = records.findIndex(app => app.id === releaseTarget.application &&
           app.releaseInventoryEnvironment === releaseTarget.environment);

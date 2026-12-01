@@ -655,6 +655,48 @@
 .deployment-evidence { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-block-start: 0.75rem; }
 .deployment-evidence > section { min-width: 0; padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.45rem; background: var(--white); overflow-wrap: anywhere; }
 .deployment-evidence h3 { margin-block-end: 0.5rem; font-size: 0.98rem; }
+.compute-workbench { min-inline-size: 0; }
+.compute-target { display: flex; flex-wrap: wrap; align-items: end; gap: 0.7rem; }
+.compute-target .registered-target-picker { flex: 1 1 22rem; min-inline-size: 0; max-inline-size: 36rem; }
+.compute-target button, .compute-actions button, .compute-pane-head button, .compute-mobile button { min-block-size: 2.75rem; }
+.compute-status:not(:empty) { margin-block: 0.8rem; }
+.compute-content { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 0.7rem; }
+.compute-pane { min-inline-size: 0; padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.45rem; background: var(--white); }
+.compute-pane-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.4rem; margin-block-end: 0.6rem; }
+.compute-pane-head h3 { font-size: 1rem; overflow-wrap: anywhere; }
+.compute-pane-head [role="group"], .compute-actions, .compute-mobile { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.compute-path { display: grid; gap: 0.35rem; list-style: none; padding: 0; margin: 0; }
+.compute-path li { display: grid; grid-template-columns: minmax(0, 1fr); }
+.compute-path button { display: grid; min-inline-size: 0; min-block-size: 2.75rem; text-align: start; gap: 0.2rem; overflow-wrap: anywhere; }
+.compute-path button span { color: var(--ink-muted); font-size: 0.9rem; }
+.compute-path button[data-state="healthy"] span { color: var(--good, var(--ink-muted)); }
+.compute-edge { padding: 0.2rem 0.55rem; color: var(--ink-muted); font-size: 0.9rem; }
+.compute-path[data-layout="graph"] { min-block-size: 9rem; align-content: center; justify-items: center; }
+.compute-path[data-layout="graph"] li { width: min(100%, 18rem); }
+.compute-path[data-layout="graph"] .compute-edge { justify-self: center; }
+.compute-workbench button[aria-pressed="true"] { border-color: var(--orb-gold); }
+.compute-inspector { grid-column: 2; grid-row: 1 / span 2; }
+.compute-utilization { grid-column: 1; }
+.compute-facts { display: grid; min-inline-size: 0; margin: 0 0 0.55rem; }
+.compute-facts div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 0.5rem; padding-block: 0.35rem; border-block-end: 1px solid var(--line); }
+.compute-facts dt { color: var(--ink-muted); }
+.compute-facts dd { margin: 0; overflow-wrap: anywhere; }
+.compute-memory { display: flex; flex-wrap: wrap; align-items: end; gap: 0.45rem 1rem; margin-block-end: 0.6rem; }
+.compute-memory label { flex: 1 1 14rem; display: grid; gap: 0.3rem; }
+.compute-memory meter { inline-size: 100%; accent-color: var(--orb-gold); }
+.compute-mobile { display: none; }
+.compute-dialog header { position: sticky; inset-block-start: 0; background: var(--white); }
+.compute-dialog-body { padding: 0.85rem 1rem; }
+.compute-dialog-body [data-compute-options] { display: grid; justify-items: start; gap: 0.35rem; margin-block-end: 0.7rem; }
+.compute-dialog-body select { max-inline-size: 100%; min-block-size: 2.75rem; background: var(--paper); color: inherit; }
+@media (max-width: 760px) {
+  .compute-content { display: block; }
+  .compute-mobile { display: flex; margin-block-end: 0.65rem; }
+  .compute-content[data-pane="workload"] :is(.compute-dependencies, .compute-utilization),
+  .compute-content[data-pane="dependencies"] .compute-utilization,
+  .compute-content[data-pane="utilization"] :is(.compute-dependencies, .compute-inspector) { display: none; }
+  .compute-content[data-pane="dependencies"] .compute-inspector { margin-block-start: 0.65rem; }
+}
 @media (max-width: 760px) {
   .private-preview-layout, .deployment-evidence { grid-template-columns: minmax(0, 1fr); }
   .private-preview-progress { border-inline-start: 0; border-block-start: 1px solid var(--line); }
