@@ -20,6 +20,8 @@ The existing CloudFront host starts with `SiteAccessMode=evaluator-only`. Qualif
 
 ### Canonical website domain
 
+Publish the complete static site into a private `releases/<git-commit>/` prefix using conditional creates. CloudFront reads the current version at each key, so keep qualified prefixes write-once. Verify each object's SHA-256 and version ID against the reviewed build before setting `WebsiteReleaseRevision` or restoring a previous revision. The parameter switches the website origin path as one distribution change. It does not select a new Accounts Lambda artifact. A blank revision selects the pre-existing bucket root.
+
 Qualify the versioned website and account package on the existing evaluator route before requesting any public DNS change. The CloudFront `PublicCertificateArn` parameter is optional. A blank value retains the existing distribution hostname and certificate. With the issued ACM certificate, the aliases are `paigecloud.tech` and `www.paigecloud.tech`. Alternate-host browser reads redirect to the apex. API requests and writes use the apex directly.
 
 Set the accounts stack's `SiteOrigin` to `https://paigecloud.tech` in the same cutover window. The edge alias and account write origin are separate controls. The previous AWS hostname stops accepting account requests once the alias configuration is active. Keep public DNS on the current service while the two AWS changes converge. Read back both stack configurations and verify the canonical TLS and route responses directly against the prepared CloudFront distribution before changing the web records. Choose the independently approved site and enrollment modes separately.
