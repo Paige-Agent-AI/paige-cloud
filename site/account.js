@@ -329,6 +329,181 @@ const missionCatalog = [
   [["execution", "Agent execution", "Agent execution is unavailable in this workspace."], ["observability", "Observability"], ["recovery", "Incidents & recovery", "Recovery controls are unavailable in this workspace. Use Deployments to review release evidence."], ["backups", "Backups & restore", "Application backup and restore is unavailable in this workspace."], ["usage", "Usage & costs", "Scoped resource and cost readback is unavailable in this workspace."]],
   [["developer", "Developer Platform"], ["security", "Security & access", "Organization access management is unavailable in this workspace. Use Account & sessions for your own sign-in settings."], ["account", "Account & sessions"]]
 ];
+
+const commercialReady = Boolean(serviceWorkbenchReady && companyDirectory &&
+  getComputedStyle(workspace).getPropertyValue("--mission-commercial-experience").trim() === "1");
+const commercialFamilies = new Map([
+  ["service-build", ["Build & Deploy", "Engineering workspaces, source and releases.", ["workspaces", "repositories", "deployments"]]],
+  ["service-backend", ["Backend Services", "Databases, storage and application interfaces.", ["databases", "storage", "functions"]]],
+  ["service-edge", ["Edge & Network", "Domains, certificates and traffic.", ["domains"]]],
+  ["service-infrastructure", ["Infrastructure", "Workloads, health and configuration.", ["infrastructure", "configuration"]]],
+  ["service-intelligence", ["Intelligence & Automation", "Agents, events, queues and scheduled work.", ["events", "execution"]]],
+  ["service-governance", ["Security & Governance", "Access, policy and credential references.", ["secrets", "security"]]],
+  ["service-operations", ["Operations", "Reliability, recovery and cost evidence.", ["observability", "recovery", "backups", "usage"]]]
+]);
+const commercialDestinations = new Map(missionCatalog.flat().map(row => [row[0], row]));
+const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability"]);
+let commercial;
+let commercialAccount;
+
+function commercialPreference() {
+  if (!commercialAccount) return {};
+  try { return JSON.parse(sessionStorage.getItem("paige-cloud-workspace-" + commercialAccount)) ?? {}; }
+  catch { return {}; }
+}
+function setCommercialPreference(value) {
+  if (!commercialAccount) return;
+  try { sessionStorage.setItem("paige-cloud-workspace-" + commercialAccount, JSON.stringify(value)); }
+  catch { /* Availability of browser session storage is optional. */ }
+}
+function rememberCommercialRoute(scope) {
+  if (!commercialReady || !scope || ["developer", "preview-setup"].includes(scope.section) || !companyReturn(location.hash)) return;
+  const current = commercialPreference();
+  if (current.restore && current.last !== location.hash) {
+    setCommercialPreference({ restore: true, last: location.hash });
+  }
+}
+function commercialSelection(target, records) {
+  if (!target) return null;
+  const application = records.find(record => record.id === target.get("application"));
+  const environment = target.get("environment");
+  return application && (!environment || application.environments.includes(environment))
+    ? { application, environment } : null;
+}
+function scopeResourceQuery(scope, destination) {
+  if (!scope) return null;
+  const origin = scope.section === "developer" ? companyReturn(scope.registeredTarget?.get("return")) : scope;
+  if (!origin || origin.organization !== scope.organization || origin.project !== scope.project) return null;
+  const target = origin.registeredTarget;
+  const requiresPair = commercialPairSections.has(destination);
+  return target?.has("application") && (!requiresPair || target.has("environment")) ? target : null;
+}
+function commercialLink(route, title = commercialDestinations.get(route)?.[1]) {
+  const anchor = commandElement("a", "", title);
+  anchor.dataset.missionRoute = route;
+  anchor.href = "#" + route;
+  return anchor;
+}
+function commercialGroup(title) {
+  const group = commandElement("div", "mission-nav-group");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", title);
+  group.append(commandElement("p", "", title));
+  return group;
+}
+function installCommercialWorkspace() {
+  workspace.classList.add("commercial-workspace");
+  missionNavigation.classList.add("commercial-navigation");
+  projectBack.textContent = "Organization Headquarters";
+  const heading = companyDirectory.querySelector("h2");
+  heading.textContent = "Projects";
+  const oldGroups = missionNavigation.querySelectorAll(".mission-nav-group");
+  const existing = new Map([...missionNavigation.querySelectorAll("[data-mission-route]")].map(a => [a.dataset.missionRoute, a]));
+  const account = find("[data-mission-account]");
+  const headquarters = commercialLink("hq", "Organization Headquarters");
+  headquarters.href = "#overview";
+  const projectNav = existing.get("overview");
+  const projectDirectory = existing.get("projects");
+  const usage = commercialLink("usage", "Usage & billing");
+  usage.dataset.commercialOrganization = "";
+  const activity = commercialLink("observability", "Activity & evidence");
+  activity.dataset.commercialOrganization = "";
+  const orgGroup = commercialGroup("Organization");
+  orgGroup.append(headquarters, projectDirectory, existing.get("organization"), usage, activity);
+  const projectGroup = commercialGroup("Project workspace");
+  const projectRegistry = commercialLink("projects");
+  projectGroup.append(projectNav, projectRegistry, existing.get("environments"));
+  const services = commercialGroup("Services");
+  const families = [];
+  const catalog = commandElement("section", "commercial-catalog");
+  catalog.setAttribute("aria-labelledby", "commercial-catalog-heading");
+  const catalogTitle = commandElement("h2", "", "Service catalog");
+  catalogTitle.id = "commercial-catalog-heading";
+  const cards = commandElement("div", "commercial-family-grid");
+  catalog.append(catalogTitle, cards);
+  for (const [route, [title, description, routes]] of commercialFamilies) {
+    const menu = commandElement("details", "commercial-family-menu");
+    menu.append(commandElement("summary", "", title), commercialLink(route, title + " overview"),
+      ...routes.map(key => existing.get(key)));
+    services.append(menu);
+    const card = commercialLink(route, "");
+    card.className = "commercial-family-card";
+    card.append(commandElement("strong", "", title), commandElement("span", "", description));
+    cards.append(card);
+    families.push({ route, routes, menu });
+  }
+  const access = commercialGroup("Access");
+  access.append(existing.get("developer") ?? developerLink, account);
+  oldGroups.forEach(group => group.remove());
+  missionNavigation.append(orgGroup, projectGroup, services, access);
+  const home = commandElement("div", "commercial-hq");
+  const portfolio = commandElement("div", "commercial-portfolio");
+  const settings = commandElement("section", "mission-panel commercial-preferences");
+  const choice = commandElement("label", "commercial-restore", "Restore the last authorized workspace in this tab");
+  const restore = document.createElement("input");
+  restore.type = "checkbox";
+  choice.prepend(restore);
+  restore.addEventListener("change", () => {
+    const previous = commercialPreference();
+    setCommercialPreference(restore.checked ? { restore: true, last: previous.last } : {});
+  });
+  const message = commandElement("p", "mission-state");
+  message.setAttribute("role", "status");
+  const manage = commercialLink("projects", "Manage projects");
+  manage.className = "mission-link";
+  settings.append(commandElement("h2", "", "Workspace preferences"),
+    commandElement("p", "", "Choose a project to work with its applications and environments."),
+    manage, choice, message);
+  companyDirectory.before(home);
+  portfolio.append(companyDirectory, settings);
+  home.append(portfolio, catalog);
+  return { home, headquarters, orgGroup, projectGroup, services, families, restore, message };
+}
+function showCommercialNavigation(view, scope) {
+  if (!commercial) return;
+  const current = scope?.section ?? view;
+  commercial.orgGroup.hidden = Boolean(scope);
+  commercial.projectGroup.hidden = !scope;
+  commercial.services.hidden = !scope && !commercialFamilies.has(view);
+  commercial.home.hidden = view !== "overview";
+  workspace.toggleAttribute("data-commercial-family", commercialFamilies.has(current));
+  commercial.restore.checked = commercialPreference().restore === true;
+  if (view === "overview") commercial.headquarters.setAttribute("aria-current", "page");
+  else commercial.headquarters.removeAttribute("aria-current");
+  for (const { route, routes, menu } of commercial.families) menu.open = current === route || routes.includes(current);
+}
+function showCommercialFamily(panel, heading, message, family, organization, project, selection) {
+  const [title, description, routes] = family;
+  heading.textContent = title;
+  message.textContent = description;
+  const list = commandElement("div", "service-workbench commercial-service-list");
+  if (organization) {
+    const scopeLabel = [organization.name, project?.name, selection?.application?.name, selection?.environment].filter(Boolean);
+    list.append(commandElement("p", "commercial-scope-label", scopeLabel.join(" / ")));
+  }
+  for (const key of routes) {
+    const [, label, unavailable] = commercialDestinations.get(key);
+    const item = commandElement("div", "commercial-service-row");
+    const link = commercialLink(key, label);
+    link.className = "mission-link";
+    link.href = scopeNavigationHref(key, project ? projectWorkspaceRoute() : null);
+    item.append(link, commandElement("p", "", unavailable ?? "Open the workbench to check availability and evidence in this scope."));
+    list.append(item);
+  }
+  message.after(list);
+  panel.hidden = false;
+}
+
+let pendingCommercialRestore;
+function settleCommercialRestore(valid) {
+  if (!pendingCommercialRestore || pendingCommercialRestore !== location.hash) return;
+  pendingCommercialRestore = undefined;
+  if (valid) return;
+  setCommercialPreference({ restore: true });
+  if (commercial) commercial.message.textContent = "The last workspace is unavailable. Choose an authorized project.";
+  location.replace("#overview");
+}
+
 const unavailablePages = new Map(missionCatalog.flat().filter(([, , state]) => state).map(([route, , state]) => [route, state]));
 const serviceWorkbenches = {
   workspaces: {
@@ -782,7 +957,8 @@ function syncDashboardMapTools() {
   if (mapArrange) mapArrange.hidden = !arrange;
 }
 const missionViews = {
-  overview: ["Mission Control", ""],
+  overview: [commercialReady ? "Organization Headquarters" : "Mission Control", ""],
+  ...(commercialReady && Object.fromEntries([...commercialFamilies].map(([route, [title, description]]) => [route, [title, description]]))),
   ...(commandReady && { organization: ["Organizations & members", accessWorkbenchReady ? "" : "Manage organization details. Member administration is unavailable in this workspace."] }),
   projects: ["Projects", ""],
   infrastructure: ["Infrastructure", "Open a project to inspect a registered workload. Health is checked on demand for its bound environment."],
@@ -820,11 +996,11 @@ function readCompanyRoute(hash) {
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
-const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability"];
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "overview", ...commercialFamilies.keys()];
 
 function companyReturn(hash, allowDeveloper = false) {
   const scope = typeof hash === "string" && readCompanyRoute(hash);
-  if (!scope || !(Object.hasOwn(companySections, scope.section) || scope.section === "preview-setup" ||
+  if (!scope || !(Object.hasOwn(companySections, scope.section) || scope.section === "preview-setup" || commercialFamilies.has(scope.section) ||
       (!["organization", "account", "projects"].includes(scope.section) && missionCatalog.some(group => group.some(([route]) => route === scope.section))))) return null;
   const query = scope.registeredTarget;
   if (query && allowDeveloper && scope.section === "developer") {
@@ -850,7 +1026,9 @@ function projectWorkspaceRoute() {
   if (configurationWorkbenchReady) scopedSections.push("configuration");
   if (serviceWorkbenchReady) scopedSections.push("observability");
   if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
-  if (!recognized || (registeredTarget && !scopedSections.includes(section))) return null;
+  if (commercialReady) scopedSections.push("overview", ...commercialFamilies.keys());
+  if (!recognized || (registeredTarget && (!scopedSections.includes(section) ||
+      (commercialReady && !companyReturn(location.hash, true))))) return null;
   return scope;
 }
 
@@ -869,6 +1047,7 @@ function showCompanyDashboard(scope, status = "") {
 
 function companySectionForRoute(route) {
   if (route === "projects") return "applications";
+  if (commercialReady && commercialFamilies.has(route)) return route;
   if (Object.hasOwn(companySections, route)) return route;
   if (route === "developer" && serviceWorkbenchReady && developerReady) return route;
   if (topologyReady && (["deployments", "infrastructure", "configuration", "observability"].includes(route) ||
@@ -881,13 +1060,16 @@ function scopeNavigationHref(route, scope) {
   const section = companySectionForRoute(route);
   if (!scope || !section) return `#${route}`;
   const destination = projectWorkspaceHash(scope.organization, scope.project, section);
-  if (section !== "developer") return destination;
+  if (section !== "developer") {
+    const query = commercialReady && resourceTargetSections.includes(section) && scopeResourceQuery(scope, section);
+    return query ? `${destination}?${query}` : destination;
+  }
   if (scope.section === "developer") return location.hash;
   return companyReturn(location.hash) ? `${destination}?${new URLSearchParams({ return: location.hash })}` : destination;
 }
 
 function companySectionLabel(section) {
-  return companySections[section] ?? missionCatalog.flat().find(([route]) => route === section)?.[1];
+  return companySections[section] ?? commercialFamilies.get(section)?.[0] ?? commercialDestinations.get(section)?.[1];
 }
 
 const setupFields = {
@@ -1158,7 +1340,7 @@ function resetAtlasInspector(message = "") {
 
 function showWorkspaceChoices(projects = [], selected = "") {
   if (!commandReady) return;
-  activeProject.replaceChildren(new Option("All workspaces", ""), ...projects.map(project => new Option(project.name, project.id)));
+  activeProject.replaceChildren(new Option(commercialReady ? "Choose a project" : "All workspaces", ""), ...projects.map(project => new Option(project.name, project.id)));
   activeProject.value = projects.some(project => project.id === selected) ? selected : "";
   activeProject.disabled = !projects.length;
   refreshDashboardScope();
@@ -1169,6 +1351,12 @@ function showEnvironmentChoices(records = []) {
   mapEnvironments = records.flatMap(application => application.environments.map(environment => ({ application, environment })));
   activeEnvironment.replaceChildren(new Option("All environments", ""), ...mapEnvironments.map(({ application, environment }, index) =>
     new Option(`${application.name} / ${environment}`, String(index))));
+  if (commercialReady) {
+    const scope = projectWorkspaceRoute();
+    const selected = scope?.section === "overview" && commercialSelection(scope.registeredTarget, records);
+    const index = selected ? mapEnvironments.findIndex(option => option.application === selected.application && option.environment === selected.environment) : -1;
+    if (index >= 0) activeEnvironment.value = String(index);
+  }
   activeEnvironment.disabled = !mapEnvironments.length;
   find("[data-environment-picker]").hidden = workspace.dataset.missionView !== "project" ||
     (catalogReady && workspace.dataset.companyView !== "overview");
@@ -1875,6 +2063,14 @@ if (commandReady) {
   activeEnvironment.addEventListener("change", () => {
     if (!mapProject || mapProject.revision !== projectRevision || workspace.dataset.missionView !== "project") return;
     const selected = environmentTarget();
+    if (commercialReady) {
+      const scope = projectWorkspaceRoute();
+      if (scope?.section === "overview") {
+        const base = projectWorkspaceHash(scope.organization, scope.project);
+        const next = selected ? base + "?" + new URLSearchParams({ application: selected.application.id, environment: selected.environment }) : base;
+        if (next !== location.hash) { location.hash = next; return; }
+      }
+    }
     if (selected) paintEnvironmentAtlas(selected);
     else paintAtlas(mapProject.organization, [], mapProject.path, mapProject.revision, mapProject.project, mapProject.applications);
     filterCommandActivity();
@@ -1927,11 +2123,15 @@ if (catalogReady) {
       destination.append(link);
     }
   }
-  if (topologyReady) commandActivity.after(companyDirectory);
+  if (commercialReady) commercial = installCommercialWorkspace();
+  else if (topologyReady) commandActivity.after(companyDirectory);
   const results = find("[data-mission-command-results]");
   function filterPages() {
     const query = commandFilter.value.trim().toLowerCase();
-    const matches = missionCatalog.flat().filter(([, label]) => label.toLowerCase().includes(query));
+    const destinations = commercialReady ? [
+      ...missionCatalog.flat(), ...[...commercialFamilies].map(([route, [title]]) => [route, title])
+    ] : missionCatalog.flat();
+    const matches = destinations.filter(([, label]) => label.toLowerCase().includes(query));
     results.replaceChildren(...matches.map(([route, label, state]) => {
       const row = document.createElement("li");
       const link = pageLink(route, label);
@@ -2239,17 +2439,19 @@ missionObservationLink?.addEventListener("click", event => {
   pendingReleaseEvidence = attentionScope;
 });
 
-function showServiceView(route, organization, project) {
+function showServiceView(route, organization, project, selection) {
   const panel = find("[data-mission-capability]");
   const message = find("[data-mission-capability-state]");
+  const family = commercialReady && commercialFamilies.get(route);
   const unavailable = unavailablePages.get(route);
-  panel.hidden = !unavailable;
+  panel.hidden = !unavailable && !family;
   const companySecurity = serviceWorkbenchReady && route === "security" && project;
   message.textContent = companySecurity ? "Application and environment access management is unavailable in this workspace." : unavailable ?? "";
   if (!serviceWorkbenchReady) return;
   const heading = panel.querySelector("h2");
   const description = panel.querySelector(".service-workbench");
   description?.remove();
+  if (family) return showCommercialFamily(panel, heading, message, family, organization, project, selection);
   const design = Object.hasOwn(serviceWorkbenches, route) ? serviceWorkbenches[route] : undefined;
   heading.textContent = design?.title ?? "Availability";
   if (!design) return;
@@ -2281,6 +2483,7 @@ function showServiceView(route, organization, project) {
 
 function renderMissionRoute(moveFocus = false) {
   if (!missionViewsReady || workspaceClosed) return;
+  if (pendingCommercialRestore && pendingCommercialRestore !== location.hash) pendingCommercialRestore = undefined;
   resetDashboardInspector();
   const requested = location.hash.slice(1);
   const targetProject = projectWorkspaceRoute();
@@ -2318,12 +2521,13 @@ function renderMissionRoute(moveFocus = false) {
   for (const link of document.querySelectorAll("[data-mission-route]")) {
     const route = link.dataset.missionRoute;
     const section = catalogReady && companySectionForRoute(route);
-    if (section) link.href = scopeNavigationHref(route, targetProject);
+    if (section && !Object.hasOwn(link.dataset, "commercialOrganization")) link.href = scopeNavigationHref(route, targetProject);
     const current = targetProject ? (catalogReady
       ? section === (targetProject.section === "preview-setup" ? "applications" : targetProject.section) : route === "projects") : route === view;
     if (current) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  showCommercialNavigation(view, targetProject);
   if (developerReady) {
     developerPage.hidden = view !== "developer";
     setDeveloperScope(null);
@@ -2375,6 +2579,8 @@ function isReleaseNavigationCurrent(target) {
 function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
+  commercialAccount = undefined;
+  pendingCommercialRestore = undefined;
   if (dashboard) {
     if (dashboard.switcher.open) dashboard.switcher.close();
     dashboard.presence.resetSession();
@@ -4504,10 +4710,20 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       if (focused && commandReady) {
         mapProject = { organization: activeOrganization(), path: registryPath, revision, project, applications: records };
         showEnvironmentChoices(records);
-        paintAtlas(mapProject.organization, [], registryPath, revision, project, records);
+        const selection = commercialReady && scope?.section === "overview" && environmentTarget();
+        if (selection) paintEnvironmentAtlas(selection);
+        else paintAtlas(mapProject.organization, [], registryPath, revision, project, records);
+        if (commercialReady && scope?.registeredTarget) {
+          const admitted = Boolean(commercialSelection(scope.registeredTarget, records)) &&
+            (!commercialPairSections.has(scope.section) || scope.registeredTarget.has("environment"));
+          if (admitted) rememberCommercialRoute(scope);
+          settleCommercialRestore(admitted);
+        }
         if (catalogReady) {
           const environments = records.reduce((total, app) => total + app.environments.length, 0);
-          companyStatus.textContent = dashboard && focused.section === "overview" ? "" : records.length ? `${records.length} registered ${records.length === 1 ? "application" : "applications"} · ${environments} registered ${environments === 1 ? "environment" : "environments"}`
+          companyStatus.textContent = commercialReady && scope?.section === "overview" && scope.registeredTarget &&
+            (!scope.registeredTarget.has("environment") || !commercialSelection(scope.registeredTarget, records))
+            ? "The linked application or environment is unavailable. Select an authorized environment." : dashboard && focused.section === "overview" ? "" : records.length ? `${records.length} registered ${records.length === 1 ? "application" : "applications"} · ${environments} registered ${environments === 1 ? "environment" : "environments"}`
             : "No applications or environments registered for this company.";
         }
       }
@@ -4554,6 +4770,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
             paintAtlas();
             commandSetup.hidden = true;
           }
+          settleCommercialRestore(false);
           missionHeading.textContent = "Company dashboard";
           document.title = "Company dashboard · PAIGE Cloud";
           projectList.replaceChildren();
@@ -4646,6 +4863,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   showMissionScope(selected, selected ? "Checking projects in this organization…" : "Create an organization to get started.",
     selected ? "" : "Set up organization");
   if (focused && focused.organization !== organization) {
+    settleCommercialRestore(false);
     if (commandReady) paintAtlas();
     projectStatus.textContent = "This project is unavailable in your account.";
     return;
@@ -4662,11 +4880,12 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
     if (focused) {
       const project = projects.find(entry => entry.id === focused.project);
       if (!project) {
+        settleCommercialRestore(false);
         if (commandReady) paintAtlas();
         projectStatus.textContent = "This project is unavailable in your account.";
         return;
       }
-      missionHeading.textContent = focused.section === "overview" ? project.name
+      missionHeading.textContent = focused.section === "overview" ? (commercialReady ? "Mission Control" : project.name)
         : focused.section === "preview-setup" ? "First application" : companySectionLabel(focused.section) ?? project.name;
       if (topologyReady) find("[data-mission-scope]").textContent = `${selected.name} / ${project.name}`;
       document.title = `${project.name} · PAIGE Cloud`;
@@ -4674,6 +4893,30 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       if (accountLink) accountLink.href = scopeNavigationHref("account", focused);
       showCompanyDashboard(focused, "Checking registered applications and environments…");
       projectStatus.textContent = "";
+      if (commercialReady && !focused.registeredTarget && focused.section !== "preview-setup") {
+        rememberCommercialRoute(focused);
+        settleCommercialRestore(true);
+      }
+      if (commercialReady && commercialFamilies.has(focused.section)) {
+        let selection;
+        if (focused.registeredTarget) {
+          const apps = await readRegistryList(path + "/" + encodeURIComponent(project.id) + "/applications");
+          if (revision !== projectRevision || route !== location.hash) return;
+          selection = commercialSelection(focused.registeredTarget, apps);
+          if (!selection) {
+            companyStatus.textContent = "This application or environment is unavailable in the current project.";
+            find("#projects").hidden = true;
+            settleCommercialRestore(false);
+            return;
+          }
+          rememberCommercialRoute(focused);
+          settleCommercialRestore(true);
+        }
+        showServiceView(focused.section, selected, project, selection);
+        companyStatus.textContent = "";
+        find("#projects").hidden = true;
+        return;
+      }
       if (focused.section === "developer") {
         companyStatus.textContent = "";
         find("#projects").hidden = true;
@@ -4741,7 +4984,10 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       location.replace("/sign-in");
     } else {
       const denied = error.status === 403 || error.status === 404;
-      if (denied) dashboard?.presence.denyOrganization(organization);
+      if (denied) {
+        dashboard?.presence.denyOrganization(organization);
+        settleCommercialRestore(false);
+      }
       if (denied && commandReady) paintAtlas();
       projectStatus.textContent = denied ? "This organization is no longer available to you."
         : `${announcement ? announcement + " " : ""}Projects are temporarily unavailable.`;
@@ -4824,6 +5070,15 @@ async function showWorkspace() {
   if (!account || workspaceClosed) return;
   find("[data-account-number]").textContent = account.number;
   find("[data-account-email]").textContent = account.email;
+  if (commercialReady) {
+    commercialAccount = account.number;
+    const saved = commercialPreference();
+    const last = !location.hash && saved.restore && companyReturn(saved.last);
+    if (last && last.section !== "preview-setup" && account.organizations.some(organization => organization.id === last.organization)) {
+      pendingCommercialRestore = saved.last;
+      history.replaceState(null, "", saved.last);
+    }
+  }
   renderOrganizations(account.organizations);
   if (developerReady) developerLink.dataset.missionRoute = "developer";
   renderMissionRoute();
@@ -4881,7 +5136,7 @@ async function showProfile() {
   const origin = companyReturn(hash, true);
   if (origin && account.organizations.some(organization => organization.id === origin.organization)) {
     workspaceLink.href = `/mission-control${hash}`;
-    workspaceLink.textContent = "Return to company workspace";
+    workspaceLink.textContent = "Return to project workspace";
   }
   workspaceLink.hidden = false;
   status.textContent = "";
