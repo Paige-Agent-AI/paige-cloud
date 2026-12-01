@@ -12,16 +12,40 @@ const workspace = "/mission-control";
 const registry = "/api/cloud/v1/organizations/00000000-0000-4000-8000-000000000001/projects";
 const settings = `${registry}/platform/applications/independent/environments/development/configuration/revisions/33`;
 
-function handler(mode) {
-  return runInNewContext(code.replaceAll("${EvaluatorIp}", evaluatorIp).replaceAll("${SiteAccessMode}", mode) + "\nhandler");
+function handler(mode, certificate = "") {
+  const functionCode = code.replaceAll("${EvaluatorIp}", evaluatorIp)
+    .replaceAll("${SiteAccessMode}", mode)
+    .replaceAll("${PublicCertificateArn}", certificate);
+  return runInNewContext(functionCode + "\nhandler");
 }
 
-function request(fn, ip, uri, method = "GET", token) {
+function request(fn, ip, uri, method = "GET", token, host = "paigecloud.tech", querystring = {}) {
   return fn({ viewer: { ip }, request: { uri, method,
-    headers: { "x-paige-viewer-ip": { value: "192.0.2.99" } },
+    querystring,
+    headers: { host: { value: host }, "x-paige-viewer-ip": { value: "192.0.2.99" } },
     cookies: token ? { "__Host-paige_cloud_session": { value: token } } : {}
   } });
 }
+
+test("custom domain sign-in is canonical and alternate hosts cannot submit account requests", () => {
+  const fn = handler("route-governed", "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001");
+  const ip = externalIps[0];
+  for (const host of ["www.paigecloud.tech", "example.cloudfront.net"]) {
+    const redirect = request(fn, ip, "/sign-in", "GET", undefined, host);
+    assert.equal(redirect.statusCode, 307);
+    assert.equal(redirect.headers.location.value, "https://paigecloud.tech/sign-in");
+    assert.equal(request(fn, ip, signup, "POST", undefined, host).statusCode, 403);
+    assert.equal(request(fn, ip, "/api/cloud/auth/account", "GET", "a.b.c", host).statusCode, 403);
+  }
+  assert.equal(request(fn, ip, "/sign-in", "GET", undefined, "www.paigecloud.tech",
+    { from: { value: "footer-sign-in" } }).headers.location.value, "https://paigecloud.tech/sign-in?from=footer-sign-in");
+  assert.equal(request(fn, ip, "/sign-in", "GET", undefined, "www.paigecloud.tech",
+    { from: { value: "external" } }).headers.location.value, "https://paigecloud.tech/sign-in");
+  assert.equal(request(fn, ip, "/sign-in").uri, "/account-entry.html");
+  assert.equal(request(fn, ip, workspace).headers.location.value, "/sign-in");
+  assert.equal(request(handler("evaluator-only"), evaluatorIp, "/sign-in", "GET", undefined,
+    "example.cloudfront.net").uri, "/account-entry.html");
+});
 
 test("the rollback configuration preserves the evaluator and blocks external access", () => {
   const fn = handler("evaluator-only");

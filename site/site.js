@@ -1,157 +1,152 @@
-const nav = document.querySelector("#site-nav");
-const header = document.querySelector(".nav-shell");
-const menuToggle = document.querySelector(".menu-toggle");
-const compact = matchMedia("(max-width: 860px)");
-const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
-const menus = [...nav.querySelectorAll(".nav-group")];
+let selectedResource = "service";
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-
-function closeMenus(except) {
-  for (const menu of menus) if (menu !== except) menu.open = false;
-}
-
-function setMobileMenu(open) {
-  menuToggle.hidden = !compact.matches;
-  menuToggle.setAttribute("aria-expanded", String(open));
-  nav.hidden = compact.matches && !open;
-  if (!open) closeMenus();
-}
-
-menuToggle.addEventListener("click", () => setMobileMenu(nav.hidden));
-compact.addEventListener("change", () => setMobileMenu(false));
-setMobileMenu(false);
-for (const menu of menus) {
-  const summary = menu.querySelector("summary");
-  const panel = menu.querySelector(".mega");
-  const desktopMouse = event => !compact.matches && finePointer.matches && event.pointerType === "mouse";
-
-  menu.addEventListener("pointerenter", event => {
-    if (desktopMouse(event)) {
-      closeMenus(menu);
-      menu.open = true;
-    }
-  });
-  menu.addEventListener("pointerleave", event => {
-    if (desktopMouse(event) && !panel.contains(document.activeElement)) menu.open = false;
-  });
-  summary.addEventListener("click", event => {
-    if (desktopMouse(event) && event.detail > 0) {
-      event.preventDefault();
-      closeMenus(menu);
-      menu.open = true;
-    }
-  });
-  menu.addEventListener("toggle", () => {
-    if (menu.open) closeMenus(menu);
-  });
-}
-
-nav.addEventListener("click", event => {
-  const link = event.target.closest("a");
-  if (!link) return;
-  if (link.hash && link.pathname === location.pathname) {
-    const destination = document.getElementById(link.hash.slice(1));
-    if (destination) {
-      destination.tabIndex = -1;
-      destination.focus({ preventScroll: true });
-    }
-  }
-  setMobileMenu(false);
-});
-header.addEventListener("focusout", event => {
-  if (compact.matches && event.relatedTarget && !header.contains(event.relatedTarget)) setMobileMenu(false);
-});
-document.addEventListener("click", event => {
-  if (!event.target.closest(".nav-shell")) setMobileMenu(false);
-});
-document.addEventListener("keydown", event => {
-  if (event.key !== "Escape") return;
-  const openMenu = menus.find(menu => menu.open);
-  if (openMenu) {
-    openMenu.open = false;
-    openMenu.querySelector("summary").focus();
-  } else if (compact.matches && !nav.hidden) {
-    setMobileMenu(false);
-    menuToggle.focus();
-  }
-});
-
-const stages = [
-  ["Inspect the scope", "PAIGE reads the application, environment, and currently serving release in this example.", "Plan the release"],
-  ["Propose one change", "The plan pins Candidate B to a reviewed commit and keeps Release A as the recovery target.", "Review authorization"],
-  ["Authorize the rehearsal", "The proposed change is limited to the example application. No work runs until you authorize this step.", "Authorize local rehearsal"],
-  ["Execute the approved step", "The fixture starts Candidate B in an isolated environment and records what was started.", "Verify the result"],
-  ["Check before promotion", "The fixture’s health check fails. Release A stays in service and the verification result is recorded.", "Evaluate the outcome"],
-  ["Review what happened", "The execution record links the candidate to the failed health check and the retained rollback target.", "Review the improvement"],
-  ["Keep the evidence", "The proposed improvement is to check readiness before promotion. It remains a proposal until reviewed.", "Run again"]
-];
-const rehearsal = document.querySelector(".rehearsal");
-const positions = [...rehearsal.querySelectorAll(".steps li")];
-const output = rehearsal.querySelector(".step-output");
-const next = rehearsal.querySelector(".step-next");
-const reset = rehearsal.querySelector(".step-reset");
-const releaseResult = rehearsal.querySelector(".rehearsal-result");
-let stage = -1;
-
-function renderStage() {
-  const [title, summary, button] = stages[stage] ?? [
-    "Prepare a release", "Walk through a release fixture and see where authorization and verification fit.", "Start rehearsal"
-  ];
-  positions.forEach((position, index) => {
-    if (index === stage) position.setAttribute("aria-current", "step");
-    else position.removeAttribute("aria-current");
-    position.toggleAttribute("data-done", index < stage);
-  });
-  output.querySelector(".step-title").textContent = title;
-  output.querySelector(".step-copy").textContent = summary;
-  next.textContent = button;
-  reset.hidden = stage === -1;
-  releaseResult.hidden = stage < 3;
-  releaseResult.dataset.failed = String(stage >= 4);
-  releaseResult.querySelector(".candidate-health").textContent = stage >= 4 ? "Health check failed" : "Starting in isolation";
-  if (!reducedMotion.matches) {
-    for (const animation of output.getAnimations()) animation.cancel();
-    output.animate([{ opacity: 0.72, transform: "translateY(2px)" }, { opacity: 1, transform: "none" }],
-      { duration: 175, easing: "ease-out" });
-  }
-}
-next.addEventListener("click", () => {
-  stage = (stage + 1) % stages.length;
-  renderStage();
-});
-reset.addEventListener("click", () => {
-  stage = -1;
-  renderStage();
-  next.focus();
-});
-
-const exhibitValues = {
-  compute: {
-    web: { runtime: "Container", event: "HTTPS request", evidence: "Serving revision and health" },
-    worker: { runtime: "Persistent worker", event: "Authorized job", evidence: "Checkpoint, completion, and receipt" }
-  },
-  data: {
-    own: { code: "200 OK", result: "Returns only the caller’s organization record." },
-    foreign: { code: "404 Not Found", result: "No organization record is disclosed." }
-  },
-  release: {
-    candidate: { image: "Candidate B", health: "Check failed", action: "Keep A serving" },
-    known: { image: "Known-good A", health: "Check passed", action: "Retain as recovery target" }
-  }
+const jAtlasResources={
+  ingress:{name:"Edge",glyph:"branch",position:[.17,.58],legs:[0],path:"Edge to Solo API",question:"What reaches Solo API?",answer:"Edge routes requests to Solo API."},
+  service:{name:"Solo API",glyph:"cpu",position:[.50,.39],legs:[0,1],path:"Edge to Solo API to Data",question:"What depends on Solo API?",answer:"Edge routes traffic to Solo API. The API connects to Data."},
+  data:{name:"Data",glyph:"box",position:[.83,.59],legs:[1],path:"Solo API to Data",question:"How does Solo API reach Data?",answer:"Solo API connects to Data over the dependency shown here."}
 };
-for (const exhibit of document.querySelectorAll("[data-exhibit]")) {
-  const buttons = exhibit.querySelectorAll("[data-view]");
-  for (const button of buttons) {
-    button.addEventListener("click", () => {
-      for (const option of buttons) option.setAttribute("aria-pressed", String(option === button));
-      const section = exhibit.dataset.exhibit;
-      const values = exhibitValues[section][button.dataset.view];
-      for (const field of exhibit.querySelectorAll("[data-output]")) {
-        field.textContent = values[field.dataset.output];
-      }
-      if (section === "data") {
-        exhibit.querySelector(".access-readout").dataset.tone = button.dataset.view === "own" ? "allow" : "deny";
-      }
-    });
+const jAtlasLinks=[["ingress","service",.33],["service","data",.69]];
+const jAtlasKeys=Object.keys(jAtlasResources);
+let jAtlasAnimation=null;
+const jAtlasResource = () => jAtlasResources[selectedResource];
+
+function jTraceFrames(path){
+  const distances=[0];
+  for(let i=1;i<path.length;i++){
+    const [x,y]=path[i],[a,b]=path[i-1];
+    distances.push(distances[i-1]+Math.hypot(x-a,y-b));
   }
+  const distance=distances.at(-1);
+  return path.map(([x,y],i)=>({transform:"translate("+x+"px,"+y+"px)",opacity:i===path.length-1?.35:1,offset:distances[i]/distance}));
+}
+function jDrawAtlas(trace=false){
+  jAtlasAnimation?.cancel();
+  jAtlasAnimation=null;
+  const el=document.getElementById("j-atlas-art");
+  if(!el)return;
+  const box=el.getBoundingClientRect();
+  if(!box.width||!box.height)return;
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  const w=box.width,h=box.height;
+  el.width=w*dpr;el.height=h*dpr;
+  const ctx=el.getContext("2d");
+  if(!ctx)return;
+  const color=name=>getComputedStyle(el).getPropertyValue(name).trim();
+  const active=jAtlasResource();
+  ctx.scale(dpr,dpr);
+  ctx.lineWidth=1;
+  ctx.strokeStyle=color("--map-grid");
+  ctx.globalAlpha=.27;
+  for(let x=12;x<w;x+=23)for(let y=12;y<h;y+=23)ctx.strokeRect(x,y,1,1);
+  Object.values(jAtlasResources).forEach((node,n)=>{
+    const [cx,cy]=node.position;
+    ctx.globalAlpha=node===active?.50:.27;
+    ctx.strokeStyle=color(node===active?"--gold":"--map-profile");
+    for(let ring=0;ring<7;ring++){
+      ctx.beginPath();
+      for(let i=0;i<=96;i++){
+        const a=i/96*Math.PI*2;
+        const f=1+.20*Math.sin(a*2+n)+.10*Math.cos(a*4-ring*.25)+.07*Math.sin(a*7+ring*.27+n);
+        const x=w*cx+Math.cos(a)*w*(.049+ring*.017)*f;
+        const y=h*cy+Math.sin(a)*h*(.085+ring*.039)*f;
+        if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y);
+      }
+      ctx.closePath();ctx.stroke();
+    }
+  });
+  const paths=jAtlasLinks.map(([from,to,elbow])=>{
+    const [x,y]=jAtlasResources[from].position,[a,b]=jAtlasResources[to].position;
+    return [[w*x,h*y],[w*elbow,h*y],[w*elbow,h*b],[w*a,h*b]];
+  });
+  paths.forEach(([start,...points],i)=>{
+    const selected=active.legs.includes(i);
+    ctx.globalAlpha=selected?.94:.62;
+    ctx.strokeStyle=ctx.fillStyle=color(selected?"--gold":"--line2");
+    ctx.beginPath();ctx.moveTo(...start);
+    for(const point of points)ctx.lineTo(...point);
+    ctx.stroke();
+    for(const [x,y] of points.slice(0,-1)){
+      ctx.beginPath();ctx.arc(x,y,selected?2.6:1.7,0,Math.PI*2);ctx.fill();
+    }
+  });
+  if (trace && !reducedMotion.matches) {
+    const nodeWidth=id=>el.parentElement.querySelector('[data-trace="'+id+'"]').getBoundingClientRect().width;
+    const points=active.legs.flatMap((i,index)=>paths[i].slice(index?1:0).map(point=>[...point]));
+    const [first]=jAtlasLinks[active.legs[0]],[,last]=jAtlasLinks[active.legs.at(-1)];
+    points[0][0]=Math.min(points[1][0],points[0][0]+nodeWidth(first)/2+5);
+    points.at(-1)[0]=Math.max(points.at(-2)[0],points.at(-1)[0]-nodeWidth(last)/2-5);
+    const marker=el.parentElement.querySelector(".j-atlas-marker");
+    if (points[0][0] !== points.at(-1)[0] || points[0][1] !== points.at(-1)[1]) {
+      jAtlasAnimation = marker.animate(jTraceFrames(points), { duration: 340, easing: "cubic-bezier(0.3, 0, 0.7, 1)" });
+    }
+  }
+}
+
+const preview = document.querySelector("#public-capability-preview");
+const capabilities = [...document.querySelectorAll("[data-overview]")];
+const atlasView = [...preview.children];
+const menu = document.querySelector(".j-compact-menu");
+let activeCapability = "See";
+
+for (const control of capabilities) {
+  control.setAttribute("aria-controls", preview.id);
+  control.addEventListener("click", () => {
+    const capability = control.dataset.overview;
+    if (capability === activeCapability) return;
+    activeCapability = capability;
+    for (const option of capabilities) {
+      option.setAttribute("aria-pressed", String(option === control));
+    }
+    if (capability === "See") preview.replaceChildren(...atlasView);
+    else preview.replaceChildren(document.getElementById("experience-" + capability).content.cloneNode(true));
+    jDrawAtlas();
+  });
+}
+
+preview.addEventListener("click", event => {
+  const control = event.target.closest("[data-trace]");
+  if (!control) return;
+  selectedResource = control.dataset.trace;
+  const resource = jAtlasResource();
+  for (const node of preview.querySelectorAll("[data-trace]")) {
+    node.setAttribute("aria-pressed", String(node === control));
+  }
+  const [question, answer] = preview.querySelectorAll("#j-atlas-conversation dd");
+  question.textContent = resource.question;
+  answer.textContent = resource.answer;
+  document.getElementById("j-atlas-path").textContent = resource.path;
+  jDrawAtlas(event.detail > 0);
+});
+
+preview.addEventListener("keydown", event => {
+  if (!event.target.matches("[data-trace]")) return;
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const index = jAtlasKeys.indexOf(event.target.dataset.trace);
+  const next = Math.max(0, Math.min(index + step, jAtlasKeys.length - 1));
+  preview.querySelector('[data-trace="' + jAtlasKeys[next] + '"]').focus();
+});
+
+document.querySelector(".j-public").addEventListener("click", event => {
+  const link = event.target.closest('a[href^="#j-"]');
+  if (!link) return;
+  const heading = document.getElementById(link.hash.slice(1))?.querySelector("h2");
+  if (!heading) return;
+  menu.open = false;
+  heading.focus({ preventScroll: true });
+});
+
+menu.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || !menu.open) return;
+  menu.open = false;
+  menu.querySelector("summary").focus();
+});
+
+window.addEventListener("resize", () => jDrawAtlas());
+reducedMotion.addEventListener("change", () => jDrawAtlas());
+jDrawAtlas();
+const returnControl = document.getElementById(location.hash.slice(1));
+if (returnControl?.matches("#get-started, #header-sign-in, #footer-sign-in")) {
+  returnControl.focus({ preventScroll: true });
 }
