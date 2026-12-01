@@ -297,6 +297,8 @@ const topologyReady = Boolean(catalogReady && companyTopology && find("[data-atl
   getComputedStyle(workspace).getPropertyValue("--mission-company-topology").trim() === "1");
 const registryWorkbenchReady = topologyReady &&
   getComputedStyle(workspace).getPropertyValue("--mission-registry-workbench").trim() === "1";
+const configurationWorkbenchReady = registryWorkbenchReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-configuration-workbench").trim() === "1";
 const compactMission = topologyReady ? matchMedia("(max-width: 639px)") : legacyCompactMission;
 const mapFocus = find("[data-map-focus]");
 const mapLegend = find("[data-map-legend]");
@@ -745,6 +747,7 @@ function projectWorkspaceRoute() {
   const scopedSections = registryWorkbenchReady
     ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
     : ["repositories", "deployments", "infrastructure"];
+  if (configurationWorkbenchReady) scopedSections.push("configuration");
   if ((match[3] && !recognized) || (query !== undefined && !scopedSections.includes(section))) return null;
   return { organization: match[1], project: match[2], section,
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
@@ -1994,8 +1997,9 @@ function renderMissionRoute(moveFocus = false) {
   }
   if (moveFocus) {
     setMissionMenu(false);
-    if (registryWorkbenchReady && (["projects", "environments"].includes(view) ||
-        ["applications", "environments"].includes(targetProject?.section))) {
+    if ((registryWorkbenchReady && (["projects", "environments"].includes(view) ||
+        ["applications", "environments"].includes(targetProject?.section))) ||
+        (configurationWorkbenchReady && (view === "configuration" || targetProject?.section === "configuration"))) {
       missionHeading.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     } else {
@@ -2670,7 +2674,7 @@ function workloadReleaseInventory(app, applicationsPath, projectGeneration, sett
   return panel;
 }
 
-function environmentConfiguration(app, environment, applicationsPath, projectGeneration, canWrite) {
+function environmentConfiguration(app, environment, applicationsPath, projectGeneration, canWrite, onComparison) {
   const details = document.createElement("details");
   const title = document.createElement("summary");
   const evidence = document.createElement("p");
@@ -2701,6 +2705,7 @@ function environmentConfiguration(app, environment, applicationsPath, projectGen
   const isCurrent = request => scopeRequestCurrent(request) && details.open;
   function renderRuntime() {
     const consumed = observed?.consumedConfiguration;
+    onComparison?.(saved, observed);
     if (!consumed) {
       runtime.textContent = runtimeMessage;
       return;
@@ -2725,6 +2730,13 @@ function environmentConfiguration(app, environment, applicationsPath, projectGen
   }
 
   function denyScope() {
+    saved = null;
+    if (editor) {
+      editor.elements.logLevel.value = "";
+      editor.elements.requestTimeoutMs.value = "";
+      editor.hidden = true;
+    }
+    recordMapSaved(null);
     inspectionDenied = true;
     inspectionGeneration++;
     for (const update of inspectionListeners) update(true);
@@ -2770,7 +2782,10 @@ function environmentConfiguration(app, environment, applicationsPath, projectGen
       editor.hidden = true;
       errorMessage.hidden = true;
     }
-    if (!details.open) return;
+    if (!details.open) {
+      renderRuntime();
+      return;
+    }
     const request = ++generation;
     recordMapSaved(null);
     evidence.textContent = "Reading saved configuration…";
@@ -3378,6 +3393,114 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
   return item;
 }
 
+function configurationWorkbenchItem(records, applicationsPath, scope, revision, canWrite) {
+  const item = commandElement("li", "configuration-workbench");
+  item.innerHTML = `
+    <div class="registered-target-picker">
+      <label class="organization-picker">Application <select></select></label>
+      <label class="organization-picker">Environment <select></select></label>
+    </div>
+    <p role="status" data-configuration-message></p>
+    <section class="configuration-comparison" hidden aria-label="Configuration revisions">
+      <header><h3>Configuration revisions</h3><p data-configuration-scope></p></header>
+      <div class="configuration-revisions">
+        <article><h4>Consumed</h4><strong data-configuration-consumed></strong><p data-configuration-observed></p></article>
+        <article><h4>Saved</h4><strong data-configuration-saved></strong><p>Latest stored revision</p></article>
+      </div>
+      <table>
+        <caption>Non-secret settings</caption>
+        <thead><tr><th scope="col">Setting</th><th scope="col">Consumed</th><th scope="col">Saved</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Log level</th><td data-configuration-live="log"></td><td data-configuration-value="log"></td></tr>
+          <tr><th scope="row">Request timeout</th><td data-configuration-live="timeout"></td><td data-configuration-value="timeout"></td></tr>
+        </tbody>
+      </table>
+      <p>Saving stores a revision. A serving release consumes the revision it was configured to use.</p>
+      <div data-configuration-controls></div>
+    </section>`;
+  const [application, environment] = item.querySelectorAll("select");
+  const comparison = item.querySelector(".configuration-comparison");
+  const message = item.querySelector("[data-configuration-message]");
+  const controls = item.querySelector("[data-configuration-controls]");
+  const write = (selector, value) => { item.querySelector(selector).textContent = value; };
+  let targetGeneration = 0;
+  function update() {
+    const app = records.find(record => record.id === application.value);
+    const target = environment.value;
+    const generation = ++targetGeneration;
+    comparison.hidden = true;
+    controls.replaceChildren();
+    if (!app?.environments.includes(target)) {
+      message.textContent = records.length ? "Choose a registered application and environment." : "No applications are registered for this company.";
+      return;
+    }
+    message.textContent = "";
+    write("[data-configuration-scope]", `${app.name} / ${target}`);
+    const compare = (saved, observed) => {
+      const consumed = observed?.consumedConfiguration;
+      const desired = saved?.configuration;
+      write("[data-configuration-consumed]", consumed ? `r${consumed.revision}` : "Unverified");
+      write("[data-configuration-observed]", consumed
+        ? `Release v${observed.release.version} · ${new Date(observed.observedAt).toLocaleString()}`
+        : app.inspectionEnvironment === target ? "Check the running workload for a receipt." : "No workload inspection is bound.");
+      write("[data-configuration-saved]", desired ? `r${saved.revision}` : saved ? "None saved" : "Unavailable");
+      write("[data-configuration-value='log']", desired?.logLevel ?? "—");
+      write("[data-configuration-value='timeout']", desired ? `${desired.requestTimeoutMs} ms` : "—");
+      write("[data-configuration-live='log']", "—");
+      write("[data-configuration-live='timeout']", "—");
+      const receipt = ++comparisonReceipt;
+      if (saved && Number.isInteger(consumed?.revision) && consumed.revision > 0) {
+        const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/${encodeURIComponent(target)}/configuration/revisions/${encodeURIComponent(consumed.revision)}`;
+        const current = () => item.isConnected && projectRevision === revision && generation === targetGeneration && receipt === comparisonReceipt;
+        void requestJson(path, "GET").then(record => {
+          if (!current()) return;
+          if (record.revision !== consumed.revision || !record.configuration) {
+            write("[data-configuration-observed]", "Observed revision. Its settings could not be verified.");
+            return;
+          }
+          write("[data-configuration-live='log']", record.configuration.logLevel);
+          write("[data-configuration-live='timeout']", `${record.configuration.requestTimeoutMs} ms`);
+        }).catch(error => {
+          if (!current()) return;
+          if (error.status === 401) {
+            clearWorkspace();
+            location.replace("/sign-in");
+          } else if (error.status === 403 || error.status === 404) {
+            settings.invalidateScope();
+            message.textContent = "Could not read the consumed revision. Reopen Configuration to check access and read saved settings again.";
+          } else {
+            write("[data-configuration-observed]", "Observed revision. Its settings could not be verified.");
+          }
+        });
+      }
+    };
+    let comparisonReceipt = 0;
+    const settings = environmentConfiguration(app, target, applicationsPath, revision, canWrite, compare);
+    controls.append(settings.details);
+    if (app.inspectionEnvironment === target) {
+      controls.append(workloadInspection(app, applicationsPath, revision, settings, {
+        organization: scope.organization, project: scope.project, application: app.id,
+        environment: target, label: `${app.name} · ${target}`, canReadReleases: false
+      }));
+    }
+    comparison.hidden = false;
+    settings.details.open = true;
+  }
+  const selectTarget = () => {
+    if (!application.value || !environment.value) {
+      update();
+      return;
+    }
+    const parameters = new URLSearchParams({ application: application.value, environment: environment.value });
+    location.hash = `${projectWorkspaceHash(scope.organization, scope.project, scope.section)}?${parameters}`;
+  };
+  const query = scope.registeredTarget;
+  if ((!query || [...query.keys()].every(key => key === "application" || key === "environment")) &&
+      setupRegisteredTargetPicker(records, application, environment, query, selectTarget)) update();
+  else message.textContent = "That application or environment is unavailable in this company.";
+  return item;
+}
+
 function privatePreviewReleasePanel(app, applicationsPath) {
   const panel = document.createElement("div");
   const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/preview/private-preview`;
@@ -3797,7 +3920,9 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       }
     });
     if (registryWorkbenchReady) {
-      for (const [section, label] of [["applications", "Open registry"], ["environments", "Open environments"]]) {
+      const destinations = [["applications", "Open registry"], ["environments", "Open environments"]];
+      if (configurationWorkbenchReady) destinations.push(["configuration", "Open configuration"]);
+      for (const [section, label] of destinations) {
         const destination = commandElement("a", `mission-link registry-directory-link registry-directory-${section}`, label);
         destination.href = projectWorkspaceHash(organizationControl.value, project.id, section);
         destination.setAttribute("aria-label", `${label} for ${project.name}`);
@@ -3916,6 +4041,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       const reviewingRepository = scope?.section === "repositories";
       const reviewingDeployments = scope?.section === "deployments";
       const inspectingCompute = scope?.section === "infrastructure";
+      const comparingConfiguration = configurationWorkbenchReady && scope?.section === "configuration";
       const registryWorkbench = registryWorkbenchReady && ["applications", "environments"].includes(scope?.section);
       const items = reviewingRepository
         ? [repositoryReviewItem(records, applicationsPath, scope, revision)]
@@ -3923,9 +4049,11 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
           ? [deploymentEvidenceItem(records, applicationsPath, scope, revision)]
           : inspectingCompute
             ? [computeWorkbenchItem(records, applicationsPath, scope, revision, project.name)]
-            : registryWorkbench
-              ? [registryWorkbenchItem(records, project, scope, renderApplication, appId, applicationEditor)]
-              : records.map(renderApplication);
+            : comparingConfiguration
+              ? [configurationWorkbenchItem(records, applicationsPath, scope, revision, project.role === "owner")]
+              : registryWorkbench
+                ? [registryWorkbenchItem(records, project, scope, renderApplication, appId, applicationEditor)]
+                : records.map(renderApplication);
       apps.replaceChildren(...items);
       if (commandReady && privatePreviewPanel && scope?.section === "overview" && project.role === "owner" && scope.project === project.id) {
         const configured = records.some(hasPrivatePreview);
@@ -3947,7 +4075,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       }
       resetEditor(applicationEditor);
       if (applicationEditor) applicationEditor.hidden = false;
-      message.textContent = announcement || (records.length || reviewingRepository || reviewingDeployments || inspectingCompute || registryWorkbench ? "" : "No applications registered.");
+      message.textContent = announcement || (records.length || reviewingRepository || reviewingDeployments || inspectingCompute || comparingConfiguration || registryWorkbench ? "" : "No applications registered.");
       if (releaseTarget && details.open && isReleaseNavigationCurrent(releaseTarget)) {
         const index = records.findIndex(app => app.id === releaseTarget.application &&
           app.releaseInventoryEnvironment === releaseTarget.environment);
