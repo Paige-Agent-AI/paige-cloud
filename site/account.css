@@ -639,17 +639,21 @@
 .private-preview-options input { flex: 0 0 1rem; width: 1rem; min-height: 1rem; padding: 0; margin-block-start: 0.15rem; accent-color: var(--orb-gold); }
 .private-preview-options small { display: block; margin-block-start: 0.2rem; color: var(--ink-muted); }
 .private-preview [data-preview-status]:not(:empty) { padding-block: 0.55rem; }
-.repository-review-scope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
-.repository-review-scope .organization-picker { display: grid; min-width: 0; }
-.repository-review-scope select { width: 100%; border-color: var(--line); }
+.registered-target-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+.registered-target-picker .organization-picker { display: grid; min-width: 0; }
+.registered-target-picker select { width: 100%; border-color: var(--line); }
 .repository-review [role="status"]:not(:empty) { margin-block-start: 0.75rem; font-weight: 650; }
 .repository-review button { min-height: 2.75rem; margin-block-start: 0.5rem; }
+.deployment-scope-status:not(:empty) { margin-block-start: 0.75rem; }
+.deployment-evidence { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-block-start: 0.75rem; }
+.deployment-evidence > section { min-width: 0; padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.45rem; background: var(--white); overflow-wrap: anywhere; }
+.deployment-evidence h3 { margin-block-end: 0.5rem; font-size: 0.98rem; }
 @media (max-width: 760px) {
-  .private-preview-layout { grid-template-columns: minmax(0, 1fr); }
+  .private-preview-layout, .deployment-evidence { grid-template-columns: minmax(0, 1fr); }
   .private-preview-progress { border-inline-start: 0; border-block-start: 1px solid var(--line); }
 }
 @media (max-width: 440px) {
-  .private-preview-options, .repository-review-scope { grid-template-columns: minmax(0, 1fr); }
+  .private-preview-options, .registered-target-picker { grid-template-columns: minmax(0, 1fr); }
 }
 @media (min-width: 900px) and (max-width: 1080px) {
   .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-layout { grid-template-columns: minmax(0, 1fr) minmax(12rem, 25%); }
