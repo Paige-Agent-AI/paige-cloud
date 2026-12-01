@@ -1,0 +1,71 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Upload-only GitHub Actions role and write-once guard for one independently admitted Cloud source archive
+Parameters:
+  TrustedSubject:
+    Type: String
+    AllowedPattern: 'repo:[A-Za-z0-9_.@-]+/[A-Za-z0-9_.@-]+:ref:refs/heads/[A-Za-z0-9_./-]+'
+  ArtifactBucket:
+    Type: String
+    AllowedPattern: '[a-z0-9.-]{3,63}'
+  SourceKey:
+    Type: String
+    AllowedPattern: 'paige-cloud-srcproof/approved-input/[0-9a-f]{40}/oidc-source.zip'
+Resources:
+  SourcePublisher:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: PaigeCloudSourceProofPublisher
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref TrustedSubject
+      Policies:
+        - PolicyName: PublishOneSourceArchive
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}/${SourceKey}'
+                Condition:
+                  StringEquals:
+                    s3:if-none-match: '*'
+                  Bool:
+                    aws:SecureTransport: 'true'
+              - Effect: Deny
+                Action:
+                  - s3:DeleteObject
+                  - s3:DeleteObjectVersion
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}/${SourceKey}'
+  SourceKeyGuard:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireConditionalSourcePut
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}/${SourceKey}'
+            Condition:
+              StringNotEquals:
+                s3:if-none-match: '*'
+          - Sid: ProtectAdmittedSourceVersions
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - s3:DeleteObject
+              - s3:DeleteObjectVersion
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}/${SourceKey}'
+Outputs:
+  PublisherRoleArn:
+    Value: !GetAtt SourcePublisher.Arn

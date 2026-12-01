@@ -1,0 +1,108 @@
+name: Verify Cloud source delivery
+
+on:
+  pull_request:
+    branches: [cloud-proof/source-delivery]
+  push:
+    branches: [cloud-proof/source-delivery]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-source-delivery-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  SOURCE_CONTRACT: infra/aws/customer-zero/source-delivery
+
+jobs:
+  verify-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify package determinism and rejection cases
+        run: |
+          python3 -m unittest discover -s "$SOURCE_CONTRACT" -p 'test_*.py'
+          python3 "$SOURCE_CONTRACT/archive.py" create --manifest "$SOURCE_CONTRACT/approved.json" --archive "$RUNNER_TEMP/reviewed-source.zip"
+
+  publish-source:
+    if: github.event_name == 'push' && github.repository_id == '1465755482' && github.ref == 'refs/heads/cloud-proof/source-delivery'
+    needs: verify-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SOURCE_ROLE_ARN: ${{ vars.PAIGE_SOURCE_PROOF_ROLE_ARN }}
+      SOURCE_BUCKET: ${{ vars.PAIGE_SOURCE_PROOF_BUCKET }}
+      SOURCE_ACCOUNT: ${{ vars.PAIGE_SOURCE_PROOF_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check protected workflow identity and prepare reviewed source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          approved_commit="$(jq -er .commit "$SOURCE_CONTRACT/approved.json")"
+          git merge-base --is-ancestor "$approved_commit" "$GITHUB_SHA"
+          python3 "$SOURCE_CONTRACT/archive.py" create --manifest "$SOURCE_CONTRACT/approved.json" --archive "$RUNNER_TEMP/reviewed-source.zip"
+          curl --fail --silent --show-error --proto '=https' --max-time 30 \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" |
+            python3 "$SOURCE_CONTRACT/identity.py" "$SOURCE_CONTRACT/approved.json"
+      - name: Assume the dedicated source upload role
+        id: credentials
+        if: env.SOURCE_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ env.SOURCE_ROLE_ARN }}
+          aws-region: us-east-2
+          allowed-account-ids: ${{ env.SOURCE_ACCOUNT }}
+          mask-aws-account-id: true
+          role-duration-seconds: 900
+          role-session-name: paige-source-${{ github.run_id }}-${{ github.run_attempt }}
+          unset-current-credentials: true
+      - name: Publish the approved source once
+        if: steps.credentials.outcome == 'success'
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/reviewed-source.zip"
+          commit="$(jq -er .commit "$SOURCE_CONTRACT/approved.json")"
+          tree="$(jq -er .tree "$SOURCE_CONTRACT/approved.json")"
+          key="$(jq -er .object_key "$SOURCE_CONTRACT/approved.json")"
+          checksum="$(openssl dgst -sha256 -binary "$bundle" | openssl base64 -A)"
+          put=(aws s3api put-object --output json --bucket "$SOURCE_BUCKET" --key "$key" --body "$bundle"
+               --expected-bucket-owner "$SOURCE_ACCOUNT" --content-type application/zip
+               --if-none-match '*' --checksum-sha256 "$checksum"
+               --metadata "commit=$commit,tree=$tree,workflow-sha=$GITHUB_SHA,run-id=$GITHUB_RUN_ID")
+          receipt="$("${put[@]}")"
+          jq -e --arg checksum "$checksum" '.ChecksumSHA256 == $checksum and (.VersionId | type == "string" and length > 0 and . != "null")' <<<"$receipt" >/dev/null
+          jq -c '{VersionId,ChecksumSHA256}' <<<"$receipt"
+          if "${put[@]}" >"$RUNNER_TEMP/duplicate.out" 2>"$RUNNER_TEMP/duplicate.err"; then
+            echo 'A duplicate archive was accepted' >&2
+            exit 1
+          fi
+          grep -q 'PreconditionFailed' "$RUNNER_TEMP/duplicate.err"
+          echo 'Duplicate conditional upload denied'
+      - name: Verify AWS rejects the expired session
+        if: steps.credentials.outcome == 'success'
+        run: |
+          set -euo pipefail
+          sleep 905
+          if aws sts get-caller-identity >"$RUNNER_TEMP/expired.out" 2>"$RUNNER_TEMP/expired.err"; then
+            echo 'The prior upload session still authenticates' >&2
+            exit 1
+          fi
+          grep -q 'ExpiredToken' "$RUNNER_TEMP/expired.err"
+          echo 'Expired upload session denied'
