@@ -262,6 +262,7 @@ const legacyCompactMission = missionMenu && matchMedia("(max-width: 760px)");
 const missionObservation = find("[data-mission-observation]");
 const missionObservationLink = find("[data-mission-observation-link]");
 let attentionScope;
+let observabilityTarget;
 let pendingReleaseEvidence;
 let missionRouteRevision = 0;
 const missionAtlas = find("[data-mission-atlas]");
@@ -303,6 +304,8 @@ const accessWorkbenchReady = configurationWorkbenchReady &&
   getComputedStyle(workspace).getPropertyValue("--mission-access-workbenches").trim() === "1";
 const deliveryWorkbenchReady = accessWorkbenchReady &&
   getComputedStyle(workspace).getPropertyValue("--mission-delivery-workbenches").trim() === "1";
+const serviceWorkbenchReady = deliveryWorkbenchReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-service-workbenches").trim() === "1";
 const organizationSection = find(".mission-organization");
 const accessWorkbench = accessWorkbenchReady && organizationSection ? commandElement("div", "access-workbench") : null;
 if (accessWorkbench) organizationSection.append(accessWorkbench);
@@ -323,6 +326,68 @@ const missionCatalog = [
   [["developer", "Developer Platform"], ["security", "Security & access", "Organization access management is unavailable in this workspace. Use Account & sessions for your own sign-in settings."], ["account", "Account & sessions"]]
 ];
 const unavailablePages = new Map(missionCatalog.flat().filter(([, , state]) => state).map(([route, , state]) => [route, state]));
+const serviceWorkbenches = {
+  workspaces: {
+    title: "Workspace inventory", evidence: ["Workspace leases", "Lease and checkpoint records are unavailable."],
+    controls: ["Lease activity", "Starting, resuming and stopping a workspace requires a lease service."],
+    destination: ["projects", "Open projects and applications"]
+  },
+  domains: {
+    title: "Edge observations", evidence: ["DNS, TLS and routing", "Edge observations are unavailable in this scope."],
+    controls: ["Domain changes", "Ownership and routing must be verified before changing a domain."],
+    destination: ["deployments", "Open deployments"]
+  },
+  databases: {
+    title: "Database inventory", evidence: ["Managed databases", "Database inventory and connection metadata are unavailable."],
+    controls: ["Database operations", "Health, access and backup evidence require a managed database connection."],
+    destination: ["configuration", "Open configuration"]
+  },
+  storage: {
+    title: "Storage inventory", evidence: ["Buckets and usage", "Bucket inventory and storage usage are unavailable."],
+    controls: ["Retention and access", "Retention, lifecycle and access settings require a storage connection."],
+    destination: ["backups", "Open backups and restore"]
+  },
+  functions: {
+    title: "Function inventory", evidence: ["APIs and routes", "Function versions, execution records and endpoints are unavailable."],
+    controls: ["Published contracts", "Use the Developer Platform catalog for existing Cloud account APIs."],
+    destination: ["developer", "Open Developer Platform"]
+  },
+  events: {
+    title: "Delivery activity", evidence: ["Events, queues and jobs", "No delivery history is available to this console."],
+    controls: ["Reconciliation", "Replay and cancellation require an authorized delivery record."],
+    destination: ["observability", "Open observability"]
+  },
+  secrets: {
+    title: "Reference rotation", evidence: ["Vault references", "Reference metadata and reader verification are unavailable."],
+    controls: ["Non-secret settings", "Use Configuration for settings that do not require Vault."],
+    destination: ["configuration", "Open configuration"]
+  },
+  execution: {
+    title: "Execution records", evidence: ["Runs and receipts", "Run status, execution limits and receipts are unavailable."],
+    controls: ["Execution authority", "Starting or canceling a run requires the execution service to verify its scope."],
+    destination: ["developer", "Open Developer Platform"]
+  },
+  recovery: {
+    title: "Incident timeline", evidence: ["Signals and impact", "Incident records and recovery checkpoints are unavailable."],
+    controls: ["Response options", "Use Deployments to inspect existing release evidence."],
+    destination: ["deployments", "Open deployments"]
+  },
+  backups: {
+    title: "Backup evidence", evidence: ["Backup inventory", "Recovery points, retention and integrity evidence are unavailable."],
+    controls: ["Restore evidence", "A restore requires a verified recovery point and eligible destination."],
+    destination: ["recovery", "Open incidents and recovery"]
+  },
+  usage: {
+    title: "Usage and allocation", evidence: ["Metered usage", "Metering and attributable charges are unavailable in this scope."],
+    controls: ["Budget and forecast", "Budgets and forecasts require current usage and charge records."],
+    destination: ["infrastructure", "Open infrastructure"]
+  },
+  security: {
+    title: "Permission findings", evidence: ["Findings and coverage", "The findings and audit inventories are unavailable."],
+    controls: ["Workspace access", "View your recorded company roles in Organizations & members."],
+    destination: ["organization", "Open Organizations & members"]
+  }
+};
 const commandActivity = find("[data-command-activity]");
 const activityList = find("[data-activity-list]");
 const mapViewport = find("[data-map-viewport]");
@@ -756,6 +821,7 @@ function projectWorkspaceRoute() {
     ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
     : ["repositories", "deployments", "infrastructure"];
   if (configurationWorkbenchReady) scopedSections.push("configuration");
+  if (serviceWorkbenchReady) scopedSections.push("observability");
   if ((match[3] && !recognized) || (query !== undefined && !scopedSections.includes(section))) return null;
   return { organization: match[1], project: match[2], section,
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
@@ -778,7 +844,7 @@ function companySectionForRoute(route) {
   if (route === "projects") return "applications";
   if (Object.hasOwn(companySections, route)) return route;
   if (topologyReady && (["deployments", "infrastructure", "configuration", "observability"].includes(route) ||
-      (unavailablePages.has(route) && !["workspaces", "security"].includes(route)))) return route;
+      (unavailablePages.has(route) && route !== "security" && (route !== "workspaces" || serviceWorkbenchReady)))) return route;
 }
 
 function companySectionLabel(section) {
@@ -1077,9 +1143,13 @@ function environmentKey(application, environment) {
 
 function filterCommandActivity() {
   const target = environmentTarget();
+  const scopedObservability = serviceWorkbenchReady && workspace.dataset.companyView === "observability";
   let visible = false;
   for (const row of activityList.children) {
-    row.hidden = Boolean(target && (row.dataset.application !== target.application.id || row.dataset.environment !== target.environment));
+    row.hidden = scopedObservability
+      ? !observabilityTarget || row.dataset.project !== observabilityTarget.project ||
+        row.dataset.application !== observabilityTarget.application || row.dataset.environment !== observabilityTarget.environment
+      : Boolean(target && (row.dataset.application !== target.application.id || row.dataset.environment !== target.environment));
     visible ||= !row.hidden;
   }
   find("[data-activity-empty]").hidden = visible;
@@ -2085,6 +2155,45 @@ missionObservationLink?.addEventListener("click", event => {
   pendingReleaseEvidence = attentionScope;
 });
 
+function showServiceView(route, organization, project) {
+  const panel = find("[data-mission-capability]");
+  const message = find("[data-mission-capability-state]");
+  const unavailable = unavailablePages.get(route);
+  panel.hidden = !unavailable;
+  message.textContent = unavailable ?? "";
+  if (!serviceWorkbenchReady) return;
+  const heading = panel.querySelector("h2");
+  const description = panel.querySelector(".service-workbench");
+  description?.remove();
+  const design = Object.hasOwn(serviceWorkbenches, route) ? serviceWorkbenches[route] : undefined;
+  heading.textContent = design?.title ?? "Availability";
+  if (!design) return;
+
+  const body = commandElement("div", "service-workbench");
+  if (organization) {
+    const scope = commandElement("dl", "service-scope");
+    scope.append(commandElement("dt", "", project ? "Company workspace" : "Organization"),
+      commandElement("dd", "", project?.name ?? organization.name),
+      commandElement("dt", "", "Your access"), commandElement("dd", "", project?.role ?? organization.role));
+    body.append(scope);
+  }
+  const grid = commandElement("div", "access-workbench-grid");
+  for (const [title, detail] of [design.evidence, design.controls]) {
+    const section = commandElement("section", "access-workbench-panel");
+    section.append(commandElement("h3", "", title), commandElement("p", "", detail));
+    grid.append(section);
+  }
+  const [destination, text] = design.destination;
+  const link = commandElement("a", "mission-link service-next", text);
+  const companyRoute = companySectionForRoute(destination);
+  link.href = project && companyRoute
+    ? projectWorkspaceHash(organization.id, project.id, companyRoute)
+    : `#${destination}`;
+  grid.lastElementChild.append(link);
+  body.append(grid);
+  message.after(body);
+}
+
 function renderMissionRoute(moveFocus = false) {
   if (!missionViewsReady || workspaceClosed) return;
   resetDashboardInspector();
@@ -2099,14 +2208,12 @@ function renderMissionRoute(moveFocus = false) {
   legacyAtlasNavigation = undefined;
   const [label, description] = targetProject ? ["Company dashboard", ""] : missionViews[view];
   workspace.dataset.missionView = view;
+  observabilityTarget = undefined;
   if (dashboard) dashboard.summary.hidden = !dashboard.summary.childElementCount || (view !== "overview" && targetProject?.section !== "overview");
   if (catalogReady) {
     workspace.dataset.companyView = targetProject?.section ?? "";
     companyDirectory.hidden = view !== "overview" || !find("[data-company-directory-list]").children.length;
-    const capability = find("[data-mission-capability]");
-    const unavailable = unavailablePages.get(view);
-    capability.hidden = !unavailable;
-    find("[data-mission-capability-state]").textContent = unavailable ?? "";
+    showServiceView(view, activeOrganization());
   }
   if (!targetProject && !leavingProject) dashboard?.presence.sync();
   if (commandReady) commandActivity.hidden = targetProject ? !["overview", "observability"].includes(targetProject.section) : !["overview", "observability"].includes(view);
@@ -2148,7 +2255,9 @@ function renderMissionRoute(moveFocus = false) {
         ["applications", "environments"].includes(targetProject?.section))) ||
         (configurationWorkbenchReady && (view === "configuration" || targetProject?.section === "configuration")) ||
         (accessWorkbenchReady && ["organization", "developer"].includes(view)) ||
-        (deliveryWorkbenchReady && ["repositories", "deployments"].includes(targetProject?.section ?? view))) {
+        (deliveryWorkbenchReady && ["repositories", "deployments"].includes(targetProject?.section ?? view)) ||
+        (serviceWorkbenchReady && (unavailablePages.has(targetProject?.section ?? view) ||
+          ["infrastructure", "observability"].includes(targetProject?.section ?? view)))) {
       missionHeading.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     } else {
@@ -2207,6 +2316,7 @@ function clearWorkspace() {
   projectList?.replaceChildren();
   developerOperations?.replaceChildren();
   accessWorkbench?.replaceChildren();
+  if (serviceWorkbenchReady) showServiceView();
   organizationControl?.replaceChildren();
   const scope = find("[data-mission-scope]");
   if (scope) {
@@ -3210,6 +3320,7 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
 function computeWorkbenchItem(records, applicationsPath, scope, revision, companyName) {
   const item = document.createElement("li");
   item.className = "compute-workbench";
+  if (serviceWorkbenchReady) item.classList.add("live-operations-workbench");
   item.dataset.missionFeature = "observation";
   item.innerHTML = `
     <div class="compute-target">
@@ -3272,6 +3383,12 @@ function computeWorkbenchItem(records, applicationsPath, scope, revision, compan
   const [application, environment] = item.querySelectorAll(".registered-target-picker select");
   const refresh = select("[data-compute-refresh]");
   const status = select("[role='status']");
+  if (serviceWorkbenchReady) {
+    const readback = commandElement("section", "access-workbench-panel compute-readback");
+    readback.append(commandElement("h3", "", "Workload inspection"));
+    status.before(readback);
+    readback.append(status);
+  }
   const content = select(".compute-content");
   const pathList = select(".compute-path");
   const nodes = [...item.querySelectorAll("[data-compute-node]")];
@@ -3498,6 +3615,48 @@ function computeWorkbenchItem(records, applicationsPath, scope, revision, compan
   dialog.addEventListener("close", () => { if (routeCurrent() && snapshot) dialogTrigger?.focus(); });
   setLayout(matchMedia("(max-width: 760px)").matches ? "list" : "graph");
   if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, updateTarget)) updateTarget();
+  else status.textContent = "That application or environment is unavailable in this company.";
+  return item;
+}
+
+function observabilityWorkbenchItem(records, applicationsPath, scope, revision) {
+  const item = commandElement("li", "live-operations-workbench");
+  item.innerHTML = `
+    <div class="registered-target-picker">
+      <label class="organization-picker">Application <select></select></label>
+      <label class="organization-picker">Environment <select></select></label>
+    </div>
+    <div class="access-workbench-grid">
+      <section class="access-workbench-panel"><h3>Workload signals</h3><p role="status"></p><div data-live-signal-check></div></section>
+      <section class="access-workbench-panel"><h3>Telemetry coverage</h3><p>Time-series metrics, logs and traces are unavailable in this workspace.</p></section>
+    </div>`;
+  const [application, environment] = item.querySelectorAll("select");
+  const status = item.querySelector("[role=status]");
+  const checks = item.querySelector("[data-live-signal-check]");
+  const update = () => {
+    checks.replaceChildren();
+    const app = records.find(record => record.id === application.value);
+    const target = environment.value;
+    observabilityTarget = app?.environments.includes(target)
+      ? { project: scope.project, application: app.id, environment: target } : undefined;
+    clearObservedAttention();
+    if (commandReady) filterCommandActivity();
+    if (!app?.environments.includes(target)) {
+      status.textContent = records.length ? "Choose a registered application and environment." : "No applications are registered for this company.";
+      return;
+    }
+    if (app.inspectionEnvironment !== target) {
+      status.textContent = "No workload inspection is bound to this application and environment.";
+      return;
+    }
+    status.textContent = "";
+    checks.append(workloadInspection(app, applicationsPath, revision, null, {
+      organization: scope.organization, project: scope.project, application: app.id,
+      environment: target, label: `${app.name} · ${target}`,
+      canReadReleases: releaseInventoryReady && app.releaseInventoryEnvironment === target
+    }));
+  };
+  if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, update)) update();
   else status.textContent = "That application or environment is unavailable in this company.";
   return item;
 }
@@ -4229,6 +4388,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       const reviewingRepository = scope?.section === "repositories";
       const reviewingDeployments = scope?.section === "deployments";
       const inspectingCompute = scope?.section === "infrastructure";
+      const observingWorkload = serviceWorkbenchReady && scope?.section === "observability";
       const comparingConfiguration = configurationWorkbenchReady && scope?.section === "configuration";
       const registryWorkbench = registryWorkbenchReady && ["applications", "environments"].includes(scope?.section);
       const items = reviewingRepository
@@ -4237,11 +4397,13 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
           ? [deploymentEvidenceItem(records, applicationsPath, scope, revision)]
           : inspectingCompute
             ? [computeWorkbenchItem(records, applicationsPath, scope, revision, project.name)]
-            : comparingConfiguration
-              ? [configurationWorkbenchItem(records, applicationsPath, scope, revision, project.role === "owner")]
-              : registryWorkbench
-                ? [registryWorkbenchItem(records, project, scope, renderApplication, appId, applicationEditor)]
-                : records.map(renderApplication);
+            : observingWorkload
+              ? [observabilityWorkbenchItem(records, applicationsPath, scope, revision)]
+              : comparingConfiguration
+                ? [configurationWorkbenchItem(records, applicationsPath, scope, revision, project.role === "owner")]
+                : registryWorkbench
+                  ? [registryWorkbenchItem(records, project, scope, renderApplication, appId, applicationEditor)]
+                  : records.map(renderApplication);
       apps.replaceChildren(...items);
       if (commandReady && privatePreviewPanel && scope?.section === "overview" && project.role === "owner" && scope.project === project.id) {
         const configured = records.some(hasPrivatePreview);
@@ -4263,7 +4425,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       }
       resetEditor(applicationEditor);
       if (applicationEditor) applicationEditor.hidden = false;
-      message.textContent = announcement || (records.length || reviewingRepository || reviewingDeployments || inspectingCompute || comparingConfiguration || registryWorkbench ? "" : "No applications registered.");
+      message.textContent = announcement || (items.length || records.length ? "" : "No applications registered.");
       if (releaseTarget && details.open && isReleaseNavigationCurrent(releaseTarget)) {
         const index = records.findIndex(app => app.id === releaseTarget.application &&
           app.releaseInventoryEnvironment === releaseTarget.environment);
@@ -4433,9 +4595,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       }
       const unavailable = topologyReady && unavailablePages.get(focused.section);
       if (unavailable) {
-        const capability = find("[data-mission-capability]");
-        capability.hidden = false;
-        find("[data-mission-capability-state]").textContent = unavailable;
+        showServiceView(focused.section, selected, project);
         companyStatus.textContent = "";
         return;
       }
@@ -4529,6 +4689,9 @@ organizationControl?.addEventListener("change", () => {
   dashboard?.presence.sync();
   resetDashboardInspector();
   if (workspace.dataset.missionView === "organization") void loadWorkspaceAccess();
+  if (serviceWorkbenchReady && unavailablePages.has(workspace.dataset.missionView)) {
+    showServiceView(workspace.dataset.missionView, activeOrganization());
+  }
   if (projectWorkspaceRoute()) {
     ++projectRevision;
     previousProjectTrigger = undefined;
@@ -4595,6 +4758,24 @@ async function showProfile() {
   if (!account) return;
   find("[data-profile-email]").textContent = account.email;
   profile.elements.displayName.value = account.displayName ?? "";
+  if (getComputedStyle(document.body).getPropertyValue("--account-sessions-workbench").trim() === "1") {
+    document.title = "Account & sessions · PAIGE Cloud";
+    find("[data-account-heading]").textContent = "Account & sessions";
+    find(".account-entry").classList.add("account-session-page");
+    const grid = commandElement("div", "account-profile-grid");
+    const identity = commandElement("section", "profile-workbench-panel");
+    const sessions = commandElement("section", "profile-workbench-panel");
+    const accountNumber = commandElement("dl", "profile-workbench-facts");
+    accountNumber.append(commandElement("dt", "", "Account number"), commandElement("dd", "", account.number));
+    identity.append(commandElement("h2", "", "Profile"), accountNumber);
+    sessions.append(commandElement("h2", "", "Current session"),
+      commandElement("p", "", "You’re signed in on this browser."),
+      commandElement("p", "", "Other sessions and security methods can’t be managed from this page."),
+      profile.querySelector("[data-sign-out]"));
+    profile.before(grid);
+    identity.append(profile);
+    grid.append(identity, sessions);
+  }
   profile.hidden = false;
   find("[data-workspace-link]").hidden = false;
   status.textContent = "";
