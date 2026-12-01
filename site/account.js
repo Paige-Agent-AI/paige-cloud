@@ -367,9 +367,9 @@ function projectWorkspaceRoute() {
   const recognized = (catalogReady && Object.hasOwn(companySections, section)) ||
     (catalogReady && privatePreviewPanel && section === "preview-setup") ||
     (topologyReady && companySectionForRoute(section) === section);
-  if ((match[3] && !recognized) || (query !== undefined && section !== "repositories")) return null;
+  if ((match[3] && !recognized) || (query !== undefined && !["repositories", "deployments"].includes(section))) return null;
   return { organization: match[1], project: match[2], section,
-    repositoryTarget: query === undefined ? null : new URLSearchParams(query) };
+    registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
 function showCompanyDashboard(scope, status = "") {
@@ -1723,13 +1723,25 @@ function openPrivatePreviewSetup(organization, project, registryPath, revision) 
       ? "Release evidence available" : "No deployment recorded";
     findPreview("runtime").textContent = app.inspectionEnvironment === "preview"
       ? "Workload inspection available" : "Not provisioned by setup";
-    findPreview("open-company").href = companyHome;
+    const openCompany = findPreview("open-company");
+    openCompany.href = companyHome;
+    const targetQuery = "?" + new URLSearchParams({ application: app.id, environment: "preview" });
+    if (topologyReady) {
+      let deployments = openCompany.parentElement.querySelector("[data-preview-deployments]");
+      if (!deployments) {
+        deployments = document.createElement("a");
+        deployments.className = "mission-link";
+        deployments.dataset.previewDeployments = "";
+        deployments.textContent = "View deployments";
+        openCompany.after(deployments);
+      }
+      deployments.href = projectWorkspaceHash(organization.id, project.id, "deployments") + targetQuery;
+    }
     const next = findPreview("next");
     next.hidden = true;
     const repositoryReview = document.createElement("a");
     repositoryReview.className = "mission-link";
-    repositoryReview.href = projectWorkspaceHash(organization.id, project.id, "repositories") + "?" +
-      new URLSearchParams({ application: app.id, environment: "preview" });
+    repositoryReview.href = projectWorkspaceHash(organization.id, project.id, "repositories") + targetQuery;
     repositoryReview.textContent = "Review repository connection";
     next.replaceChildren(repositoryReview);
     status.textContent = "";
@@ -2141,9 +2153,12 @@ function workloadReleaseInventory(app, applicationsPath, projectGeneration, sett
   });
 
   trigger.addEventListener("click", async () => {
+    const route = location.hash;
+    const routeRevision = missionRouteRevision;
     const generation = settings?.inspectionGeneration();
-    const isCurrent = () => projectGeneration === projectRevision && panel.isConnected &&
+    const scopeCurrent = () => !workspaceClosed && projectGeneration === projectRevision && panel.isConnected &&
       (!settings || settings.acceptsInspection(generation));
+    const isCurrent = () => scopeCurrent() && route === location.hash && routeRevision === missionRouteRevision;
     if (!isCurrent() || trigger.disabled) return;
     trigger.disabled = true;
     versions.replaceChildren();
@@ -2188,6 +2203,7 @@ function workloadReleaseInventory(app, applicationsPath, projectGeneration, sett
       }
     } finally {
       trigger.disabled = false;
+      if (scopeCurrent() && !isCurrent()) status.textContent = "";
     }
   });
   return panel;
@@ -2439,12 +2455,36 @@ function repositoryBindingPanel(app, applicationsPath, projectGeneration) {
   return panel;
 }
 
+function setupRegisteredTargetPicker(records, application, environment, target, update) {
+  const selected = target && target.getAll("application").length === 1 && target.getAll("environment").length === 1
+    ? records.find(app => app.id === target.get("application") && app.environments.includes(target.get("environment")))
+    : undefined;
+  application.add(new Option("Select an application", ""));
+  for (const app of records) application.add(new Option(`${app.name} · ${app.id}`, app.id));
+  application.disabled = records.length === 0;
+
+  function selectEnvironments(preferred) {
+    const app = records.find(entry => entry.id === application.value);
+    const environments = app?.environments ?? [];
+    environment.replaceChildren(new Option("Select an environment", ""),
+      ...environments.map(id => new Option(id, id)));
+    environment.disabled = environments.length === 0;
+    environment.value = preferred ?? (environments.length === 1 ? environments[0] : "");
+  }
+
+  application.addEventListener("change", () => { selectEnvironments(); void update(); });
+  environment.addEventListener("change", update);
+  application.value = selected?.id ?? (!target && records.length === 1 ? records[0].id : "");
+  selectEnvironments(selected?.id ? target.get("environment") : undefined);
+  return !target || Boolean(selected);
+}
+
 function repositoryReviewItem(records, applicationsPath, scope, revision) {
   const item = document.createElement("li");
   item.className = "repository-review-item";
   item.innerHTML = `
     <section class="repository-review" aria-label="Repository review">
-      <div class="repository-review-scope">
+      <div class="registered-target-picker">
         <label class="organization-picker">Application <select></select></label>
         <label class="organization-picker">Environment <select></select></label>
       </div>
@@ -2467,22 +2507,6 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
   const retry = item.querySelector("button");
   const route = location.hash;
   let generation = 0;
-  const target = scope.repositoryTarget;
-  const selected = target && target.getAll("application").length === 1 && target.getAll("environment").length === 1
-    ? records.find(app => app.id === target.get("application") && app.environments.includes(target.get("environment")))
-    : undefined;
-  application.add(new Option("Select an application", ""));
-  for (const app of records) application.add(new Option(`${app.name} · ${app.id}`, app.id));
-  application.disabled = records.length === 0;
-
-  function selectEnvironments(preferred) {
-    const app = records.find(entry => entry.id === application.value);
-    const environments = app?.environments ?? [];
-    environment.replaceChildren(new Option("Select an environment", ""),
-      ...environments.map(id => new Option(id, id)));
-    environment.disabled = environments.length === 0;
-    environment.value = preferred ?? (environments.length === 1 ? environments[0] : "");
-  }
 
   async function read() {
     const request = ++generation;
@@ -2534,13 +2558,57 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
     }
   }
 
-  application.addEventListener("change", () => { selectEnvironments(); void read(); });
-  environment.addEventListener("change", read);
   retry.addEventListener("click", () => { environment.focus(); void read(); });
-  application.value = selected?.id ?? (!target && records.length === 1 ? records[0].id : "");
-  selectEnvironments(selected?.id ? target.get("environment") : undefined);
-  if (target && !selected) status.textContent = "That application or environment is unavailable in this company.";
+  if (!setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, read)) {
+    status.textContent = "That application or environment is unavailable in this company.";
+  }
   else queueMicrotask(read);
+  return item;
+}
+
+function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
+  const item = document.createElement("li");
+  item.innerHTML = `
+    <div class="registered-target-picker">
+      <label class="organization-picker">Application <select></select></label>
+      <label class="organization-picker">Environment <select></select></label>
+    </div>
+    <p class="deployment-scope-status" role="status"></p>
+    <div class="deployment-evidence" hidden>
+      <section aria-label="Live alias and published versions">
+        <h3>Live alias and published versions</h3>
+        <div data-serving-release></div>
+      </section>
+      <section aria-label="Candidate release">
+        <h3>Candidate release</h3>
+        <p>Reviewed candidate evidence is unavailable in this view.</p>
+      </section>
+    </div>`;
+  const [application, environment] = item.querySelectorAll("select");
+  const status = item.querySelector("[role='status']");
+  const evidence = item.querySelector(".deployment-evidence");
+  const serving = item.querySelector("[data-serving-release]");
+  function update() {
+    const app = records.find(entry => entry.id === application.value);
+    const target = environment.value;
+    evidence.hidden = true;
+    serving.replaceChildren();
+    if (!app || !app.environments.includes(target)) {
+      status.textContent = !records.length ? "No applications are registered for this company."
+        : app && !app.environments.length ? "This application has no registered environments."
+        : "Choose an application and environment to review release evidence.";
+      return;
+    }
+    if (!releaseInventoryReady || app.releaseInventoryEnvironment !== target) {
+      status.textContent = "No deployment evidence for this application and environment.";
+      return;
+    }
+    status.textContent = "";
+    serving.append(workloadReleaseInventory(app, applicationsPath, revision));
+    evidence.hidden = false;
+  }
+  if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, update)) update();
+  else status.textContent = "That application or environment is unavailable in this company.";
   return item;
 }
 
@@ -2689,9 +2757,12 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       const records = await readRegistryList(applicationsPath);
       if (!stillCurrent()) return;
       const reviewingRepository = scope?.section === "repositories";
+      const reviewingDeployments = scope?.section === "deployments";
       const items = reviewingRepository
         ? [repositoryReviewItem(records, applicationsPath, scope, revision)]
-        : records.map(renderApplication);
+        : reviewingDeployments
+          ? [deploymentEvidenceItem(records, applicationsPath, scope, revision)]
+          : records.map(renderApplication);
       apps.replaceChildren(...items);
       if (commandReady && privatePreviewPanel && scope?.section === "overview" && project.role === "owner" && scope.project === project.id) {
         const configured = records.some(hasPrivatePreview);
@@ -2713,7 +2784,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       }
       resetEditor(applicationEditor);
       if (applicationEditor) applicationEditor.hidden = false;
-      message.textContent = announcement || (records.length || reviewingRepository ? "" : "No applications registered.");
+      message.textContent = announcement || (records.length || reviewingRepository || reviewingDeployments ? "" : "No applications registered.");
       if (releaseTarget && details.open && isReleaseNavigationCurrent(releaseTarget)) {
         const index = records.findIndex(app => app.id === releaseTarget.application &&
           app.releaseInventoryEnvironment === releaseTarget.environment);
