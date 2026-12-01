@@ -68,6 +68,28 @@ test("reports the consumed revision and digest without exposing storage metadata
   assert.deepEqual(await verify(0), { status: 503 });
 });
 
+test("projects only bounded measurements from one matching Lambda invocation report", async () => {
+  const id = "bb00d886-fc87-480d-8eca-c8785864df12";
+  const start = `START RequestId: ${id} Version: 1`;
+  const end = `END RequestId: ${id}`;
+  const report = `REPORT RequestId: ${id}\tDuration: 24.25 ms\tBilled Duration: 25 ms\tMemory Size: 256 MB\tMax Memory Used: 91 MB`;
+  const observe = async (...lines) => (await fixture({ compute: result => ({ ...result,
+    LogResult: Buffer.from(lines.join("\n")).toString("base64")
+  }) }).inspection.inspect("verified-actor", scope, records)).observation;
+  const verified = await observe(start, "private application log", end, report);
+  assert.deepEqual(verified.compute, {
+    runtime: "aws_lambda", dependency: "versioned_object",
+    invocation: { source: "lambda_invocation_report", durationMs: 24.25, memoryLimitMb: 256, reportedMaxMemoryMb: 91 }
+  });
+  assert.ok(!JSON.stringify(verified).includes(id));
+  assert.ok(!JSON.stringify(verified).includes("private application log"));
+  for (const lines of [[end, report], [start.replace("Version: 1", "Version: 2"), end, report],
+    [start, end, report.replace(id, id.replace(/^b/, "c"))], [start, end, report, report],
+    [start, end, report.replace("91 MB", "999 MB")], [start, end, report + "\tStatus: timeout"]]) {
+    assert.deepEqual((await observe(...lines)).compute, { runtime: "aws_lambda", dependency: "versioned_object" });
+  }
+});
+
 test("provider errors, wrong scope, and stale response never become a verified health observation", async () => {
   for (const compute of [
     () => { throw new Error("sensitive provider error"); },

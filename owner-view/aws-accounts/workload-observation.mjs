@@ -8,6 +8,29 @@ const segment = "[a-z0-9][a-z0-9-]{0,47}";
 const scopePattern = new RegExp(`^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})/(${segment})/(${segment})/(${segment})$`);
 const unavailableReasons = new Set(["backend_access_denied", "backend_record_invalid", "backend_read_unverified",
   "configuration_access_denied", "configuration_unverified"]);
+const logRequestId = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
+const reportLine = new RegExp(`^REPORT RequestId: (${logRequestId})[\\t ]+Duration: ([0-9]{1,8}(?:\\.[0-9]{1,3})?) ms[\\t ]+Billed Duration: [0-9]+ ms[\\t ]+Memory Size: ([0-9]{1,5}) MB[\\t ]+Max Memory Used: ([0-9]{1,5}) MB(?:[\\t ]|$)`);
+
+// The existing invoke permission returns a transient log tail. Publish only a
+// platform report bracketed by the same request and the exact executed version.
+function readInvocationReport(encoded, version) {
+  if (typeof encoded !== "string" || encoded.length > 5464 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return null;
+  const bytes = Buffer.from(encoded, "base64");
+  if (bytes.length > 4096 || bytes.toString("base64") !== encoded) return null;
+  const lines = bytes.toString("utf8").trimEnd().split(/\r?\n/);
+  const platform = lines.filter(line => /^(START|END|REPORT) RequestId: /.test(line));
+  if (platform.length !== 3) return null;
+  const [start, end, report] = platform;
+  const match = reportLine.exec(report);
+  if (!match) return null;
+  const [, id, duration, limit, used] = match;
+  if (start.trimEnd() !== `START RequestId: ${id} Version: ${version}` || end.trimEnd() !== `END RequestId: ${id}` ||
+      /(?:^|\s)Status: (?!success(?:\s|$))|(?:^|\s)Error Type:/.test(report)) return null;
+  const durationMs = Number(duration), memoryLimitMb = Number(limit), reportedMaxMemoryMb = Number(used);
+  if (durationMs > 900000 || memoryLimitMb < 128 || memoryLimitMb > 10240 ||
+      reportedMaxMemoryMb < 1 || reportedMaxMemoryMb > memoryLimitMb) return null;
+  return { source: "lambda_invocation_report", durationMs, memoryLimitMb, reportedMaxMemoryMb };
+}
 
 export function parseInspectionScope(value) {
   const match = scopePattern.exec(value);
@@ -48,13 +71,15 @@ export function readRuntimeWorkloadObservation(result, scope, now) {
       !Number.isFinite(elapsed) || elapsed < -3000 || elapsed > 30000 ||
       (observed.state === "healthy" && (typeof observed.objectVersion !== "string" ||
       !observed.objectVersion || observed.objectVersion === "null"))) return null;
+  const invocation = readInvocationReport(result.LogResult, result.ExecutedVersion);
   const observation = {
     schema: inspectionCapability,
     scope,
     state: observed.state,
     observedAt: new Date(observationTime).toISOString(),
     release: { commit: observed.release.commit, candidate: observed.release.candidate, version: result.ExecutedVersion },
-    evidence: { source: "runtime_backend_read", sha256: createHash("sha256").update(bytes).digest("hex") }
+    evidence: { source: "runtime_backend_read", sha256: createHash("sha256").update(bytes).digest("hex") },
+    compute: { runtime: "aws_lambda", dependency: "versioned_object", ...(invocation && { invocation }) }
   };
   if ("configuration" in observed) {
     const { revision, digest } = observed.configuration ?? {};

@@ -278,6 +278,7 @@ if (CLOUD_INSPECTION_ALIAS) {
     invoke: args => lambda.send(new InvokeCommand({
       FunctionName: CLOUD_INSPECTION_ALIAS,
       InvocationType: "RequestResponse",
+      LogType: "Tail",
       Payload: Buffer.from(JSON.stringify(args))
     }), { abortSignal: AbortSignal.timeout(4500) })
   });
