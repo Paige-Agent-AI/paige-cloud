@@ -186,16 +186,25 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       result = project ? await records.registryApplications(actor, organization, project)
         : await records.registryProjects(actor, organization);
     } else if (project) {
-      const body = readJson(event, ["id", "name", "kind", "sourceRepository", "environment"]);
+      const body = readJson(event, ["id", "name", "kind", "sourceRepository", "environment", "blueprint"]);
       if (!["application", "service"].includes(body.kind)) throw new RequestError(400, "invalid_kind");
       const repository = body.sourceRepository ?? "";
       if (typeof repository !== "string" || (repository !== "" && !repositoryName.test(repository))) {
         throw new RequestError(400, "invalid_repository");
       }
-      result = await records.registryRegisterApplication(actor, organization, project, {
+      const application = {
         id: requireResourceId(body.id), name: requireName(body.name), kind: body.kind, repository,
         environment: requireResourceId(body.environment)
-      });
+      };
+      if (Object.hasOwn(body, "blueprint")) {
+        if (body.blueprint !== "hosted-private-preview-v1" || application.kind !== "application" ||
+            application.environment !== "preview" || repository !== "") {
+          throw new RequestError(400, "invalid_preview_blueprint");
+        }
+        result = await records.registryRegisterPrivatePreview(actor, organization, project, application);
+      } else {
+        result = await records.registryRegisterApplication(actor, organization, project, application);
+      }
     } else {
       const body = readJson(event, ["id", "name"]);
       result = await records.registryCreateProject(actor, organization, requireResourceId(body.id), requireName(body.name));

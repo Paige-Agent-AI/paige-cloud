@@ -619,6 +619,33 @@
 [data-mission-view="environments"] [data-mission-feature]:not([data-mission-feature="configuration"]),
 [data-mission-view="observability"] [data-mission-feature]:not([data-mission-feature="observation"]) { display: none; }
 [data-mission-view]:not(:is([data-mission-view="overview"], [data-mission-view="projects"], [data-mission-view="repositories"], [data-company-view="repositories"])) [data-mission-feature="repository"] { display: none; }
+[data-company-view="preview-setup"]:has([data-private-preview]:not([hidden])) #projects { display: none; }
+.private-preview { margin-block-start: 0.75rem; }
+.private-preview-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(11rem, 29%); }
+.private-preview-body, .private-preview-progress { min-width: 0; padding: 1rem; }
+.private-preview-body form { margin: 0; max-width: 38rem; }
+.private-preview-body form > button { justify-self: start; }
+.private-preview-body form select { width: 100%; min-height: 2.85rem; padding: 0.55rem 0.65rem; border: 1px solid var(--line); border-radius: 0.38rem; background: var(--paper); color: inherit; font: inherit; }
+.private-preview-body h3 { margin-block-end: 0.65rem; }
+.private-preview-body .registry-actions { margin-block: 0.75rem; }
+.private-preview-body .mission-link { display: inline-flex; min-height: 2.75rem; align-items: center; }
+.private-preview-progress { border-inline-start: 1px solid var(--line); }
+.private-preview-progress ol { display: grid; gap: 0.65rem; margin: 0; padding-inline-start: 1.25rem; color: var(--ink-muted); }
+.private-preview-progress [aria-current="step"] { color: var(--orb-gold); font-weight: 700; }
+.private-preview-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem; min-width: 0; padding: 0; border: 0; margin: 0; }
+.private-preview-options legend { padding: 0 0 0.35rem; }
+.private-preview .private-preview-options label { display: flex; align-items: start; gap: 0.55rem; padding: 0.65rem; border: 1px solid var(--line); border-radius: 0.4rem; }
+.private-preview-options label:has(:checked) { border-color: var(--orb-gold); background: var(--dark-panel); }
+.private-preview-options input { flex: 0 0 1rem; width: 1rem; min-height: 1rem; padding: 0; margin-block-start: 0.15rem; accent-color: var(--orb-gold); }
+.private-preview-options small { display: block; margin-block-start: 0.2rem; color: var(--ink-muted); }
+.private-preview [data-preview-status]:not(:empty) { padding-block: 0.55rem; }
+@media (max-width: 760px) {
+  .private-preview-layout { grid-template-columns: minmax(0, 1fr); }
+  .private-preview-progress { border-inline-start: 0; border-block-start: 1px solid var(--line); }
+}
+@media (max-width: 440px) {
+  .private-preview-options { grid-template-columns: minmax(0, 1fr); }
+}
 @media (min-width: 900px) and (max-width: 1080px) {
   .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-layout { grid-template-columns: minmax(0, 1fr) minmax(12rem, 25%); }
   .mission-atlas:has([data-map-footer]:not([hidden])) .mission-atlas-detail { border-inline-start: 1px solid var(--atlas-line); border-block-start: 0; }

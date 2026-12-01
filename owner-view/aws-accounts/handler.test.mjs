@@ -551,6 +551,38 @@ test("the versioned registry derives its actor from the session and validates in
   ]);
 });
 
+test("private Preview registration uses the existing scoped registry and rejects connection and production fields", async () => {
+  const writes = [];
+  const { handle, register } = fixture({ records: {
+    async registryRegisterPrivatePreview(actor, org, project, app) {
+      writes.push({ actor, org, project, app });
+      if (org !== ids[0]) return null;
+      return { id: app.id, privatePreview: { blueprint: "hosted-private-preview-v1", environment: "preview" } };
+    }
+  } });
+  await register(allowedEmails[0]);
+  const path = org => `/api/cloud/v1/organizations/${org}/projects/company/applications`;
+  const preview = { id: "solo", name: "Solo", kind: "application",
+    environment: "preview", blueprint: "hosted-private-preview-v1" };
+  const post = (body, options = {}, org = ids[0]) => handle({
+    ...event("POST", "", { token: tokens[0], body, ...options }), rawPath: path(org)
+  });
+  assert.equal((await post(preview, { token: undefined })).statusCode, 401);
+  assert.equal((await post(preview, { from: "https://other.example.test" })).statusCode, 403);
+  for (const invalid of [{ environment: "production" }, { blueprint: "internal" },
+    { kind: "service" }, { sourceRepository: "owner/repo" }, { actor: "other" }]) {
+    assert.equal((await post({ ...preview, ...invalid })).statusCode, 400);
+  }
+  assert.equal(writes.length, 0);
+  assert.equal((await post(preview, {}, "f7a0b9ec-2fce-475b-840e-825ea9978a80")).statusCode, 404);
+  const result = await post(preview);
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.headers["cache-control"], "no-store");
+  assert.deepEqual(writes.at(-1), { actor: "actor-0", org: ids[0], project: "company",
+    app: { id: "solo", name: "Solo", kind: "application", repository: "", environment: "preview" } });
+  assert.equal(JSON.parse(result.body).privatePreview.blueprint, "hosted-private-preview-v1");
+});
+
 test("the developer capability reference is versioned, no-store, and session-gated", async () => {
   const developerPath = "/api/cloud/v1/developer/capabilities";
   for (const observation of [undefined, { releasesAvailable: false }, { releasesAvailable: true }]) {
