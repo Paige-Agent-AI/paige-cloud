@@ -33,7 +33,9 @@ def main(source):
     script = re.sub(r'''\+\(j===0\?'<a href="'\+evidenceLink.*?\)''', "", script)
     script = re.sub(r'''<a href="'\+evidenceLink\+'.*?Registry receipt</a>''',
                     '<span class="receipt-link">Sample registry</span>', script)
-    script = script.replace("paige-reference-access-fixtures", "paige-public-experience-access-v1")
+    script = re.sub(r'^const accessFixtureStorageKey=.*;',
+                    'const accessFixtureStorageKey="paige-public-experience-access-v1-"+(Object.hasOwn(consumerWalkthroughs,requestedWalkthrough)?firstWalkthroughKey:"workspace");',
+                    script, flags=re.M)
     script = script.replace("Signed-in inventory", "Sample inventory")
     script = re.sub(r"November 30 source audit · [^\"\n]+", "Sample service contract", script)
 
@@ -55,6 +57,10 @@ def main(source):
     script = script.replace('button("All 23 destinations","search","commands"', 'button("Search destinations","search","commands"')
     script = re.sub(r'^    button\("Design system"[^\n]+\+\'\</div></aside>\';$', "    '</div></aside>';", script, flags=re.M)
     script = re.sub(r'''button\("Design system","file","page",\{value:"foundation",key:"nav-foundation".*?\+jButton\(''', 'jButton(', script)
+    script = script.replace('jButton("Product &amp; onboarding","cloud","open","product",{key:"nav-product",disabled:protect()})',
+                            '\'<a class="btn" href="?walkthrough=solo#product-reference">Solo walkthrough</a>\'')
+    script = script.replace('button("Account entry","lock","access-start",{key:"nav-account-design",value:"email"})',
+                            '\'<a class="btn" href="?walkthrough=solo#account-reference">Sample account access</a>\'')
     script = script.replace('+button("Reference controls","file","review",{key:"nav-review"})', '')
     script = script.replace('Design reference · ', 'Sample data · ')
     script = script.replace('beyond the cited receipt.', 'beyond the sample fixtures.')

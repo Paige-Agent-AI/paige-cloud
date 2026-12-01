@@ -63,7 +63,7 @@ const consumerWalkthroughs=Object.freeze({
 const requestedWalkthrough=new URLSearchParams(location.search).get("walkthrough");
 const firstWalkthroughKey=Object.hasOwn(consumerWalkthroughs,requestedWalkthrough)?requestedWalkthrough:"solo";
 const firstWalkthrough=consumerWalkthroughs[firstWalkthroughKey];
-const accessFixtureStorageKey="paige-public-experience-access-v1"+(firstWalkthroughKey==="solo"?"":"-"+firstWalkthroughKey);
+const accessFixtureStorageKey="paige-public-experience-access-v1-"+(Object.hasOwn(consumerWalkthroughs,requestedWalkthrough)?firstWalkthroughKey:"workspace");
 function readAccessFixture(){
   try{return JSON.parse(sessionStorage.getItem(accessFixtureStorageKey))||{};}
   catch{return {};}
@@ -7755,7 +7755,7 @@ function showNav(trigger,commandMode){
     return '<div class="dialog-list" id="dest-list">'+destinations.map(d=>navLink(d.id,d.name,d.glyph,d.unavailable,true)).join("")+'</div>';
   }
   const toolbar=commandMode?'<label class="sr" for="command-query">Search destinations</label><input id="command-query" class="field" type="search" placeholder="Find a destination…">':"";
-  showDialog(commandMode?"Commands":"Workspace navigation",toolbar+'<div class="dialog-actions nav-reference-links">'+jButton("Product &amp; onboarding","cloud","open","product",{key:"nav-product",disabled:protect()})+(!protect()?'<a class="btn" href="?walkthrough=ask-paige#product-reference">Ask PAIGE walkthrough</a><a class="btn" href="?walkthrough=folio#product-reference">PAIGE Folio walkthrough</a>':"")+button("Switch workspace","grid","switcher",{key:"nav-switch"})+button("Account entry","lock","access-start",{key:"nav-account-design",value:"email"})+'</div>'+navBody(),trigger,commandMode?"#command-query":null);
+  showDialog(commandMode?"Commands":"Workspace navigation",toolbar+'<div class="dialog-actions nav-reference-links">'+'<a class="btn" href="?walkthrough=solo#product-reference">Solo walkthrough</a>'+(!protect()?'<a class="btn" href="?walkthrough=ask-paige#product-reference">Ask PAIGE walkthrough</a><a class="btn" href="?walkthrough=folio#product-reference">PAIGE Folio walkthrough</a>':"")+button("Switch workspace","grid","switcher",{key:"nav-switch"})+'<a class="btn" href="?walkthrough=solo#account-reference">Sample account access</a>'+'</div>'+navBody(),trigger,commandMode?"#command-query":null);
 }
 function review(trigger){
   showDialog("Sample data", evidenceCard(), trigger);
