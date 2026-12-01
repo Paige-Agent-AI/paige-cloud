@@ -2042,7 +2042,8 @@ function setDeveloperScope(scope) {
 
 async function loadDeveloperReference() {
   const revision = ++developerRevision;
-  const current = () => !workspaceClosed && revision === developerRevision && !developerPage.hidden;
+  const routeHash = location.hash;
+  const current = () => !workspaceClosed && revision === developerRevision && routeHash === location.hash && !developerPage.hidden;
   developerOperations.replaceChildren();
   developerRetry.hidden = true;
   developerStatus.textContent = "Loading API reference…";
