@@ -253,6 +253,10 @@ const developerLink = find("[data-developer-link]");
 const developerStatus = find("[data-developer-status]");
 const developerOperations = find("[data-developer-operations]");
 const developerRetry = find("[data-developer-retry]");
+const developerProjects = developerPage?.querySelector('a[href="#projects"]');
+const developerDeployments = developerPage?.querySelector('a[href="#deployments"]');
+const developerBack = developerPage && commandElement("a", "mission-link");
+if (developerBack) developerPage.querySelector(".developer-intro")?.after(developerBack);
 const developerReady = developerPage && developerLink && missionViewsReady && getComputedStyle(workspace)
   .getPropertyValue("--mission-developer-reference").trim() === "1";
 let developerRevision = 0;
@@ -808,13 +812,36 @@ function projectWorkspaceHash(organization, project, section = "overview") {
   return catalogReady && section !== "overview" ? `${root}/${section}` : root;
 }
 
-function projectWorkspaceRoute() {
-  if (!focusedProjectsReady) return null;
-  const [path, query] = location.hash.split(/\?(.*)/s);
+function readCompanyRoute(hash) {
+  const [path, query] = hash.split(/\?(.*)/s);
   const match = path.match(/^#projects\/([a-f0-9-]{36})\/([a-z0-9][a-z0-9-]{0,47})(?:\/([a-z-]+))?$/);
   if (!match) return null;
-  const section = match[3] ?? "overview";
-  const recognized = (catalogReady && Object.hasOwn(companySections, section)) ||
+  return { organization: match[1], project: match[2], section: match[3] ?? "overview",
+    registeredTarget: query === undefined ? null : new URLSearchParams(query) };
+}
+
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability"];
+
+function companyReturn(hash, allowDeveloper = false) {
+  const scope = typeof hash === "string" && readCompanyRoute(hash);
+  if (!scope || !(Object.hasOwn(companySections, scope.section) || scope.section === "preview-setup" ||
+      (!["organization", "account", "projects"].includes(scope.section) && missionCatalog.some(group => group.some(([route]) => route === scope.section))))) return null;
+  const query = scope.registeredTarget;
+  if (query && allowDeveloper && scope.section === "developer") {
+    const origin = query.size === 1 && companyReturn(query.get("return"));
+    if (!origin || origin.section === "developer" || origin.organization !== scope.organization || origin.project !== scope.project) return null;
+  } else if (query && (!resourceTargetSections.includes(scope.section) ||
+      [...query].some(([key, value]) => !["application", "environment"].includes(key) ||
+        !/^[a-z0-9][a-z0-9-]{0,47}$/.test(value) || query.getAll(key).length !== 1))) return null;
+  return scope;
+}
+
+function projectWorkspaceRoute() {
+  if (!focusedProjectsReady) return null;
+  const scope = readCompanyRoute(location.hash);
+  if (!scope) return null;
+  const { section, registeredTarget } = scope;
+  const recognized = section === "overview" || (catalogReady && Object.hasOwn(companySections, section)) ||
     (catalogReady && privatePreviewPanel && section === "preview-setup") ||
     (topologyReady && companySectionForRoute(section) === section);
   const scopedSections = registryWorkbenchReady
@@ -822,9 +849,9 @@ function projectWorkspaceRoute() {
     : ["repositories", "deployments", "infrastructure"];
   if (configurationWorkbenchReady) scopedSections.push("configuration");
   if (serviceWorkbenchReady) scopedSections.push("observability");
-  if ((match[3] && !recognized) || (query !== undefined && !scopedSections.includes(section))) return null;
-  return { organization: match[1], project: match[2], section,
-    registeredTarget: query === undefined ? null : new URLSearchParams(query) };
+  if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
+  if (!recognized || (registeredTarget && !scopedSections.includes(section))) return null;
+  return scope;
 }
 
 function showCompanyDashboard(scope, status = "") {
@@ -843,8 +870,20 @@ function showCompanyDashboard(scope, status = "") {
 function companySectionForRoute(route) {
   if (route === "projects") return "applications";
   if (Object.hasOwn(companySections, route)) return route;
+  if (route === "developer" && serviceWorkbenchReady && developerReady) return route;
   if (topologyReady && (["deployments", "infrastructure", "configuration", "observability"].includes(route) ||
       (unavailablePages.has(route) && (serviceWorkbenchReady || !["security", "workspaces"].includes(route))))) return route;
+}
+
+function scopeNavigationHref(route, scope) {
+  if (route === "account") return scope && companyReturn(location.hash, true)
+    ? `/account#${new URLSearchParams({ return: location.hash })}` : "/account";
+  const section = companySectionForRoute(route);
+  if (!scope || !section) return `#${route}`;
+  const destination = projectWorkspaceHash(scope.organization, scope.project, section);
+  if (section !== "developer") return destination;
+  if (scope.section === "developer") return location.hash;
+  return companyReturn(location.hash) ? `${destination}?${new URLSearchParams({ return: location.hash })}` : destination;
 }
 
 function companySectionLabel(section) {
@@ -1858,13 +1897,13 @@ if (catalogReady) {
   const pageLink = (route, label) => {
     const link = document.createElement("a");
     const scope = projectWorkspaceRoute();
-    const section = companySectionForRoute(route);
-    link.href = scope && section ? projectWorkspaceHash(scope.organization, scope.project, section) : route === "account" ? "/account" : `#${route}`;
+    const authorized = scope?.project === activeProject.value && scope.organization === organizationControl.value;
+    link.href = scopeNavigationHref(route, authorized ? scope : null);
     link.textContent = label;
     return link;
   };
   const groups = [...missionNavigation.querySelectorAll(".mission-nav-group")];
-  const sharedRoutes = ["organization", "developer", "account"];
+  const sharedRoutes = developerReady ? ["organization", "account"] : ["organization", "developer", "account"];
   const sharedGroup = serviceWorkbenchReady ? commandElement("div", "mission-nav-group") : null;
   if (sharedGroup) {
     sharedGroup.setAttribute("role", "group");
@@ -1881,7 +1920,8 @@ if (catalogReady) {
       const existing = [...missionNavigation.querySelectorAll("a")].find(link => link.hash === `#${route}` ||
         (route === "account" && link.getAttribute("href") === "/account"));
       const link = existing ?? pageLink(route, label);
-      if (route !== "account") link.dataset.missionRoute = route;
+      if (route === "account") link.dataset.missionAccount = "";
+      else link.dataset.missionRoute = route;
       link.textContent = label;
       const destination = sharedGroup && sharedRoutes.includes(route) ? sharedGroup : group;
       destination.append(link);
@@ -1972,6 +2012,32 @@ function renderDeveloperCatalog(result) {
   grid.append(contract, identity);
   item.append(commandElement("h3", "", "Private operation catalog"), operations, grid);
   return item;
+}
+
+function setDeveloperScope(scope) {
+  if (!developerBack || !developerProjects || !developerDeployments) return;
+  const query = scope?.registeredTarget;
+  const origin = query?.size === 1 && companyReturn(query.get("return"));
+  const sameCompany = origin && origin.section !== "developer" && origin.organization === scope.organization && origin.project === scope.project;
+  developerBack.hidden = !scope;
+  if (!scope) {
+    developerBack.removeAttribute("href");
+    developerBack.textContent = "";
+    developerProjects.href = "#projects";
+    developerDeployments.href = "#deployments";
+    return;
+  }
+  const applications = projectWorkspaceHash(scope.organization, scope.project, "applications");
+  const deployments = projectWorkspaceHash(scope.organization, scope.project, "deployments");
+  const target = sameCompany ? origin.registeredTarget : null;
+  const application = target?.get("application");
+  const environment = target?.get("environment");
+  developerProjects.href = application ? `${applications}?${new URLSearchParams({ application })}` : applications;
+  developerDeployments.href = application && environment
+    ? `${deployments}?${new URLSearchParams({ application, environment })}` : deployments;
+  developerBack.href = sameCompany ? query.get("return") : applications;
+  const label = sameCompany && origin.section !== "overview" ? companySectionLabel(origin.section) : null;
+  developerBack.textContent = label ? `Back to ${label}` : sameCompany ? "Back to company overview" : "Back to applications";
 }
 
 async function loadDeveloperReference() {
@@ -2246,10 +2312,12 @@ function renderMissionRoute(moveFocus = false) {
     ? (["overview", "preview-setup"].includes(targetProject.section) ? "Applications" : companySectionLabel(targetProject.section))
     : view === "overview" ? "Projects" : registryWorkbenchReady && view === "projects" ? "Company registry" : "Project scope";
   if (projectBack) projectBack.hidden = !targetProject;
+  const accountLink = find("[data-mission-account]");
+  if (accountLink) accountLink.href = "/account";
   for (const link of document.querySelectorAll("[data-mission-route]")) {
     const route = link.dataset.missionRoute;
     const section = catalogReady && companySectionForRoute(route);
-    if (section) link.href = targetProject ? projectWorkspaceHash(targetProject.organization, targetProject.project, section) : `#${route}`;
+    if (section) link.href = scopeNavigationHref(route, targetProject);
     const current = targetProject ? (catalogReady
       ? section === (targetProject.section === "preview-setup" ? "applications" : targetProject.section) : route === "projects") : route === view;
     if (current) link.setAttribute("aria-current", "page");
@@ -2257,6 +2325,7 @@ function renderMissionRoute(moveFocus = false) {
   }
   if (developerReady) {
     developerPage.hidden = view !== "developer";
+    setDeveloperScope(null);
     if (view === "developer") void loadDeveloperReference();
     else {
       developerRevision++;
@@ -4600,8 +4669,18 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         : focused.section === "preview-setup" ? "First application" : companySectionLabel(focused.section) ?? project.name;
       if (topologyReady) find("[data-mission-scope]").textContent = `${selected.name} / ${project.name}`;
       document.title = `${project.name} · PAIGE Cloud`;
+      const accountLink = find("[data-mission-account]");
+      if (accountLink) accountLink.href = scopeNavigationHref("account", focused);
       showCompanyDashboard(focused, "Checking registered applications and environments…");
       projectStatus.textContent = "";
+      if (focused.section === "developer") {
+        companyStatus.textContent = "";
+        find("#projects").hidden = true;
+        setDeveloperScope(focused);
+        developerPage.hidden = false;
+        void loadDeveloperReference();
+        return;
+      }
       if (focused.section === "preview-setup") {
         companyStatus.textContent = "";
         if (project.role !== "owner") {
@@ -4795,7 +4874,15 @@ async function showProfile() {
     grid.append(identity, sessions);
   }
   profile.hidden = false;
-  find("[data-workspace-link]").hidden = false;
+  const workspaceLink = find("[data-workspace-link]");
+  const options = new URLSearchParams(location.hash.slice(1));
+  const hash = options.size === 1 ? options.get("return") : null;
+  const origin = companyReturn(hash, true);
+  if (origin && account.organizations.some(organization => organization.id === origin.organization)) {
+    workspaceLink.href = `/mission-control${hash}`;
+    workspaceLink.textContent = "Return to company workspace";
+  }
+  workspaceLink.hidden = false;
   status.textContent = "";
 }
 
