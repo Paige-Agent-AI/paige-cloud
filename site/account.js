@@ -473,8 +473,8 @@ function showCommercialNavigation(view, scope) {
   for (const { route, routes, menu } of commercial.families) menu.open = current === route || routes.includes(current);
 }
 function showCommercialFamily(panel, heading, message, family, organization, project, selection) {
-  const [title, description, routes] = family;
-  heading.textContent = title;
+  const [, description, routes] = family;
+  heading.textContent = "Workbenches";
   message.textContent = description;
   const list = commandElement("div", "service-workbench commercial-service-list");
   if (organization) {
@@ -958,7 +958,7 @@ function syncDashboardMapTools() {
 }
 const missionViews = {
   overview: [commercialReady ? "Organization Headquarters" : "Mission Control", ""],
-  ...(commercialReady && Object.fromEntries([...commercialFamilies].map(([route, [title, description]]) => [route, [title, description]]))),
+  ...(commercialReady && Object.fromEntries([...commercialFamilies].map(([route, [title]]) => [route, [title, ""]]))),
   ...(commandReady && { organization: ["Organizations & members", accessWorkbenchReady ? "" : "Manage organization details. Member administration is unavailable in this workspace."] }),
   projects: ["Projects", ""],
   infrastructure: ["Infrastructure", "Open a project to inspect a registered workload. Health is checked on demand for its bound environment."],
