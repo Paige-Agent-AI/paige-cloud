@@ -959,9 +959,9 @@
   --ic-territory: polygon(20% 0, 80% 0, 100% 50%, 80% 100%, 20% 100%, 0 50%);
 }
 .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) .mission-atlas-board {
-  block-size: clamp(17.5rem, 39dvh, 27rem);
-  grid-template: repeat(4, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr));
-  gap: 0.25rem 1.25rem;
+  grid-template: repeat(4, max-content) / repeat(3, minmax(0, 1fr));
+  align-content: start;
+  gap: 0.625rem 1.25rem;
   padding: clamp(0.75rem, 1.9vw, 1.55rem);
 }
 .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) :is(.mission-atlas-projects, .ic-company-tiles) {
@@ -1100,7 +1100,7 @@
   .ic-summary div:nth-child(n+3) { border-block-start: 1px solid var(--line); }
   .ic-switcher .ic-company-options { grid-template-columns: minmax(0, 1fr); }
   .intelligent-command .mission-atlas-header { gap: 0.5rem; }
-  .intelligent-command .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) .mission-atlas-board { gap: 0.25rem; padding: 0.55rem; }
+  .intelligent-command .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) .mission-atlas-board { column-gap: 0.25rem; padding: 0.55rem; }
   .intelligent-command .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) :is([data-atlas-node] strong, .ic-company-hub strong, .mission-atlas-hub strong) { font-size: 0.72rem; }
   .intelligent-command .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]) :is([data-atlas-node] small, .ic-company-hub small, .mission-atlas-hub span) { font-size: 0.62rem; }
 }
