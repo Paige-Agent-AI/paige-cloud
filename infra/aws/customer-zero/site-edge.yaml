@@ -23,10 +23,16 @@ Parameters:
     Default: ''
     AllowedPattern: '(arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]+)?'
     Description: ACM certificate for paigecloud.tech and www.paigecloud.tech. Blank retains the existing evaluator hostname.
+  WebsiteReleaseRevision:
+    Type: String
+    Default: ''
+    AllowedPattern: '([0-9a-f]{40})?'
+    Description: Exact Git commit identifying the verified website asset prefix. Blank uses the existing bucket root.
 
 Conditions:
   RouteGovernedAccess: !Equals [!Ref SiteAccessMode, route-governed]
   PublicDomain: !Not [!Equals [!Ref PublicCertificateArn, '']]
+  VersionedWebsite: !Not [!Equals [!Ref WebsiteReleaseRevision, '']]
 
 Resources:
   Website:
@@ -232,7 +238,7 @@ Resources:
     Metadata:
       com.aws.cloudformation.Context:
         why: Serve the public site and account entry on the canonical PAIGE Cloud domain.
-        must: Keep the private origins and uncached account behavior. Validate the exact account origin before cutover.
+        must: Keep the private origins and uncached account behavior. Select a complete immutable website release and validate the exact account origin before cutover.
     Properties:
       DistributionConfig:
         Enabled: true
@@ -243,6 +249,7 @@ Resources:
         Origins:
           - Id: website
             DomainName: !GetAtt Website.RegionalDomainName
+            OriginPath: !If [VersionedWebsite, !Sub '/releases/${WebsiteReleaseRevision}', !Ref AWS::NoValue]
             OriginAccessControlId: !Ref WebsiteAccess
             S3OriginConfig:
               OriginAccessIdentity: ''
@@ -315,3 +322,5 @@ Outputs:
     Value: !If [PublicDomain, 'https://paigecloud.tech', !Sub 'https://${Edge.DomainName}']
   WebsiteBucket:
     Value: !Ref Website
+  WebsiteRelease:
+    Value: !If [VersionedWebsite, !Ref WebsiteReleaseRevision, bucket-root]
