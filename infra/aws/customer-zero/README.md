@@ -98,6 +98,14 @@ The six projects were created through the signed-in Mission Control form and per
 
 Use the listed browser APIs with the existing account session from Mission Control. Workloads use their own qualified service identities when one is available for the target contract. The existing private IAM-only inspection is a workload example. Customer service account issuance, public SDK/CLI, MCP connections, event subscriptions and per-application usage views need their own governed qualification. See the [ecosystem integration architecture](../../../docs/02-architecture.md#ecosystem-service-integration).
 
+#### Private static Preview delivery
+
+Use the existing project registry to register the hosted private Preview target. The opt-in account configuration binds a single exact `organization/project/application/preview` and named current Cloud accounts. Grants expire, are limited to `metadata`, `content`, `publish` or `rollback`, and still require current project access. Configure the initial reviewed artifact digests and byte counts with the publisher grant. Reviewer access uses separate `content` grants. Account startup keeps other routes available if the scoped configuration is invalid.
+
+In Deployments, select the authorized application and Preview. The publisher reviews a standalone HTML artifact (up to 256 KiB), confirms its checksum and inspects the serving receipt. Reviewers sign in with their granted account before opening the private link. For rollback the publisher selects a previously verified release in the same target. Retries use the same operation ID and compare against the last observed operation. The pilot bounds recorded operations and reserves part of that capacity for rollbacks.
+
+The edge keeps Preview delivery disabled until the Accounts runtime and association are ready. The private artifact uses the existing versioned artifact bucket. It is never written to the public website bucket or the public `/experience/` route. The protected response is uncached and renders without the Cloud console origin, provider access, or browser storage. Validate exact bytes, native browser rendering, named reviewer access, anonymous and foreign-scope denial, and the publish/update/rollback sequence before treating a Preview as qualified. Keep `private-preview-release.mjs` and `private-preview-storage.mjs` in the packaged account runtime.
+
 ### Private workload configuration
 
 The configuration API uses the existing same-origin, verified Cloud account session and the exact registered organization, project, application and environment. A currently granted project member can read. An active project owner can write. The server derives the account identity from the session. The `005-workload-configuration.sql` migration creates immutable revisions with a restricted function-only runtime boundary and records the submitting account and save time.

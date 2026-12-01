@@ -17,11 +17,14 @@ import {
   SignUpCommand
 } from "@aws-sdk/client-cognito-identity-provider";
 import { ExecuteStatementCommand, RDSDataClient } from "@aws-sdk/client-rds-data";
+import { S3Client } from "@aws-sdk/client-s3";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { FetchError, JwksValidationError, JwtBaseError } from "aws-jwt-verify/error";
 import { createAccountHandler } from "./handler.mjs";
 import { createPasswordSignIn } from "./cognito-sign-in.mjs";
 import { createWorkloadObservation, parseInspectionScope, parseInspectionRecoveryPoint } from "./workload-observation.mjs";
+import { createPrivatePreviewRelease, parsePrivatePreviewGrants } from "./private-preview-release.mjs";
+import { privatePreviewStorage } from "./private-preview-storage.mjs";
 
 function createCognitoIdentity({ userPoolId, clientId }) {
   const cognito = new CognitoIdentityProviderClient({});
@@ -279,6 +282,20 @@ if (CLOUD_INSPECTION_ALIAS) {
   });
 }
 
+const { CLOUD_PREVIEW_TARGET, CLOUD_PREVIEW_GRANTS, CLOUD_PREVIEW_BUCKET } = process.env;
+let privatePreviewRelease;
+if (CLOUD_PREVIEW_TARGET) {
+  try {
+    if (!CLOUD_PREVIEW_BUCKET) throw new Error("Private Preview bucket is required");
+    privatePreviewRelease = createPrivatePreviewRelease({
+      grants: parsePrivatePreviewGrants(CLOUD_PREVIEW_TARGET, CLOUD_PREVIEW_GRANTS),
+      store: privatePreviewStorage(new S3Client({}), CLOUD_PREVIEW_BUCKET)
+    });
+  } catch {
+    console.error("Private Preview is disabled because its configuration could not be validated");
+  }
+}
+
 export const handler = createAccountHandler({
   origin: CLOUD_SITE_ORIGIN,
   edgeKey: CLOUD_EDGE_KEY,
@@ -289,5 +306,6 @@ export const handler = createAccountHandler({
     userPoolId: COGNITO_USER_POOL_ID, clientId: COGNITO_CLIENT_ID
   }),
   records,
-  workloadObservation
+  workloadObservation,
+  privatePreviewRelease
 });

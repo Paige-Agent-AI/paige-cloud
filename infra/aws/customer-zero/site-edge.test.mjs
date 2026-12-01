@@ -41,12 +41,29 @@ test("sample responses have their own policy and cannot send form or network req
   assert.doesNotMatch(template.split("  BrowserSecurity:\n")[1].split("  ExperienceSecurity:")[0], /'unsafe-inline'/);
 });
 
-function handler(mode, certificate = "") {
+function handler(mode, certificate = "", privatePreview = "false") {
   const functionCode = code.replaceAll("${EvaluatorIp}", evaluatorIp)
     .replaceAll("${SiteAccessMode}", mode)
-    .replaceAll("${PublicCertificateArn}", certificate);
+    .replaceAll("${PublicCertificateArn}", certificate)
+    .replaceAll("${PrivatePreviewDelivery}", privatePreview);
   return runInNewContext(functionCode + "\nhandler");
 }
+
+test("private Preview is opt-in and routes only the exact authenticated surface", () => {
+  const path = `${registry}/platform/applications/design/environments/preview/private-preview`;
+  const ip = externalIps[0];
+  assert.equal(request(handler("route-governed"), ip, path, "GET", "a.b.c").statusCode, 404);
+  const enabled = handler("route-governed", "", "true");
+  assert.equal(request(enabled, ip, path + "/content").statusCode, 401);
+  assert.equal(request(enabled, ip, path, "POST", "a.b.c").uri, path);
+  assert.equal(request(enabled, ip, path + "/content", "GET", "a.b.c").uri, path + "/content");
+  assert.equal(request(enabled, ip, path + "/content", "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(enabled, ip, path.replace("/environments/preview/", "/environments/production/"), "GET", "a.b.c").statusCode, 404);
+  const contentPolicy = template.split("  PrivatePreviewSecurity:\n")[1].split("\n  Edge:")[0];
+  assert.match(contentPolicy, /sandbox allow-scripts; default-src 'none'/);
+  assert.doesNotMatch(contentPolicy, /allow-same-origin|allow-forms/);
+  assert.match(template, /PathPattern: .*private-preview\/content\n\s+TargetOriginId: accounts/);
+});
 
 function request(fn, ip, uri, method = "GET", token, host = "paigecloud.tech", querystring = {}) {
   return fn({ viewer: { ip }, request: { uri, method,
