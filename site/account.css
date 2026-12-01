@@ -844,7 +844,7 @@
   .mission-company-topology h3 { min-height: 2rem; font-size: 0.63rem; }
   .mission-company-topology strong { font-size: 0.76rem; }
   .mission-command-room .mission-map-minimap { display: none; }
-  .mission-surface:has(.mission-command-room [data-command-setup]:not([hidden])) .mission-assistant-launch:not([hidden]) { display: none; }
+  .mission-surface:has(.mission-command-room:not(.intelligent-command) [data-command-setup]:not([hidden])) .mission-assistant-launch:not([hidden]) { display: none; }
 }
 
 /* The authenticated dashboard shares the Intelligent Command reference palette. */
@@ -959,7 +959,8 @@
   --ic-territory: polygon(20% 0, 80% 0, 100% 50%, 80% 100%, 20% 100%, 0 50%);
 }
 .mission-atlas[data-ic-view="atlas"]:not([data-ic-large]):not(.mission-environment-map) .mission-atlas-board {
-  grid-template: repeat(4, minmax(3.45rem, 1fr)) / repeat(3, minmax(0, 1fr));
+  block-size: clamp(17.5rem, 39dvh, 27rem);
+  grid-template: repeat(4, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr));
   gap: 0.25rem 1.25rem;
   padding: clamp(0.75rem, 1.9vw, 1.55rem);
 }

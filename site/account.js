@@ -372,6 +372,10 @@ function renderDashboardSummary({ company, applications, environments, organizat
   if (!dashboard) return;
   const overview = workspace.dataset.missionView === "overview" || workspace.dataset.companyView === "overview";
   dashboard.summary.hidden = !overview || !organization;
+  if (!organization) {
+    dashboard.summary.replaceChildren();
+    return;
+  }
   const reviews = [...mapObservations.values()];
   const observed = reviews.length ? `${reviews.length} checked` : "Unobserved";
   const facts = company
@@ -1823,7 +1827,7 @@ function renderMissionRoute(moveFocus = false) {
   legacyAtlasNavigation = undefined;
   const [label, description] = targetProject ? ["Company dashboard", ""] : missionViews[view];
   workspace.dataset.missionView = view;
-  if (dashboard && view !== "overview" && targetProject?.section !== "overview") dashboard.summary.hidden = true;
+  if (dashboard) dashboard.summary.hidden = !dashboard.summary.childElementCount || (view !== "overview" && targetProject?.section !== "overview");
   if (catalogReady) {
     workspace.dataset.companyView = targetProject?.section ?? "";
     companyDirectory.hidden = view !== "overview" || !find("[data-company-directory-list]").children.length;
@@ -3139,6 +3143,9 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
             [...activeProject.options].find(option => option.value === project.id)?.remove();
             activeProject.value = "";
             activeProject.disabled = activeProject.options.length < 2;
+            refreshDashboardScope();
+            if (dashboard?.presence.open) dashboard.presence.close();
+            resetDashboardInspector();
             clearCommandActivity();
             showEnvironmentChoices();
             paintAtlas();
