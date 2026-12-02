@@ -472,11 +472,11 @@ function showCommercialNavigation(view, scope) {
   else commercial.headquarters.removeAttribute("aria-current");
   for (const { route, routes, menu } of commercial.families) menu.open = current === route || routes.includes(current);
 }
-function addScopedServiceRecordCheck(item, serviceId, scope) {
+function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, signIn, retry, render}) {
   const base = "/api/cloud/v1/organizations/" + encodeURIComponent(scope.organization) +
     "/projects/" + encodeURIComponent(scope.project) + "/applications/" + encodeURIComponent(scope.application) +
     "/environments/" + encodeURIComponent(scope.environment);
-  const button = commandElement("button", "plain-button", "Check service record");
+  const button = commandElement("button", "plain-button", label);
   button.type = "button";
   const status = commandElement("p");
   status.setAttribute("role", "status");
@@ -485,34 +485,71 @@ function addScopedServiceRecordCheck(item, serviceId, scope) {
     const current = () => !workspaceClosed && item.isConnected && location.hash === route;
     if (button.getAttribute("aria-disabled") === "true") return;
     button.setAttribute("aria-disabled", "true");
-    status.textContent = "Checking this environment…";
+    status.textContent = waiting;
     try {
-      const catalog = await requestJson(base + "/services", "GET");
+      const result = await requestJson(base + path, "GET");
       if (!current()) return;
-      if (catalog?.schema !== "paige.cloud.environment-service-catalog.v1" ||
-          !Object.entries(scope).every(([key, value]) => catalog.scope?.[key] === value) ||
-          !Array.isArray(catalog.services)) throw new Error("Unexpected service scope");
-      const record = catalog.services.find(service => service?.id === serviceId)?.recordEvidence;
-      if (record?.state === "recorded" && typeof record.recordedAt === "string" &&
-          Number.isFinite(Date.parse(record.recordedAt))) {
-        const time = commandElement("time", "", new Date(record.recordedAt).toLocaleString());
-        time.dateTime = record.recordedAt;
-        status.replaceChildren("Record saved ", time, ".");
-      } else if (record?.state === "not_recorded") {
-        status.textContent = "No record is saved in this environment.";
-      } else {
-        status.textContent = "Record status is unknown.";
+      if (result?.schema !== schema || !Object.entries(scope).every(([key, value]) => result.scope?.[key] === value)) {
+        throw new Error("Unexpected service scope");
       }
+      render(status, result);
     } catch (error) {
       if (!current()) return;
-      status.textContent = error.status === 401 ? "Sign in again to check this record."
+      status.textContent = error.status === 401 ? signIn
         : error.status === 404 ? "Service evidence is unavailable in this environment."
-        : "Could not check the record. Try again.";
+        : error.status === 409 ? "The serving release changed. Check again."
+        : retry;
     } finally {
       if (current()) button.removeAttribute("aria-disabled");
     }
   });
   item.append(button, status);
+}
+
+function workbenchCheckTime(value) {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return null;
+  const time = commandElement("time", "", new Date(value).toLocaleString());
+  time.dateTime = value;
+  return time;
+}
+
+function addScopedServiceRecordCheck(item, serviceId, scope) {
+  addScopedWorkbenchCheck(item, scope, {
+    label: "Check service record", path: "/services", schema: "paige.cloud.environment-service-catalog.v1",
+    waiting: "Checking this environment…",
+    signIn: "Sign in again to check this record.", retry: "Could not check the record. Try again.",
+    render(status, catalog) {
+      if (!Array.isArray(catalog.services)) throw new Error("Unexpected service catalog");
+      const record = catalog.services.find(service => service?.id === serviceId)?.recordEvidence;
+      const time = workbenchCheckTime(record?.recordedAt);
+      if (record?.state === "recorded" && time) status.replaceChildren("Record saved ", time, ".");
+      else if (record?.state === "not_recorded") status.textContent = "No record is saved in this environment.";
+      else status.textContent = "Record status is unknown.";
+    }
+  });
+}
+
+function addPrivatePreviewCheck(item, scope) {
+  addScopedWorkbenchCheck(item, scope, {
+    label: "Check serving Preview", path: "/private-preview/check", schema: "paige.cloud.service-observation.v1",
+    waiting: "Verifying the serving Private Preview…",
+    signIn: "Sign in again to check Private Preview.", retry: "Could not verify Private Preview. Try again.",
+    render(status, observation) {
+      const time = workbenchCheckTime(observation.observedAt);
+      if (!time || observation.service !== "cloud.deployment" || observation.source !== "private_preview_serving_artifact") {
+        throw new Error("Unexpected Preview observation");
+      }
+      if (observation.state === "no_release") {
+        status.replaceChildren("No Private Preview release was serving at ", time, ".");
+      } else if (observation.state === "verified" &&
+          typeof observation.evidence?.sha256 === "string" && /^[a-f0-9]{64}$/.test(observation.evidence.sha256) &&
+          Number.isSafeInteger(observation.evidence.bytes) && observation.evidence.bytes > 0) {
+        status.replaceChildren("Serving Private Preview artifact verified at ", time, ".");
+      } else {
+        throw new Error("Unexpected Preview evidence");
+      }
+    }
+  });
 }
 
 function showCommercialFamily(panel, heading, message, family, organization, project, selection) {
@@ -533,11 +570,12 @@ function showCommercialFamily(panel, heading, message, family, organization, pro
     item.append(link, commandElement("p", "", unavailable ?? "Open the workbench to check availability and evidence in this scope."));
     const recordId = key === "repositories" ? "cloud.repository-binding"
       : key === "configuration" ? "cloud.configuration" : null;
-    if (recordId && organization && project && selection?.environment) {
-      addScopedServiceRecordCheck(item, recordId, {
-        organization: organization.id, project: project.id,
-        application: selection.application.id, environment: selection.environment
-      });
+    if (organization && project && selection?.environment) {
+      const scope = { organization: organization.id, project: project.id,
+        application: selection.application.id, environment: selection.environment };
+      if (recordId) addScopedServiceRecordCheck(item, recordId, scope);
+      if (key === "deployments" && scope.environment === "preview" &&
+          selection.application.privatePreviewActions?.includes("content")) addPrivatePreviewCheck(item, scope);
     }
     list.append(item);
   }

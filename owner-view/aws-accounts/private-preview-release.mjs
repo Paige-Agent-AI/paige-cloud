@@ -106,6 +106,16 @@ export function createPrivatePreviewRelease({ grants, store, clock = () => new D
     return Buffer.isBuffer(content) && content.length === bytes && digestOf(content) === digest ? content : null;
   }
 
+  function observe(scope, state, evidence) {
+    return { status: 200, result: {
+      schema: "paige.cloud.service-observation.v1",
+      service: "cloud.deployment",
+      source: "private_preview_serving_artifact",
+      scope, state, observedAt: clock().toISOString(),
+      ...(evidence && { evidence })
+    } };
+  }
+
   async function read(scope, mode, grant, submissionId) {
     const { state = emptyState() } = await store.readState(scope) ?? {};
     if (mode === "metadata") {
@@ -126,10 +136,17 @@ export function createPrivatePreviewRelease({ grants, store, clock = () => new D
       if (!entry || !["pending", "approved"].includes(submissionStatus(entry))) return failure(404, "not_found");
       release = entry.release;
     }
-    if (!release) return failure(404, "preview_unpublished");
+    if (!release) return mode === "observe" ? observe(scope, "no_release") : failure(404, "preview_unpublished");
     const content = await checkedArtifact(scope, release);
     if (entry && submissionStatus(entry) === "expired") return failure(404, "not_found");
     if (!content) return failure(503, "preview_integrity_unverified");
+    if (mode === "observe") {
+      const current = (await store.readState(scope))?.state?.serving;
+      if (current?.digest !== release.digest || current?.version !== release.version || current?.bytes !== release.bytes) {
+        return failure(409, "preview_changed");
+      }
+      return observe(scope, "verified", { sha256: release.digest, bytes: release.bytes });
+    }
     const document = previewDocument(content, release.digest);
     if (entry) document.headers["content-type"] = "text/plain; charset=utf-8";
     return { status: 200, document };
@@ -235,10 +252,10 @@ export function createPrivatePreviewRelease({ grants, store, clock = () => new D
       return grantFor(actor, scope, "account")?.actions ?? [];
     },
     async execute({ actor, scope, kind = "account", action, intent, submissionId, registeredApplications }) {
-      const grantAction = action === "review-content" ? "review" :
+      const grantAction = action === "observe" ? "content" : action === "review-content" ? "review" :
         action === "publish" && intent?.submissionId !== undefined ? "publish-reviewed" : action;
       if (action === "publish-reviewed" || !grantActions.includes(grantAction) ||
-          (kind === "agent" && ["submit", "review", "publish-reviewed"].includes(grantAction))) return failure(404, "not_found");
+          (kind === "agent" && (action === "observe" || ["submit", "review", "publish-reviewed"].includes(grantAction)))) return failure(404, "not_found");
       const fields = Object.hasOwn(writeFields, action) ? writeFields[action] : null;
       if (fields && (!intent || Object.keys(intent).some(key => key !== "action" && !fields.includes(key)))) {
         return failure(400, "invalid_preview_operation");

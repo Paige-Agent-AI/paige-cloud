@@ -133,6 +133,13 @@ test("private Preview is opt-in and routes only the exact authenticated surface"
   assert.equal(request(enabled, ip, path, "POST", "a.b.c").uri, path);
   assert.equal(request(enabled, ip, path + "/content", "GET", "a.b.c").uri, path + "/content");
   assert.equal(request(enabled, ip, path + "/content", "POST", "a.b.c").statusCode, 404);
+  const check = path + "/check";
+  assert.equal(request(handler("route-governed"), ip, check, "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(enabled, ip, check).statusCode, 401);
+  assert.equal(request(enabled, ip, check, "GET", "a.b.c").uri, check);
+  assert.equal(request(enabled, ip, check, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(enabled, ip, check, "HEAD", "a.b.c").statusCode, 404);
+  assert.equal(request(enabled, ip, check, "GET", undefined, "paigecloud.tech", {}, {"x-paige-preview-assertion": {value: "assertion"}}).statusCode, 401);
   assert.equal(request(enabled, ip, path.replace("/environments/preview/", "/environments/production/"), "GET", "a.b.c").statusCode, 404);
   const contentPolicy = template.split("  PrivatePreviewSecurity:\n")[1].split("\n  Edge:")[0];
   assert.match(contentPolicy, /sandbox allow-scripts; default-src 'none'/);

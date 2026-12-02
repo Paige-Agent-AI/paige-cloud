@@ -4,7 +4,7 @@ const projects = "/api/cloud/v1/organizations/{organization}/projects";
 const applications = projects + "/{project}/applications";
 const environment = applications + "/{application}/environments/{environment}";
 
-export function developerCapabilities(observation) {
+export function developerCapabilities(observation, privatePreviewAvailable) {
   const operations = [
     { id: "registry.projects.list", name: "List projects", method: "GET", path: projects,
       access: "Active organization membership and project grants" },
@@ -24,6 +24,11 @@ export function developerCapabilities(observation) {
       operations.push({ id: "workload.releases.read", name: "Read published versions", method: "POST", path: environment + "/published-releases",
         access: "Bound workload, scoped decision and inspection quota" });
     }
+  }
+  if (privatePreviewAvailable) {
+    operations.push({ id: "workload.preview.observation.read", name: "Verify the serving Private Preview", method: "GET",
+      path: applications + "/{application}/environments/preview/private-preview/check",
+      access: "Current account session, registered target, and scoped Private Preview content grant" });
   }
   return { schema: "paige.cloud.developer-capabilities.v1", authentication: "cloud-account-session", operations };
 }
