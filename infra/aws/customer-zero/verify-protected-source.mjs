@@ -1,0 +1,88 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const sha1 = /^[a-f0-9]{40}$/;
+const sha256 = /^[a-f0-9]{64}$/;
+const id = value => typeof value === "string" ? value
+  : Number.isSafeInteger(value) ? String(value) : "";
+const positive = /^[1-9][0-9]{0,19}$/;
+
+// Review pins and live observations must be collected independently by the
+// operator. This assembles provider facts for Rail. It does not grant admission.
+export function verifyProtectedSource({ approved, branch, ruleset, run, archive }) {
+  if (!approved || ![approved.repositoryId, approved.workflowRunId,
+    approved.rulesetId, approved.checkIntegrationId].every(value => positive.test(id(value))) ||
+      !/^[1-9][0-9]{0,8}$/.test(id(approved.runAttempt)) || !/^[1-9][0-9]{0,17}$/.test(id(approved.byteCount)) ||
+      ![approved.workflowCommit, approved.sourceCommit].every(value => typeof value === "string" && sha1.test(value)) ||
+      typeof approved.sha256 !== "string" || !sha256.test(approved.sha256) ||
+      typeof approved.ref !== "string" || !approved.ref.startsWith("refs/heads/") ||
+      approved.ref.length <= "refs/heads/".length ||
+      typeof approved.workflowPath !== "string" || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(approved.workflowPath) ||
+      typeof approved.bucket !== "string" || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(approved.bucket) ||
+      typeof approved.key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,767}$/.test(approved.key) ||
+      /(^|\/)\.\.?(\/|$)|\/\/|\/$/.test(approved.key) ||
+      typeof approved.versionId !== "string" || !/^[A-Za-z0-9._+=/-]{1,1024}$/.test(approved.versionId) ||
+      approved.versionId === "null" ||
+      typeof approved.checkContext !== "string" || !approved.checkContext) {
+    throw new Error("Exact reviewed producer and archive pins are required");
+  }
+
+  const rules = Array.isArray(branch?.rules) ? branch.rules.filter(
+    rule => id(rule?.ruleset_id) === id(approved.rulesetId)) : [];
+  const requiredCheck = rules.some(rule => rule.type === "required_status_checks" &&
+    rule.parameters?.strict_required_status_checks_policy === true &&
+    Array.isArray(rule.parameters.required_status_checks) &&
+    rule.parameters.required_status_checks.some(check =>
+      check?.context === approved.checkContext && id(check.integration_id) === id(approved.checkIntegrationId)));
+  if (id(branch?.repositoryId) !== id(approved.repositoryId) ||
+      branch.ref !== approved.ref || branch.head !== approved.workflowCommit || !requiredCheck ||
+      !["pull_request", "non_fast_forward", "deletion"].every(type => rules.some(rule => rule.type === type))) {
+    throw new Error("Effective branch protection or protected head differs from review");
+  }
+
+  if (id(ruleset?.id) !== id(approved.rulesetId) || ruleset.target !== "branch" ||
+      ruleset.enforcement !== "active" || !Array.isArray(ruleset.bypass_actors) ||
+      ruleset.bypass_actors.length !== 0) {
+    throw new Error("The active protected producer ruleset must explicitly have no bypass actors");
+  }
+
+  if (run?.event !== "push" || run.status !== "completed" || run.conclusion !== "success" ||
+      "refs/heads/" + run.head_branch !== approved.ref || run.path !== approved.workflowPath ||
+      run.head_sha !== approved.workflowCommit || id(run.id) !== id(approved.workflowRunId) ||
+      id(run.run_attempt) !== id(approved.runAttempt) ||
+      id(run.repository?.id) !== id(approved.repositoryId) ||
+      id(run.head_repository?.id) !== id(approved.repositoryId)) {
+    throw new Error("GitHub workflow attempt differs from the reviewed protected producer");
+  }
+
+  const object = archive?.head;
+  if (archive?.bucket !== approved.bucket || archive?.key !== approved.key ||
+      object?.VersionId !== approved.versionId || id(object?.ContentLength) !== id(approved.byteCount) ||
+      object?.ChecksumType !== "FULL_OBJECT" ||
+      object?.ChecksumSHA256 !== Buffer.from(approved.sha256, "hex").toString("base64") ||
+      !["AES256", "aws:kms", "aws:kms:dsse"].includes(object?.ServerSideEncryption)) {
+    throw new Error("Immutable S3 source version differs from the independently reviewed archive");
+  }
+
+  return {
+    state: "provider_evidence_verified",
+    sourceProof: {
+      repositoryId: id(approved.repositoryId), ref: approved.ref, workflowPath: approved.workflowPath,
+      workflowRunId: id(approved.workflowRunId), runAttempt: id(approved.runAttempt),
+      workflowCommit: approved.workflowCommit, sourceCommit: approved.sourceCommit,
+      bucket: approved.bucket, key: approved.key, versionId: approved.versionId,
+      byteCount: id(approved.byteCount), sha256: approved.sha256,
+    },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    if (process.argv.length !== 3) throw new Error("Provide one JSON file containing reviewed pins and provider readbacks");
+    console.log(JSON.stringify(verifyProtectedSource(JSON.parse(readFileSync(process.argv[2], "utf8")))));
+  } catch (error) {
+    console.error(`Protected source rejected: ${error instanceof SyntaxError ? "invalid JSON" : error.message}`);
+    process.exitCode = 1;
+  }
+}
