@@ -56,6 +56,33 @@ async function applyAdditiveMigration(version, raw, execute) {
   return true;
 }
 
+const bindingTransitionTable = "cloud_accounts.repository_binding_operations";
+const bindingTransitionWriter = "cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)";
+const bindingTransitionAbsent = `to_regclass('${bindingTransitionTable}') IS NULL
+      AND to_regprocedure('${bindingTransitionWriter}') IS NULL`;
+const bindingTransitionPresent = `EXISTS (SELECT 1 FROM pg_catalog.pg_class
+        WHERE oid = to_regclass('${bindingTransitionTable}') AND relkind = 'r')
+      AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('${bindingTransitionWriter}') AND prokind = 'f' AND NOT prosecdef)`;
+
+function bindingTransitionDenied(role) {
+  return `NOT has_table_privilege(${role}, to_regclass('${bindingTransitionTable}'), 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+      AND NOT has_function_privilege(${role}, to_regprocedure('${bindingTransitionWriter}'), 'EXECUTE')`;
+}
+
+export async function verifyAgentBindingTransitionBaseline(raw, execute) {
+  const checksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = '011'");
+  if (checksum !== undefined && checksum !== migrationParts(raw).hash) {
+    throw new Error("Repository binding migration differs from reviewed source");
+  }
+  const expected = checksum === undefined
+    ? bindingTransitionAbsent
+    : `${bindingTransitionPresent} AND ${bindingTransitionDenied("'paige_cloud_app'")}`;
+  const matches = await execute(`SELECT (${expected})::text`);
+  if (matches !== "true") throw new Error("Repository binding catalog differs from its migration receipt");
+  return checksum !== undefined;
+}
+
 async function bootstrap(mode) {
   const previewOnly = mode === "--private-preview-only";
   const engineeringAgentOnly = mode === "--engineering-agent-only";
@@ -99,14 +126,17 @@ async function bootstrap(mode) {
   }
 
   let applied;
+  let bindingTransitionApplied = !previewOnly;
   try {
     if (previewOnly || engineeringAgentOnly) {
       await execute("DO $cloud_lock$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('paige-cloud-account-migration', 0)); END $cloud_lock$");
-      const required = engineeringAgentOnly
-        ? [...baseline, ["011", repositoryBindingTransitions], ["012", privatePreviewSetup]] : baseline;
+      const required = engineeringAgentOnly ? [...baseline, ["012", privatePreviewSetup]] : baseline;
       for (const [version, source] of required) {
         const checksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = :version", { version });
         if (checksum !== migrationParts(source).hash) throw new Error("Accounts baseline differs from reviewed source");
+      }
+      if (engineeringAgentOnly) {
+        bindingTransitionApplied = await verifyAgentBindingTransitionBaseline(repositoryBindingTransitions, execute);
       }
     } else {
       applied = await applyAccountMigration(raw, execute, async () => {
@@ -153,8 +183,8 @@ async function bootstrap(mode) {
       AND NOT has_table_privilege(current_user, 'cloud_accounts.registry_private_previews', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       AND NOT has_table_privilege(current_user, 'cloud_accounts.account_email_admission', 'SELECT, INSERT, UPDATE, DELETE')
       AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_bindings', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-      ${previewOnly ? "" : `AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_binding_operations', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-      AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)', 'EXECUTE')`}
+      ${bindingTransitionApplied ? `AND ${bindingTransitionPresent} AND ${bindingTransitionDenied("current_user")}` : ""}
+      ${engineeringAgentOnly && !bindingTransitionApplied ? `AND ${bindingTransitionAbsent}` : ""}
       ${engineeringAgentOnly ? `AND NOT has_table_privilege(current_user, 'cloud_accounts.engineering_agent_grants', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       AND has_function_privilege(current_user, 'cloud_accounts.issue_engineering_agent(uuid, uuid, text, text, text, uuid, text)', 'EXECUTE')
       AND has_function_privilege(current_user, 'cloud_accounts.list_engineering_agents(uuid, uuid, text, text, text)', 'EXECUTE')
