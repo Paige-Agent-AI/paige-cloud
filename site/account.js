@@ -472,6 +472,49 @@ function showCommercialNavigation(view, scope) {
   else commercial.headquarters.removeAttribute("aria-current");
   for (const { route, routes, menu } of commercial.families) menu.open = current === route || routes.includes(current);
 }
+function addScopedServiceRecordCheck(item, serviceId, scope) {
+  const base = "/api/cloud/v1/organizations/" + encodeURIComponent(scope.organization) +
+    "/projects/" + encodeURIComponent(scope.project) + "/applications/" + encodeURIComponent(scope.application) +
+    "/environments/" + encodeURIComponent(scope.environment);
+  const button = commandElement("button", "plain-button", "Check service record");
+  button.type = "button";
+  const status = commandElement("p");
+  status.setAttribute("role", "status");
+  button.addEventListener("click", async () => {
+    const route = location.hash;
+    const current = () => !workspaceClosed && item.isConnected && location.hash === route;
+    if (button.getAttribute("aria-disabled") === "true") return;
+    button.setAttribute("aria-disabled", "true");
+    status.textContent = "Checking this environment…";
+    try {
+      const catalog = await requestJson(base + "/services", "GET");
+      if (!current()) return;
+      if (catalog?.schema !== "paige.cloud.environment-service-catalog.v1" ||
+          !Object.entries(scope).every(([key, value]) => catalog.scope?.[key] === value) ||
+          !Array.isArray(catalog.services)) throw new Error("Unexpected service scope");
+      const record = catalog.services.find(service => service?.id === serviceId)?.recordEvidence;
+      if (record?.state === "recorded" && typeof record.recordedAt === "string" &&
+          Number.isFinite(Date.parse(record.recordedAt))) {
+        const time = commandElement("time", "", new Date(record.recordedAt).toLocaleString());
+        time.dateTime = record.recordedAt;
+        status.replaceChildren("Record saved ", time, ".");
+      } else if (record?.state === "not_recorded") {
+        status.textContent = "No record is saved in this environment.";
+      } else {
+        status.textContent = "Record status is unknown.";
+      }
+    } catch (error) {
+      if (!current()) return;
+      status.textContent = error.status === 401 ? "Sign in again to check this record."
+        : error.status === 404 ? "Service evidence is unavailable in this environment."
+        : "Could not check the record. Try again.";
+    } finally {
+      if (current()) button.removeAttribute("aria-disabled");
+    }
+  });
+  item.append(button, status);
+}
+
 function showCommercialFamily(panel, heading, message, family, organization, project, selection) {
   const [, description, routes] = family;
   heading.textContent = "Workbenches";
@@ -488,6 +531,14 @@ function showCommercialFamily(panel, heading, message, family, organization, pro
     link.className = "mission-link";
     link.href = scopeNavigationHref(key, project ? projectWorkspaceRoute() : null);
     item.append(link, commandElement("p", "", unavailable ?? "Open the workbench to check availability and evidence in this scope."));
+    const recordId = key === "repositories" ? "cloud.repository-binding"
+      : key === "configuration" ? "cloud.configuration" : null;
+    if (recordId && organization && project && selection?.environment) {
+      addScopedServiceRecordCheck(item, recordId, {
+        organization: organization.id, project: project.id,
+        application: selection.application.id, environment: selection.environment
+      });
+    }
     list.append(item);
   }
   message.after(list);
