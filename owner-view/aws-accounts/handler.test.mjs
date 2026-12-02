@@ -597,7 +597,25 @@ test("the developer capability reference is versioned, no-store, and session-gat
     const reference = JSON.parse(result.body);
     assert.equal(reference.schema, "paige.cloud.developer-capabilities.v1");
     assert.equal(reference.authentication, "cloud-account-session");
-    assert.deepEqual(Object.keys(reference).sort(), ["authentication", "operations", "schema"]);
+    assert.deepEqual(Object.keys(reference).sort(), ["authentication", "onboarding", "operations", "schema"]);
+    assert.deepEqual(reference.onboarding.steps.map(({ id, method, path }) => [id, method, path]), [
+      ["account.read", "GET", "/api/cloud/auth/account"],
+      ["organization.create", "POST", "/api/cloud/auth/organizations"],
+      ["registry.projects.list", "GET", "/api/cloud/v1/organizations/{organization}/projects"],
+      ["registry.projects.create", "POST", "/api/cloud/v1/organizations/{organization}/projects"],
+      ["registry.applications.register", "POST", "/api/cloud/v1/organizations/{organization}/projects/{project}/applications"],
+      ["registry.applications.list", "GET", "/api/cloud/v1/organizations/{organization}/projects/{project}/applications"],
+      ["services.catalog.read", "GET", "/api/cloud/v1/organizations/{organization}/projects/{project}/applications/{application}/environments/{environment}/services"],
+      ["repository.binding.read", "GET", "/api/cloud/v1/organizations/{organization}/projects/{project}/applications/{application}/environments/{environment}/repository-binding"]
+    ]);
+    assert.deepEqual(reference.onboarding.steps.filter(step => step.method === "POST").map(step => step.example), [
+      { name: "Example company" }, { id: "workspace", name: "Workspace" },
+      { id: "sample-app", name: "Sample app", kind: "application", environment: "development" }
+    ]);
+    assert.deepEqual(reference.onboarding.pending.map(item => item.id), [
+      "engineering-identity", "repository-activation", "deployment-lifecycle", "service-entitlements"
+    ]);
+    assert.equal(result.body.includes(allowedEmails[0]), false);
     assert.deepEqual(reference.operations.map(operation => operation.id), [
       "registry.projects.list", "registry.applications.list", "repository.binding.read", "services.catalog.read", "configuration.read",
       ...(observation ? ["workload.inspection.read"] : []),

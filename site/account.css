@@ -416,6 +416,11 @@
 .developer-operations strong, .developer-operations code, .developer-operations p { font-size: 0.88rem; }
 .developer-operations code { overflow-wrap: anywhere; }
 [data-developer-retry] { min-height: 2.75rem; margin-block: 0.3rem; }
+.developer-onboarding summary { min-block-size: 2.75rem; align-content: center; font-weight: 650; cursor: pointer; }
+.developer-onboarding details :is(ol, ul) { padding-inline-start: 1.5rem; }
+.developer-onboarding details li { display: list-item; }
+.developer-onboarding details li > code { display: block; }
+.developer-onboarding h3 { margin-block: 0.8rem 0.35rem; font-size: 1rem; }
 .mission-settings-form { margin-block: 0.65rem; display: grid; gap: 0.65rem; justify-items: start; }
 .mission-settings-fields { display: flex; flex-wrap: wrap; gap: 0.7rem 1rem; }
 .mission-settings-fields label { display: grid; gap: 0.25rem; }
