@@ -4,7 +4,7 @@ const projects = "/api/cloud/v1/organizations/{organization}/projects";
 const applications = projects + "/{project}/applications";
 const environment = applications + "/{application}/environments/{environment}";
 
-export function developerCapabilities(observation) {
+export function developerCapabilities(observation, privatePreviewAvailable, engineeringAgentsAvailable = false) {
   const operations = [
     { id: "registry.projects.list", name: "List projects", method: "GET", path: projects,
       access: "Active organization membership and project grants" },
@@ -12,6 +12,9 @@ export function developerCapabilities(observation) {
       access: "Active project grant" },
     { id: "repository.binding.read", name: "Read the repository binding", method: "GET", path: environment + "/repository-binding",
       access: "Active project grant for the registered environment" },
+    { id: "services.catalog.read", name: "Read the scoped service catalog", method: "GET", path: environment + "/services",
+      access: engineeringAgentsAvailable ? "Active project grant or current credential for this exact environment"
+        : "Active project grant for the registered environment" },
     { id: "configuration.read", name: "Read saved configuration", method: "GET", path: environment + "/configuration",
       access: "Active project grant for the registered environment" }
   ];
@@ -23,5 +26,47 @@ export function developerCapabilities(observation) {
         access: "Bound workload, scoped decision and inspection quota" });
     }
   }
-  return { schema: "paige.cloud.developer-capabilities.v1", authentication: "cloud-account-session", operations };
+  if (privatePreviewAvailable) {
+    operations.push({ id: "workload.preview.observation.read", name: "Verify the serving Private Preview", method: "GET",
+      path: applications + "/{application}/environments/preview/private-preview/check",
+      access: "Current account session, registered target, and scoped Private Preview content grant" });
+  }
+  if (engineeringAgentsAvailable) {
+    const grants = environment + "/engineering-agents";
+    const access = "Current account session and active project owner";
+    operations.push(
+      { id: "engineering-agents.list", name: "List Engineering Agent grants", method: "GET", path: grants, access },
+      { id: "engineering-agents.issue", name: "Issue a one-hour Engineering Agent credential", method: "POST", path: grants,
+        access, detail: "Supply a new UUID in id. Keep the returned token privately. Use X-Paige-Engineering-Agent on the scoped catalog GET." },
+      { id: "engineering-agents.revoke", name: "Revoke an Engineering Agent credential", method: "DELETE",
+        path: grants + "/{grantId}", access }
+    );
+  }
+  const byId = new Map(operations.map(operation => [operation.id, operation]));
+  const onboarding = {
+    steps: [
+      { id: "account.read", name: "Find your organization", method: "GET", path: "/api/cloud/auth/account",
+        detail: "Sign in with a verified Cloud account. Use the organization ID from your account." },
+      { id: "organization.create", name: "Create an organization if needed", method: "POST", path: "/api/cloud/auth/organizations",
+        detail: "Use this if your account has no organization.", example: { name: "Example company" } },
+      { ...byId.get("registry.projects.list"), detail: "Use a project ID you can access, or create a project." },
+      { id: "registry.projects.create", name: "Create a project if needed", method: "POST", path: projects,
+        access: "Active organization owner", detail: "Choose a project ID within your organization.",
+        example: { id: "workspace", name: "Workspace" } },
+      { id: "registry.applications.register", name: "Register your application and environment", method: "POST", path: applications,
+        access: "Active project owner", detail: "Register the environment you plan to use.",
+        example: { id: "sample-app", name: "Sample app", kind: "application", environment: "development" } },
+      { ...byId.get("registry.applications.list"), detail: "Confirm the application and environment IDs before checking services." },
+      { ...byId.get("services.catalog.read"), detail: "Check service records, entitlements and availability for that environment." },
+      { ...byId.get("repository.binding.read"), detail: "A null binding means no repository connection is recorded for that environment." },
+      ...(engineeringAgentsAvailable ? [byId.get("engineering-agents.issue")] : [])
+    ],
+    pending: [
+      ...(!engineeringAgentsAvailable ? [{ id: "engineering-identity", name: "Customer-issued Engineering Agent credentials" }] : []),
+      { id: "repository-activation", name: "Self-service repository activation and source admission" },
+      { id: "deployment-lifecycle", name: "Self-service builds, deployments and deployment recovery" },
+      { id: "service-entitlements", name: "Entitlement decisions and service activation" }
+    ]
+  };
+  return { schema: "paige.cloud.developer-capabilities.v1", authentication: "cloud-account-session", operations, onboarding };
 }

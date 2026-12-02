@@ -3,13 +3,15 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { developerCapabilities, developerCapabilitiesPath } from "./developer-capabilities.mjs";
+import { environmentServiceCatalog } from "./service-catalog.mjs";
 import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
 import { previewAgentHeader } from "./private-preview-agent.mjs";
+import { engineeringAgentHeader, engineeringAgentId } from "./engineering-agent.mjs";
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
-const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding)(?:\/revisions\/([1-9][0-9]{0,9}))?$/;
-const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content)|\/review\/([a-f0-9-]{36}))?$/;
+const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|services|engineering-agents)(?:\/revisions\/([1-9][0-9]{0,9})|\/([a-f0-9-]{36}))?$/;
+const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content|check)|\/review\/([a-f0-9-]{36}))?$/;
 const maxConfigurationRevision = 2147483647;
 const resourceId = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const repositoryName = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/;
@@ -120,7 +122,7 @@ function requireResourceId(value) {
 }
 
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
-  privatePreviewRelease, privatePreviewAgent, enrollmentMode = "evaluator-only" }) {
+  privatePreviewRelease, privatePreviewAgent, engineeringAgentAccess, enrollmentMode = "evaluator-only" }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
   if (typeof edgeKey !== "string" || Buffer.byteLength(edgeKey) < 32) throw new Error("A private edge key is required");
@@ -301,6 +303,60 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, result.inventory);
   }
 
+  async function handleServiceCatalog(event, method, [, organization, project, application, environment]) {
+    if (method !== "GET" || !uuid.test(organization)) throw new RequestError(404, "not_found");
+    const scope = Object.freeze({ organization, project, application, environment });
+    if (event.headers?.[engineeringAgentHeader] !== undefined) {
+      if (!engineeringAgentAccess || sessionToken(event) || event.headers?.origin !== undefined ||
+          event.headers?.[previewAgentHeader] !== undefined) throw new RequestError(401, "sign_in_required");
+      const result = await engineeringAgentAccess.readCatalog(event.headers[engineeringAgentHeader], scope);
+      if (result.status === 401) throw new RequestError(401, "agent_credential_required");
+      if (result.status === 403) throw new RequestError(403, "agent_access_denied");
+      if (result.status !== 200 || !result.catalog) throw new Error("Invalid Agent catalog result");
+      return reply(200, result.catalog);
+    }
+    const actor = await requireAccount(event);
+    const configuration = await records.readWorkloadConfiguration(actor, scope);
+    if (configuration === null) throw new RequestError(404, "not_found");
+    if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
+    // The existing binding read rechecks the current grant and complete target before returning any evidence.
+    const repository = await records.readRepositoryBinding(actor, scope);
+    if (repository === null) throw new RequestError(404, "not_found");
+    return reply(200, environmentServiceCatalog(scope, configuration, repository));
+  }
+
+  async function handleEngineeringAgents(event, method, [, organization, project, application, environment, , , grantId]) {
+    if (!engineeringAgentAccess || !uuid.test(organization) ||
+        !(grantId ? method === "DELETE" && engineeringAgentId.test(grantId) : method === "GET" || method === "POST")) {
+      throw new RequestError(404, "not_found");
+    }
+    if (method !== "GET" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    if (event.headers?.[engineeringAgentHeader] !== undefined || event.headers?.[previewAgentHeader] !== undefined) {
+      throw new RequestError(401, "sign_in_required");
+    }
+    const actor = await requireAccount(event);
+    const scope = { organization, project, application, environment };
+    if (method === "GET") {
+      const agents = await records.listEngineeringAgents(actor, scope);
+      if (agents === null) throw new RequestError(404, "not_found");
+      return reply(200, { agents });
+    }
+    if (method === "DELETE") {
+      if (!await records.revokeEngineeringAgent(actor, scope, grantId)) throw new RequestError(404, "not_found");
+      return reply(204);
+    }
+    const { id } = readJson(event, ["id"], 256);
+    if (typeof id !== "string" || !engineeringAgentId.test(id) || id === actor) throw new RequestError(400, "invalid_grant");
+    const { token, digest } = engineeringAgentAccess.issue(id);
+    const result = await records.issueEngineeringAgent(actor, scope, id, digest);
+    if (result === null) throw new RequestError(404, "not_found");
+    if (result.error === "agent_grant_conflict") throw new RequestError(409, result.error);
+    if (result.error === "agent_issuance_limited") throw new RequestError(429, result.error);
+    if (result.id !== id || !Number.isFinite(Date.parse(result.issuedAt)) ||
+        !Number.isFinite(Date.parse(result.expiresAt))) throw new Error("Invalid issued Agent grant");
+    return reply(201, { id, issuedAt: result.issuedAt, expiresAt: result.expiresAt, token });
+  }
+
   async function handleRepositoryBinding(event, method, [, organization, project, application, environment]) {
     if (method !== "GET" || !uuid.test(organization)) throw new RequestError(404, "not_found");
     const actor = await requireAccount(event);
@@ -333,7 +389,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       actor,
       scope: { organization, project, application, environment },
       kind: agentRequest ? "agent" : "account",
-      action: intent?.action ?? (submissionId ? "review-content" : content ? "content" : "metadata"),
+      action: intent?.action ?? (submissionId ? "review-content" : content === "check" ? "observe" : content ? "content" : "metadata"),
       intent, submissionId,
       async registeredApplications() {
         const currentActor = agentRequest ? privatePreviewAgent.authenticate(event, method) : await requireAccount(event);
@@ -356,7 +412,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (path === developerCapabilitiesPath) {
       if (method !== "GET") throw new RequestError(404, "not_found");
       await requireAccount(event);
-      return reply(200, developerCapabilities(workloadObservation));
+      return reply(200, developerCapabilities(workloadObservation, Boolean(privatePreviewRelease), Boolean(engineeringAgentAccess)));
     }
     if (method === "GET" && path === "/mission-control" && consoleHtml) {
       try {
@@ -372,10 +428,13 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       };
     }
     const workload = typeof path === "string" && path.match(workloadPath);
+    if (workload?.[7] && workload[5] !== "engineering-agents") throw new RequestError(404, "not_found");
+    if (workload?.[5] === "engineering-agents" && !workload[6]) return handleEngineeringAgents(event, method, workload);
     if (workload?.[5] === "configuration") return handleConfiguration(event, method, workload);
     if (workload?.[5] === "inspection" && !workload[6]) return handleObservation(event, method, workload);
     if (workload?.[5] === "published-releases" && !workload[6]) return handleReleaseInventory(event, method, workload);
     if (workload?.[5] === "repository-binding" && !workload[6]) return handleRepositoryBinding(event, method, workload);
+    if (workload?.[5] === "services" && !workload[6]) return handleServiceCatalog(event, method, workload);
     const preview = typeof path === "string" && path.match(previewReleasePath);
     if (preview) return handlePrivatePreview(event, method, preview);
     const registry = typeof path === "string" && path.match(registryPath);

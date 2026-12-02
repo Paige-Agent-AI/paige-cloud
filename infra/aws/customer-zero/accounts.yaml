@@ -59,6 +59,10 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
+  EngineeringAgentsEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   ReleaseInventoryEnabled:
     Type: String
     Default: 'false'
@@ -269,6 +273,7 @@ Resources:
           CLOUD_DB_CLUSTER_ARN: !GetAtt AccountDatabase.DBClusterArn
           CLOUD_DB_RUNTIME_SECRET_ARN: !Ref RuntimeLogin
           CLOUD_DB_NAME: paige_cloud
+          CLOUD_ENGINEERING_AGENTS_ENABLED: !Ref EngineeringAgentsEnabled
           CLOUD_INSPECTION_SCOPE: !Ref InspectionScope
           CLOUD_INSPECTION_ALIAS: !Ref InspectionAliasArn
           CLOUD_INSPECTION_RECOVERY_POINT: !Ref InspectionRecoveryPoint
