@@ -30,5 +30,30 @@ export function developerCapabilities(observation, privatePreviewAvailable) {
       path: applications + "/{application}/environments/preview/private-preview/check",
       access: "Current account session, registered target, and scoped Private Preview content grant" });
   }
-  return { schema: "paige.cloud.developer-capabilities.v1", authentication: "cloud-account-session", operations };
+  const byId = new Map(operations.map(operation => [operation.id, operation]));
+  const onboarding = {
+    steps: [
+      { id: "account.read", name: "Find your organization", method: "GET", path: "/api/cloud/auth/account",
+        detail: "Sign in with a verified Cloud account. Use the organization ID from your account." },
+      { id: "organization.create", name: "Create an organization if needed", method: "POST", path: "/api/cloud/auth/organizations",
+        detail: "Use this if your account has no organization.", example: { name: "Example company" } },
+      { ...byId.get("registry.projects.list"), detail: "Use a project ID you can access, or create a project." },
+      { id: "registry.projects.create", name: "Create a project if needed", method: "POST", path: projects,
+        access: "Active organization owner", detail: "Choose a project ID within your organization.",
+        example: { id: "workspace", name: "Workspace" } },
+      { id: "registry.applications.register", name: "Register your application and environment", method: "POST", path: applications,
+        access: "Active project owner", detail: "Register the environment you plan to use.",
+        example: { id: "sample-app", name: "Sample app", kind: "application", environment: "development" } },
+      { ...byId.get("registry.applications.list"), detail: "Confirm the application and environment IDs before checking services." },
+      { ...byId.get("services.catalog.read"), detail: "Check service records, entitlements and availability for that environment." },
+      { ...byId.get("repository.binding.read"), detail: "A null binding means no repository connection is recorded for that environment." }
+    ],
+    pending: [
+      { id: "engineering-identity", name: "Customer-issued Engineering Agent credentials" },
+      { id: "repository-activation", name: "Self-service repository activation and source admission" },
+      { id: "deployment-lifecycle", name: "Self-service builds, deployments and deployment recovery" },
+      { id: "service-entitlements", name: "Entitlement decisions and service activation" }
+    ]
+  };
+  return { schema: "paige.cloud.developer-capabilities.v1", authentication: "cloud-account-session", operations, onboarding };
 }

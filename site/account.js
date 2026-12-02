@@ -2329,6 +2329,31 @@ function setDeveloperScope(scope) {
   developerBack.textContent = label ? `Back to ${label}` : sameCompany ? "Back to company overview" : "Back to applications";
 }
 
+function renderDeveloperOnboarding(onboarding) {
+  const { steps, pending } = onboarding ?? {};
+  if (!Array.isArray(steps) || !steps.length || !Array.isArray(pending) || !pending.length ||
+      !steps.every(step => step && [step.name, step.method, step.path, step.detail].every(value => typeof value === "string")) ||
+      !pending.every(item => typeof item?.name === "string")) return null;
+
+  const item = commandElement("li", "developer-onboarding");
+  const guide = commandElement("details");
+  const list = commandElement("ol");
+  for (const { name, method, path, access, detail, example } of steps) {
+    const step = commandElement("li");
+    step.append(commandElement("strong", "", name), commandElement("code", "", method + " " + path),
+      commandElement("p", "", detail));
+    if (typeof access === "string") step.append(commandElement("p", "", access));
+    if (example) step.append(commandElement("code", "", JSON.stringify(example)));
+    list.append(step);
+  }
+  const limits = commandElement("ul");
+  for (const { name } of pending) limits.append(commandElement("li", "", name));
+  guide.append(commandElement("summary", "", "Set up an application"), list,
+    commandElement("h3", "", "Unavailable through standard onboarding"), limits);
+  item.append(guide);
+  return item;
+}
+
 async function loadDeveloperReference() {
   const revision = ++developerRevision;
   const routeHash = location.hash;
@@ -2345,11 +2370,13 @@ async function loadDeveloperReference() {
       throw new Error("Invalid API reference");
     }
     developerStatus.textContent = result.operations.length ? "" : "No endpoints are available in this environment.";
+    const guide = renderDeveloperOnboarding(result.onboarding);
+    if (guide) developerOperations.append(guide);
     if (accessWorkbench && result.operations.length) {
-      developerOperations.replaceChildren(renderDeveloperCatalog(result));
+      developerOperations.append(renderDeveloperCatalog(result));
       return;
     }
-    developerOperations.replaceChildren(...result.operations.map(({ name, method, path, access }) => {
+    developerOperations.append(...result.operations.map(({ name, method, path, access }) => {
       const item = document.createElement("li");
       const label = document.createElement("strong");
       const route = document.createElement("code");
