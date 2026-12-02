@@ -299,3 +299,18 @@ test("environment service catalog stays behind account ingress", () => {
   assert.equal(request(governed, ip, route, "POST", "a.b.c").statusCode, 404);
   assert.equal(request(handler("marketing-public"), ip, route, "GET", "a.b.c").statusCode, 403);
 });
+
+test("Engineering Agent ingress admits credentials only for a scoped catalog read", () => {
+  const base = registry + "/platform/applications/independent/environments/development";
+  const site = handler("route-governed");
+  const ip = externalIps[0];
+  const headers = { "x-paige-engineering-agent": { value: "credential-only-for-origin" } };
+  const agent = (path, method = "GET") => request(site, ip, base + path, method, null, "paigecloud.tech", {}, headers);
+  assert.equal(agent("/services").uri, base + "/services");
+  assert.equal(agent("/services", "POST").statusCode, 404);
+  assert.equal(agent("/repository-binding").statusCode, 401);
+  assert.equal(agent("/engineering-agents", "POST").statusCode, 401);
+  assert.equal(request(site, ip, base + "/engineering-agents", "POST", "a.b.c").uri, base + "/engineering-agents");
+  const grant = base + "/engineering-agents/00000000-0000-4000-8000-000000000002";
+  assert.equal(request(site, ip, grant, "DELETE", "a.b.c").uri, grant);
+});

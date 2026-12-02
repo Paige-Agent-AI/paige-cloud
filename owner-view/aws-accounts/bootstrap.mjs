@@ -56,7 +56,9 @@ async function applyAdditiveMigration(version, raw, execute) {
   return true;
 }
 
-async function bootstrap(previewOnly) {
+async function bootstrap(mode) {
+  const previewOnly = mode === "--private-preview-only";
+  const engineeringAgentOnly = mode === "--engineering-agent-only";
   const {
     CLOUD_DB_CLUSTER_ARN: resourceArn, CLOUD_DB_ADMIN_SECRET_ARN: secretArn,
     CLOUD_DB_RUNTIME_SECRET_ARN: runtimeSecretArn
@@ -76,6 +78,9 @@ async function bootstrap(previewOnly) {
   const repositoryBinding = await readFile(new URL("../sql/cloud-accounts/010-repository-binding.sql", import.meta.url), "utf8");
   const repositoryBindingTransitions = await readFile(new URL("../sql/cloud-accounts/011-repository-binding-transitions.sql", import.meta.url), "utf8");
   const privatePreviewSetup = await readFile(new URL("../sql/cloud-accounts/012-private-preview-setup.sql", import.meta.url), "utf8");
+  const engineeringAgentGrants = engineeringAgentOnly
+    ? await readFile(new URL("../sql/cloud-accounts/014-engineering-agent-grants.sql", import.meta.url), "utf8")
+    : null;
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
     ["006", configurationHistory], ["007", accountEmailAdmission], ["008", accountEmailCapacity],
@@ -95,11 +100,13 @@ async function bootstrap(previewOnly) {
 
   let applied;
   try {
-    if (previewOnly) {
+    if (previewOnly || engineeringAgentOnly) {
       await execute("DO $cloud_lock$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('paige-cloud-account-migration', 0)); END $cloud_lock$");
-      for (const [version, source] of baseline) {
+      const required = engineeringAgentOnly
+        ? [...baseline, ["011", repositoryBindingTransitions], ["012", privatePreviewSetup]] : baseline;
+      for (const [version, source] of required) {
         const checksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = :version", { version });
-        if (checksum !== migrationParts(source).hash) throw new Error("Private Preview baseline differs from reviewed source");
+        if (checksum !== migrationParts(source).hash) throw new Error("Accounts baseline differs from reviewed source");
       }
     } else {
       applied = await applyAccountMigration(raw, execute, async () => {
@@ -111,7 +118,9 @@ async function bootstrap(previewOnly) {
         applied = (await applyAdditiveMigration(version, source, execute)) || applied;
       }
     }
-    applied = (await applyAdditiveMigration("012", privatePreviewSetup, execute)) || applied;
+    applied = (engineeringAgentOnly
+      ? await applyAdditiveMigration("014", engineeringAgentGrants, execute)
+      : await applyAdditiveMigration("012", privatePreviewSetup, execute)) || applied;
     await data.send(new CommitTransactionCommand(transaction));
   } catch (error) {
     try {
@@ -146,6 +155,11 @@ async function bootstrap(previewOnly) {
       AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_bindings', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       ${previewOnly ? "" : `AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_binding_operations', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)', 'EXECUTE')`}
+      ${engineeringAgentOnly ? `AND NOT has_table_privilege(current_user, 'cloud_accounts.engineering_agent_grants', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+      AND has_function_privilege(current_user, 'cloud_accounts.issue_engineering_agent(uuid, uuid, text, text, text, uuid, text)', 'EXECUTE')
+      AND has_function_privilege(current_user, 'cloud_accounts.list_engineering_agents(uuid, uuid, text, text, text)', 'EXECUTE')
+      AND has_function_privilege(current_user, 'cloud_accounts.revoke_engineering_agent(uuid, uuid, text, text, text, uuid)', 'EXECUTE')
+      AND has_function_privilege(current_user, 'cloud_accounts.read_engineering_agent_authority(uuid, text, text, text, uuid, text)', 'EXECUTE')` : ""}
       AND NOT has_table_privilege(current_user, 'cloud_accounts.workload_configuration_revisions', 'SELECT, INSERT, UPDATE, DELETE')`
   }));
   if (check.records?.[0]?.[0]?.booleanValue !== true) throw new Error("Application database login was not confirmed");
@@ -154,8 +168,9 @@ async function bootstrap(previewOnly) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  const previewOnly = args.length === 1 && args[0] === "--private-preview-only";
-  const run = args.length === 0 || previewOnly ? bootstrap(previewOnly) : Promise.reject(new Error("Unknown migration option"));
+  const allowed = args.length === 0 ||
+    (args.length === 1 && ["--private-preview-only", "--engineering-agent-only"].includes(args[0]));
+  const run = allowed ? bootstrap(args[0]) : Promise.reject(new Error("Unknown migration option"));
   run.catch(() => {
     console.error("Cloud account database readiness was not confirmed. Check the migration ledger and application credential.");
     process.exitCode = 1;

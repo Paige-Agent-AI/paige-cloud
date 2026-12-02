@@ -99,9 +99,11 @@ Resources:
           '/experience/index.html', '/assets/cover.webp', '/assets/folio.css', '/assets/folio.js',
           '/assets/visuals.css', '/assets/experience.js'];
         var authPrefix = '/api/cloud/auth/';
-        var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
-        var workload = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/[a-z0-9][a-z0-9-]{0,47}\/(?:inspection|published-releases|repository-binding|services|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
-        var privatePreview = /^(\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/preview\/private-preview)(?:\/(content|check|review\/[a-f0-9-]{36}))?$/;
+        var org = '/api/cloud/v1/organizations/', slug = '[a-z0-9][a-z0-9-]{0,47}';
+        var registry = new RegExp('^' + org + '[a-fA-F0-9-]{36}/projects(?:/' + slug + '/applications)?$');
+        var environment = org + '[a-f0-9-]{36}/projects/' + slug + '/applications/' + slug + '/environments/';
+        var workload = new RegExp('^' + environment + slug + '/(?:inspection|published-releases|repository-binding|services|engineering-agents(?:/[a-f0-9-]{36})?|configuration(?:/revisions/[1-9][0-9]{0,9})?)$');
+        var privatePreview = new RegExp('^(' + environment + 'preview/private-preview)(?:/(content|check|review/[a-f0-9-]{36}))?$');
 
         function response(status, description, type, method, body) {
           var result = { statusCode: status, statusDescription: description, headers: {
@@ -158,8 +160,8 @@ Resources:
           var request = event.request;
           var uri = request.uri;
           var reads = request.method === 'GET' || request.method === 'HEAD';
-          var isApi = uri.indexOf('/api/') === 0;
-          var folio = uri === '/folio' || uri.indexOf('/folio/') === 0;
+          var isApi = uri.startsWith('/api/');
+          var folio = uri === '/folio' || uri.startsWith('/folio/');
           if ('${PublicCertificateArn}' !== '' && request.headers.host.value !== 'paigecloud.tech') {
             if (!reads || isApi) return fault(403, 'Forbidden', 'canonical_host_required', request, isApi,
               'Use PAIGE Cloud', 'Open this page at paigecloud.tech.');
@@ -184,10 +186,10 @@ Resources:
               return folioRedirect;
             }
             if (uri === '/folio/files/' || uri === '/folio/present/') request.uri = uri + 'index.html';
-            if (folioAssets.indexOf(request.uri.slice('/folio'.length)) !== -1) return request;
+            if (folioAssets.includes(request.uri.slice('/folio'.length))) return request;
             return response(404, 'Not Found', 'text/plain', request.method, 'Folio page not found.');
           }
-          if (uri === '/experience' || uri.indexOf('/experience/') === 0) {
+          if (uri === '/experience' || uri.startsWith('/experience/')) {
             if (!reads || ('${SiteAccessMode}' !== 'route-governed' && !evaluator)) {
               return response(403, 'Forbidden', 'text/plain', request.method, 'This experience is unavailable.');
             }
@@ -197,14 +199,13 @@ Resources:
               return directory;
             }
             if (uri === '/experience/') request.uri = '/experience/index.html';
-            if (experienceAssets.indexOf(request.uri) !== -1) return request;
+            if (experienceAssets.includes(request.uri)) return request;
             return response(404, 'Not Found', 'text/plain', request.method, 'Experience not found.');
           }
-          // Replace untrusted IP.
           request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
-          var accountPage = accountPages.indexOf(uri) !== -1;
+          var accountPage = accountPages.includes(uri);
           if ('${SiteAccessMode}' === 'marketing-public' && !evaluator) {
-            if (reads && marketingAssets.indexOf(uri) !== -1) return request;
+            if (reads && marketingAssets.includes(uri)) return request;
             return fault(403, 'Forbidden', 'evaluator_network_required', request, isApi,
               'Private preview', 'Account access is available from the approved evaluator connection.');
           }
@@ -216,9 +217,9 @@ Resources:
             if (accountPage) request.uri = '/account-entry.html';
             return request;
           }
-          if (reads && (marketingAssets.indexOf(uri) !== -1 || accountAssets.indexOf(uri) !== -1)) return request;
+          if (reads && (marketingAssets.includes(uri) || accountAssets.includes(uri))) return request;
 
-          var auth = uri.indexOf(authPrefix) === 0 ? uri.slice(authPrefix.length) : '';
+          var auth = uri.startsWith(authPrefix) ? uri.slice(authPrefix.length) : '';
           if (reads && accountPage) {
             if (uri === '/account' && !hasSessionCookie(request)) return signinRedirect(request);
             request.uri = '/account-entry.html';
@@ -245,7 +246,8 @@ Resources:
           if ((request.method === 'GET' && uri === '/api/cloud/v1/developer/capabilities') ||
               auth === 'account' || /^organizations(?:\/[a-fA-F0-9-]{36})?$/.test(auth) ||
               registry.test(uri) || (workload.test(uri) && (request.method === 'GET' || !uri.endsWith('/services')))) {
-            if (!hasSessionCookie(request)) return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
+            if (!hasSessionCookie(request) && !(uri.endsWith('/services') && request.headers['x-paige-engineering-agent']))
+              return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
             return request;
           }
           return fault(404, 'Not Found', 'not_found', request, isApi,
@@ -262,7 +264,7 @@ Resources:
           Cookies: [__Host-paige_cloud_session]
         HeadersConfig:
           HeaderBehavior: whitelist
-          Headers: [Origin, Content-Type, X-Paige-Viewer-IP]
+          Headers: [Origin, Content-Type, X-Paige-Viewer-IP, X-Paige-Engineering-Agent]
         QueryStringsConfig:
           QueryStringBehavior: none
 

@@ -104,6 +104,18 @@ The additive `onboarding` object lists the ordinary setup sequence, request exam
 
 Use the listed browser APIs with the existing account session from Mission Control. Workloads use their own qualified service identities when one is available for the target contract. The existing private IAM-only inspection is a workload example. Customer service account issuance, public SDK/CLI, MCP connections, event subscriptions and per-application usage views need their own governed qualification. See the [ecosystem integration architecture](../../../docs/02-architecture.md#ecosystem-service-integration).
 
+### Customer-issued Engineering Agents
+
+When enabled, Developer Platform lists the Engineering Agent endpoints. Use the exact registered environment path shown in the reference.
+
+- A signed-in project owner lists or issues grants at that environment's `/engineering-agents` path. To issue, send a same-origin `POST` with `{"id":"<new UUID>"}`. The one-hour token appears only in the 201 response. Keep it in the Agent's credential storage. Listing returns grant timestamps and identifiers.
+- The Agent calls that environment's `GET /services` with the `X-Paige-Engineering-Agent` header and no account cookie. Accounts checks the digest, current sponsor and exact scope around the catalog read. The original Spine decision governs the operation.
+- A signed-in project owner revokes at `DELETE /engineering-agents/{id}` with the same origin. Repeated revocation returns 204. Removing a sponsor's membership or project-owner grant permanently revokes their credentials. If the issuance response is lost, look up and revoke the original ID before issuing under a new ID. An issuance retry with the same ID returns a conflict and never returns the earlier secret.
+
+The application runtime uses four scoped database functions. It has no direct grant-table access. Issuance is limited to 16 per environment per hour. The credential is restricted to the service catalog read.
+
+For an authorized release, package `engineering-agent.mjs` with Accounts and include the source-verified `canonical-spine` package. The operator-only `bootstrap.mjs --engineering-agent-only` verifies migrations 001–012 and applies 014 through the existing checksum ledger. Migration 013 belongs to the independent source-admission outcome. Keep `EngineeringAgentsEnabled` off until the schema, immutable Accounts artifact and uncached edge route are verified. To roll back, turn off the Accounts flag and verify denial, then restore the previously verified Accounts and edge versions if needed. Retain grant records and the checksum ledger.
+
 #### Private static Preview delivery
 
 Use the existing project registry to register the hosted private Preview target. The opt-in account configuration binds a single exact `organization/project/application/preview` and named current Cloud accounts. Grants expire, are limited to `metadata`, `content`, `publish` or `rollback`, and still require current project access. Configure the initial reviewed artifact digests and byte counts with the publisher grant. Reviewer access uses separate `content` grants. Account startup keeps other routes available if the scoped configuration is invalid.
