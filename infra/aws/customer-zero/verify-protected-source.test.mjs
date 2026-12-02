@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { verifyProtectedSource } from "./verify-protected-source.mjs";
+import { prepareSourceAdmissionRail, verifyProtectedSource, verifySourceAdmissionRail } from "./verify-protected-source.mjs";
 
 function fixture() {
   const approved = {
@@ -86,5 +86,64 @@ test("does not accept absent version pins or non-string coordinates", () => {
   const input = fixture();
   for (const override of [{versionId: undefined}, {versionId: "null"}, {bucket: undefined}, {workflowPath: [".github/workflows/source.yml"]}]) {
     assert.throws(() => verifyProtectedSource({...input, approved: {...input.approved, ...override}}), /archive pins/);
+  }
+});
+
+
+function railFixture() {
+  const id = suffix => `10000000-0000-4000-8000-00000000000${suffix}`;
+  const request = {
+    operationId: id(1), requester: id(2), organization: id(3),
+    project: "folio", application: "files", environment: "preview",
+    bindingId: id(4), authorityDecisionId: id(5), railTenantId: id(6), railActorId: id(7),
+  };
+  const provider = fixture();
+  const { detail } = prepareSourceAdmissionRail(request, provider);
+  return { request, provider, rail: { state: "recorded", receipt: {
+    id: id(8), tenant_id: request.railTenantId, actor_id: request.railActorId,
+    source_kind: "capability_run", source_id: request.operationId, source_revision: 0,
+    capability_key: "cloud_source_admission", outcome: "capability_succeeded", detail,
+  } } };
+}
+
+test("consumes the exact durable Rail event and source digest for the existing writer", () => {
+  const input = railFixture();
+  const { sourceProof, detail } = prepareSourceAdmissionRail(input.request, input.provider);
+  assert.deepEqual(verifySourceAdmissionRail(input), {
+    state: "rail_evidence_verified", railReceiptId: input.rail.receipt.id,
+    evidenceSha256: detail.evidenceSha256, sourceProof,
+  });
+  assert.match(detail.evidenceSha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(Object.keys(detail), ["contract", "evidenceSha256"]);
+});
+
+test("rejects forged references, changed Cloud authority or scope, and stale provider evidence", () => {
+  const input = railFixture();
+  for (const changed of [{ environment: "production" }, { requester: input.request.railActorId },
+    { bindingId: input.request.requester }, { authorityDecisionId: input.request.bindingId },
+    { railActorId: input.request.requester }]) {
+    assert.throws(() => verifySourceAdmissionRail({
+      ...input, request: { ...input.request, ...changed },
+    }), /exact successful source admission receipt/);
+  }
+  assert.throws(() => prepareSourceAdmissionRail({ ...input.request, project: "x".repeat(49) },
+    input.provider), /Exact Cloud intent/);
+  input.provider.branch.head = "d".repeat(40);
+  assert.throws(() => verifySourceAdmissionRail(input), /branch protection/);
+});
+
+test("rejects absent, conflicting, failed and unrelated original receipts", () => {
+  const input = railFixture();
+  for (const state of ["not_found", "conflict", "not_succeeded", "unavailable"]) {
+    assert.throws(() => verifySourceAdmissionRail({ ...input, rail: { ...input.rail, state } }), /Original Rail/);
+  }
+  for (const changed of [{ id: null }, { tenant_id: input.request.organization },
+    { actor_id: input.request.requester }, { source_id: input.request.bindingId }, { source_revision: 1 },
+    { capability_key: "crm_task_update" }, { outcome: "capability_outcome_unknown" },
+    { detail: { ...input.rail.receipt.detail, evidenceSha256: "0".repeat(64) } },
+    { detail: { ...input.rail.receipt.detail, unexpected: true } }]) {
+    assert.throws(() => verifySourceAdmissionRail({
+      ...input, rail: { state: "recorded", receipt: { ...input.rail.receipt, ...changed } },
+    }), /Original Rail/);
   }
 });

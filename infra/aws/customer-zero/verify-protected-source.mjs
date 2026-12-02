@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -77,10 +78,67 @@ export function verifyProtectedSource({ approved, branch, ruleset, run, archive 
   };
 }
 
+const railContract = "paige.cloud.repository-source-admission.v1";
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const slug = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
+
+// The operator pins the Accounts intent, a current original authority decision
+// and the independently resolved original Rail identity. Keep the encoding
+// stable: this digest is filed as redacted detail through the original writer.
+export function prepareSourceAdmissionRail(request, provider) {
+  const { operationId, requester, organization, project, application, environment,
+    bindingId, authorityDecisionId, railTenantId, railActorId } = request ?? {};
+  const identifiers = [operationId, requester, organization, bindingId, authorityDecisionId,
+    railTenantId, railActorId];
+  const scope = [project, application, environment];
+  if (!identifiers.every(value => matches(uuid, value)) || !scope.every(value => matches(slug, value))) {
+    throw new Error("Exact Cloud intent, authority decision and original Rail identity are required");
+  }
+
+  const { sourceProof } = verifyProtectedSource(provider);
+  const evidenceSha256 = createHash("sha256").update(JSON.stringify([
+    railContract, ...identifiers, ...scope, sourceProof,
+  ])).digest("hex");
+  return {
+    sourceProof,
+    detail: { contract: railContract, evidenceSha256 },
+  };
+}
+
+// Read the outcome independently through the original Rail reader. The cloud
+// database still checks the otherwise authorized writer and current owner/binding.
+export function verifySourceAdmissionRail({ request, provider, rail }) {
+  const { sourceProof, detail } = prepareSourceAdmissionRail(request, provider);
+  const row = rail?.receipt;
+  if (rail?.state !== "recorded" || !matches(uuid, row?.id) ||
+      row.tenant_id !== request.railTenantId || row.actor_id !== request.railActorId ||
+      row.source_kind !== "capability_run" || row.source_id !== request.operationId ||
+      row.source_revision !== 0 || row.capability_key !== "cloud_source_admission" ||
+      row.outcome !== "capability_succeeded" || row.detail?.contract !== detail.contract ||
+      row.detail?.evidenceSha256 !== detail.evidenceSha256 || Object.keys(row.detail).length !== 2) {
+    throw new Error("Original Rail did not return an exact successful source admission receipt");
+  }
+  return {
+    state: "rail_evidence_verified",
+    railReceiptId: row.id,
+    evidenceSha256: detail.evidenceSha256,
+    sourceProof,
+  };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    if (process.argv.length !== 3) throw new Error("Provide one JSON file containing reviewed pins and provider readbacks");
-    console.log(JSON.stringify(verifyProtectedSource(JSON.parse(readFileSync(process.argv[2], "utf8")))));
+    const [option, path] = process.argv.slice(2);
+    if (!(process.argv.length === 3 ||
+      (process.argv.length === 4 && ["--prepare-rail", "--verify-rail"].includes(option)))) {
+      throw new Error("Provide one private JSON file, optionally preceded by --prepare-rail or --verify-rail");
+    }
+    const input = JSON.parse(readFileSync(path ?? option, "utf8"));
+    const result = option === "--prepare-rail"
+      ? prepareSourceAdmissionRail(input.request, input.provider)
+      : option === "--verify-rail" ? verifySourceAdmissionRail(input) : verifyProtectedSource(input);
+    console.log(JSON.stringify(result));
   } catch (error) {
     console.error(`Protected source rejected: ${error instanceof SyntaxError ? "invalid JSON" : error.message}`);
     process.exitCode = 1;
