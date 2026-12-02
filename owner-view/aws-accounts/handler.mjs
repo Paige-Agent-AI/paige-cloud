@@ -10,7 +10,7 @@ import { previewAgentHeader } from "./private-preview-agent.mjs";
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
 const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|services)(?:\/revisions\/([1-9][0-9]{0,9}))?$/;
-const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content)|\/review\/([a-f0-9-]{36}))?$/;
+const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content|check)|\/review\/([a-f0-9-]{36}))?$/;
 const maxConfigurationRevision = 2147483647;
 const resourceId = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const repositoryName = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/;
@@ -347,7 +347,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       actor,
       scope: { organization, project, application, environment },
       kind: agentRequest ? "agent" : "account",
-      action: intent?.action ?? (submissionId ? "review-content" : content ? "content" : "metadata"),
+      action: intent?.action ?? (submissionId ? "review-content" : content === "check" ? "observe" : content ? "content" : "metadata"),
       intent, submissionId,
       async registeredApplications() {
         const currentActor = agentRequest ? privatePreviewAgent.authenticate(event, method) : await requireAccount(event);
@@ -370,7 +370,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (path === developerCapabilitiesPath) {
       if (method !== "GET") throw new RequestError(404, "not_found");
       await requireAccount(event);
-      return reply(200, developerCapabilities(workloadObservation));
+      return reply(200, developerCapabilities(workloadObservation, Boolean(privatePreviewRelease)));
     }
     if (method === "GET" && path === "/mission-control" && consoleHtml) {
       try {
