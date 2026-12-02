@@ -280,3 +280,15 @@ test("developer discovery uses the protected account origin in route-governed mo
   assert.equal(request(governed, externalIps[0], path, "POST", "a.b.c").statusCode, 404);
   assert.equal(request(handler("marketing-public"), externalIps[0], path, "GET", "a.b.c").statusCode, 403);
 });
+
+test("environment service catalog stays behind account ingress", () => {
+  const route = registry + "/platform/applications/independent/environments/development/services";
+  const governed = handler("route-governed");
+  const ip = externalIps[0];
+  assert.equal(request(governed, ip, route).statusCode, 401);
+  assert.equal(request(governed, ip, route, "GET", "a.b.c").uri, route);
+  assert.equal(request(governed, ip, route + "/revisions/1", "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(governed, ip, registry + "/platform/services", "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(governed, ip, route, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(handler("marketing-public"), ip, route, "GET", "a.b.c").statusCode, 403);
+});
