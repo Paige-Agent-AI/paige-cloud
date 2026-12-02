@@ -3,8 +3,6 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { BeginTransactionCommand, CommitTransactionCommand, ExecuteStatementCommand, RDSDataClient, RollbackTransactionCommand } from "@aws-sdk/client-rds-data";
-import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 
 function migrationParts(raw) {
   const migration = raw.trim().match(/^BEGIN;([\s\S]+)COMMIT;$/)?.[1];
@@ -114,6 +112,8 @@ async function bootstrap(mode) {
     ["009", accountEmailProviderWindow], ["010", repositoryBinding]
   ];
   const connection = { resourceArn, secretArn, database: "paige_cloud" };
+  const { BeginTransactionCommand, CommitTransactionCommand, ExecuteStatementCommand, RDSDataClient,
+    RollbackTransactionCommand } = await import("@aws-sdk/client-rds-data");
   const data = new RDSDataClient({});
   const { transactionId } = await data.send(new BeginTransactionCommand(connection));
   if (!transactionId) throw new Error("Database migration transaction was not created");
@@ -140,6 +140,7 @@ async function bootstrap(mode) {
       }
     } else {
       applied = await applyAccountMigration(raw, execute, async () => {
+        const { GetSecretValueCommand, SecretsManagerClient } = await import("@aws-sdk/client-secrets-manager");
         const secrets = new SecretsManagerClient({});
         const secret = await secrets.send(new GetSecretValueCommand({ SecretId: runtimeSecretArn }));
         return JSON.parse(secret.SecretString ?? "{}");
