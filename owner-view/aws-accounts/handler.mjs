@@ -3,12 +3,13 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { developerCapabilities, developerCapabilitiesPath } from "./developer-capabilities.mjs";
+import { environmentServiceCatalog } from "./service-catalog.mjs";
 import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
 import { previewAgentHeader } from "./private-preview-agent.mjs";
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
-const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding)(?:\/revisions\/([1-9][0-9]{0,9}))?$/;
+const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|services)(?:\/revisions\/([1-9][0-9]{0,9}))?$/;
 const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content)|\/review\/([a-f0-9-]{36}))?$/;
 const maxConfigurationRevision = 2147483647;
 const resourceId = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -301,6 +302,19 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, result.inventory);
   }
 
+  async function handleServiceCatalog(event, method, [, organization, project, application, environment]) {
+    if (method !== "GET" || !uuid.test(organization)) throw new RequestError(404, "not_found");
+    const actor = await requireAccount(event);
+    const scope = { organization, project, application, environment };
+    const configuration = await records.readWorkloadConfiguration(actor, scope);
+    if (configuration === null) throw new RequestError(404, "not_found");
+    if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
+    // The existing binding read rechecks the current grant and complete target before returning any evidence.
+    const repository = await records.readRepositoryBinding(actor, scope);
+    if (repository === null) throw new RequestError(404, "not_found");
+    return reply(200, environmentServiceCatalog(scope, configuration, repository));
+  }
+
   async function handleRepositoryBinding(event, method, [, organization, project, application, environment]) {
     if (method !== "GET" || !uuid.test(organization)) throw new RequestError(404, "not_found");
     const actor = await requireAccount(event);
@@ -376,6 +390,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (workload?.[5] === "inspection" && !workload[6]) return handleObservation(event, method, workload);
     if (workload?.[5] === "published-releases" && !workload[6]) return handleReleaseInventory(event, method, workload);
     if (workload?.[5] === "repository-binding" && !workload[6]) return handleRepositoryBinding(event, method, workload);
+    if (workload?.[5] === "services" && !workload[6]) return handleServiceCatalog(event, method, workload);
     const preview = typeof path === "string" && path.match(previewReleasePath);
     if (preview) return handlePrivatePreview(event, method, preview);
     const registry = typeof path === "string" && path.match(registryPath);

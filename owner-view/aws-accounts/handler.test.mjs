@@ -599,7 +599,7 @@ test("the developer capability reference is versioned, no-store, and session-gat
     assert.equal(reference.authentication, "cloud-account-session");
     assert.deepEqual(Object.keys(reference).sort(), ["authentication", "operations", "schema"]);
     assert.deepEqual(reference.operations.map(operation => operation.id), [
-      "registry.projects.list", "registry.applications.list", "repository.binding.read", "configuration.read",
+      "registry.projects.list", "registry.applications.list", "repository.binding.read", "services.catalog.read", "configuration.read",
       ...(observation ? ["workload.inspection.read"] : []),
       ...(observation?.releasesAvailable ? ["workload.releases.read"] : [])
     ]);
@@ -696,3 +696,107 @@ for (const [name, endpoint, providerMethod, resultKey, field] of [
     assert.doesNotMatch(lostSession.body, new RegExp(field));
   });
 }
+
+test("environment catalog resolves scoped record evidence without turning it into entitlement", async () => {
+  const scope = { organization: ids[0], project: "workspace", application: "independent", environment: "development" };
+  const base = `/api/cloud/v1/organizations/${scope.organization}/projects/${scope.project}/applications/${scope.application}/environments/`;
+  const reads = [];
+  const date = "2026-12-01T18:00:00.000Z";
+  let bindingRecorded = true;
+  let grant = true;
+  let fail = false;
+  let revokeBetweenReads = false;
+  const { handle, register, request } = fixture({ records: {
+    async readWorkloadConfiguration(actor, target) {
+      reads.push(["configuration", actor, target]);
+      if (!grant || actor !== "actor-0" || target.environment !== scope.environment || target.application !== scope.application) return null;
+      return { revision: 1, configuration: { logLevel: "warn", requestTimeoutMs: 700 }, savedAt: date };
+    },
+    async readRepositoryBinding(actor, target) {
+      reads.push(["repository", actor, target]);
+      if (fail) throw new Error("internal diagnostic must stay private");
+      if (revokeBetweenReads) return null;
+      return { binding: bindingRecorded ? { repository: "private/source", repositoryId: "123", ref: "refs/heads/main", recordedAt: date } : null };
+    }
+  } });
+  const read = ({ token = tokens[0], method = "GET", path = base + scope.environment + "/services" } = {}) =>
+    handle({ ...event(method, "", { token }), rawPath: path });
+  assert.equal((await read({ token: "" })).statusCode, 401);
+  await register(allowedEmails[0]);
+  await register(allowedEmails[1]);
+  assert.equal((await read({ method: "POST" })).statusCode, 404);
+  assert.equal((await read({ path: base + scope.environment + "/services/revisions/1" })).statusCode, 404);
+  assert.equal(reads.length, 0);
+
+  const first = await read();
+  assert.equal(first.statusCode, 200);
+  assert.equal(first.headers["cache-control"], "no-store");
+  assert.deepEqual(reads, [["configuration", "actor-0", scope], ["repository", "actor-0", scope]]);
+  const catalog = JSON.parse(first.body);
+  assert.equal(catalog.schema, "paige.cloud.environment-service-catalog.v1");
+  assert.equal(catalog.catalogVersion, 1);
+  assert.deepEqual(catalog.scope, scope);
+  assert.equal(new Set(catalog.services.map(service => service.id)).size, 17);
+  assert.equal(new Set(catalog.services.map(service => service.family)).size, 7);
+  assert.ok(catalog.services.every(service => service.entitlement.state === "unknown" && service.operationalAvailability.state === "unverified"));
+  const evidence = (data, id) => data.services.find(service => service.id === id).recordEvidence;
+  assert.deepEqual(evidence(catalog, "cloud.repository-binding"), { state: "recorded", source: "repository.binding.read", recordedAt: date });
+  assert.deepEqual(evidence(catalog, "cloud.configuration"), { state: "recorded", source: "configuration.read", recordedAt: date });
+  assert.deepEqual(evidence(catalog, "cloud.database"), { state: "unknown" });
+  assert.doesNotMatch(first.body, /private\/source|repositoryId|refs\/heads|logLevel|requestTimeoutMs/);
+
+  const denied = await read({ token: tokens[1] });
+  const missing = await read({ path: base + "production/services" });
+  assert.equal(denied.statusCode, 404);
+  assert.deepEqual(denied, missing);
+  assert.equal(reads.length, 4);
+
+  bindingRecorded = false;
+  assert.deepEqual(evidence(JSON.parse((await read()).body), "cloud.repository-binding"), {
+    state: "not_recorded", source: "repository.binding.read"
+  });
+  fail = true;
+  const error = await read();
+  assert.equal(error.statusCode, 503);
+  assert.deepEqual(JSON.parse(error.body), { error: "account_service_unavailable" });
+  assert.equal(error.headers["cache-control"], "no-store");
+  fail = false;
+  assert.equal((await read()).statusCode, 200);
+
+  revokeBetweenReads = true;
+  assert.deepEqual(await read(), denied);
+  revokeBetweenReads = false;
+  grant = false;
+  assert.deepEqual(await read(), denied);
+  assert.equal((await request("POST", "/sign-out", { token: tokens[0] })).statusCode, 204);
+  assert.equal((await read()).statusCode, 401);
+});
+
+test("environment catalog fails closed if a prior identity or a record becomes invalid", async () => {
+  const path = `/api/cloud/v1/organizations/${ids[0]}/projects/workspace/applications/independent/environments/development/services`;
+  let unavailable = false;
+  let loseSession = false;
+  let active = true;
+  let repositoryReads = 0;
+  const { handle, register } = fixture({
+    identity: { async verify() { return active ? { subject: "0", email: allowedEmails[0] } : null; } },
+    records: {
+      async readWorkloadConfiguration() {
+        if (loseSession) active = false;
+        return unavailable ? { revision: 0 } : { revision: 0, configuration: null };
+      },
+      async readRepositoryBinding() { repositoryReads++; return { binding: null }; }
+    }
+  });
+  await register(allowedEmails[0]);
+  const read = () => handle({ ...event("GET", "", { token: tokens[0] }), rawPath: path });
+  const empty = await read();
+  assert.equal(empty.statusCode, 200);
+  assert.deepEqual(JSON.parse(empty.body).services.find(service => service.id === "cloud.configuration").recordEvidence,
+    { state: "not_recorded", source: "configuration.read" });
+  unavailable = true;
+  assert.equal((await read()).statusCode, 503);
+  loseSession = true;
+  assert.equal((await read()).statusCode, 401);
+  assert.equal(repositoryReads, 2);
+});

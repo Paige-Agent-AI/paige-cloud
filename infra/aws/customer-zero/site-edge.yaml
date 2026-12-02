@@ -100,7 +100,7 @@ Resources:
           '/assets/visuals.css', '/assets/experience.js'];
         var authPrefix = '/api/cloud/auth/';
         var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
-        var workload = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/[a-z0-9][a-z0-9-]{0,47}\/(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
+        var workload = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/[a-z0-9][a-z0-9-]{0,47}\/(?:inspection|published-releases|repository-binding|services|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
         var privatePreview = /^(\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/preview\/private-preview)(?:\/(content|review\/[a-f0-9-]{36}))?$/;
 
         function response(status, description, type, method, body) {
@@ -200,7 +200,7 @@ Resources:
             if (experienceAssets.indexOf(request.uri) !== -1) return request;
             return response(404, 'Not Found', 'text/plain', request.method, 'Experience not found.');
           }
-          // Replace client input. The origin accepts this budget signal only through the trusted edge.
+          // Replace untrusted IP.
           request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
           var accountPage = accountPages.indexOf(uri) !== -1;
           if ('${SiteAccessMode}' === 'marketing-public' && !evaluator) {
@@ -244,7 +244,7 @@ Resources:
           }
           if ((request.method === 'GET' && uri === '/api/cloud/v1/developer/capabilities') ||
               auth === 'account' || /^organizations(?:\/[a-fA-F0-9-]{36})?$/.test(auth) ||
-              registry.test(uri) || workload.test(uri)) {
+              registry.test(uri) || (workload.test(uri) && (request.method === 'GET' || !uri.endsWith('/services')))) {
             if (!hasSessionCookie(request)) return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
             return request;
           }
