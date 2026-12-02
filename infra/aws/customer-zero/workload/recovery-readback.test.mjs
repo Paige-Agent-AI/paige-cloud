@@ -161,3 +161,20 @@ test("preflight requires the targeted immutable version to be active with verifi
   } } };
   assert.equal(verifyRecoveryPreflight({ ...input, targetConfiguration }, now).reason, "approved_configuration_not_verified");
 });
+
+test("preflight accepts an explicitly unconfigured rollback target only when both reads agree", () => {
+  const input = preflightFixture();
+  const [listed, current] = input.inventory.versions.Versions;
+  const withoutSettings = Object.fromEntries(Object.entries(listed.Environment.Variables)
+    .filter(([key]) => !key.startsWith("CLOUD_SETTINGS_")));
+  const environment = { Variables: withoutSettings };
+  input.approved.target.configuration = null;
+  input.targetConfiguration.Environment = environment;
+  input.inventory.versions.Versions = [{ ...listed, Environment: environment }, current];
+  input.inventory.before.RoutingConfig = { AdditionalVersionWeights: {} };
+  input.inventory.after.RoutingConfig = {};
+  assert.equal(verifyRecoveryPreflight(input, now).state, "precondition_verified");
+
+  input.targetConfiguration.Environment = listed.Environment;
+  assert.equal(verifyRecoveryPreflight(input, now).reason, "approved_configuration_not_verified");
+});
