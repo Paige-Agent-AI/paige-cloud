@@ -18,6 +18,7 @@ const observedAt = Date.parse("2026-12-02T10:00:00Z");
 
 function fixture(enabled = true) {
   let row, retired, failAfterData, refuse, expiry = observedAt + 3_600_000, checkedAt = observedAt;
+  let authorityReads = 0;
   const decisions = [];
   const records = {
     reserveAccountEmail: async () => true,
@@ -39,6 +40,7 @@ function fixture(enabled = true) {
       return true;
     },
     async readEngineeringAgentAuthority(scope, grantId, digest) {
+      authorityReads++;
       if (retired || grantId !== row?.id || digest !== row?.digest ||
           Object.keys(scope).some(key => scope[key] !== row.scope[key])) return null;
       return { id: row.id, sponsor: row.sponsor, expiresAt: row.expiresAt };
@@ -59,7 +61,8 @@ function fixture(enabled = true) {
     origin, edgeKey: edge, evaluatorEmails: [], enrollmentMode: "public", records,
     identity: { verify: async token => token === "auth.owner.session" ? { subject: owner, email: "owner@example.test" }
       : token === "auth.other.session" ? { subject: other, email: "other@example.test" } : null },
-    engineeringAgentAccess: enabled ? createEngineeringAgentAccess({ records, decide, clock: () => checkedAt }) : undefined
+    engineeringAgentAccess: enabled
+      ? createEngineeringAgentAccess({ records, decide, signingSecret: edge, clock: () => checkedAt }) : undefined
   });
   async function request(method, path, { actor, token, from, body } = {}) {
     const response = await handler({ rawPath: path, requestContext: { http: { method } },
@@ -70,7 +73,7 @@ function fixture(enabled = true) {
     return { status: response.statusCode, body: response.body ? JSON.parse(response.body) : null,
       cacheControl: response.headers["cache-control"] };
   }
-  return { request, decisions, getRow: () => row, failRead: () => { failAfterData = true; },
+  return { request, decisions, getRow: () => row, authorityReads: () => authorityReads, failRead: () => { failAfterData = true; },
     refuseRead: () => { refuse = true; }, expire: () => { checkedAt = expiry; } };
 }
 
@@ -143,4 +146,16 @@ test("the default-off runtime exposes no management operations", async () => {
   const available = await fixture().request("GET", "/api/cloud/v1/developer/capabilities", { actor: "owner" });
   assert(!available.body.onboarding.pending.some(item => item.id === "engineering-identity"));
   assert.equal(available.body.operations.filter(item => item.id.startsWith("engineering-agents.")).length, 3);
+});
+
+test("a correctly shaped token with the wrong issuer tag never reaches the Accounts database", async () => {
+  const { request, authorityReads } = fixture();
+  const { body: { token } } = await request("POST", grants, { actor: "owner", from: origin, body: { id } });
+  const separator = token.lastIndexOf(".") + 1;
+  const changed = token.slice(0, separator) + (token[separator] === "a" ? "b" : "a") + token.slice(separator + 1);
+  assert.equal(changed.length, token.length);
+  assert.equal((await request("GET", env + "/services", { token: changed })).status, 401);
+  assert.equal(authorityReads(), 0);
+  assert.equal((await request("GET", env + "/services", { token })).status, 200);
+  assert.equal(authorityReads(), 2);
 });

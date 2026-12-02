@@ -6,7 +6,7 @@ import { developerCapabilities, developerCapabilitiesPath } from "./developer-ca
 import { environmentServiceCatalog } from "./service-catalog.mjs";
 import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
 import { previewAgentHeader } from "./private-preview-agent.mjs";
-import { engineeringAgentHeader, engineeringAgentId, newEngineeringAgentCredential } from "./engineering-agent.mjs";
+import { engineeringAgentHeader, engineeringAgentId } from "./engineering-agent.mjs";
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
@@ -309,7 +309,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (event.headers?.[engineeringAgentHeader] !== undefined) {
       if (!engineeringAgentAccess || sessionToken(event) || event.headers?.origin !== undefined ||
           event.headers?.[previewAgentHeader] !== undefined) throw new RequestError(401, "sign_in_required");
-      const result = await engineeringAgentAccess(event.headers[engineeringAgentHeader], scope);
+      const result = await engineeringAgentAccess.readCatalog(event.headers[engineeringAgentHeader], scope);
       if (result.status === 401) throw new RequestError(401, "agent_credential_required");
       if (result.status === 403) throw new RequestError(403, "agent_access_denied");
       if (result.status !== 200 || !result.catalog) throw new Error("Invalid Agent catalog result");
@@ -347,7 +347,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     }
     const { id } = readJson(event, ["id"], 256);
     if (typeof id !== "string" || !engineeringAgentId.test(id) || id === actor) throw new RequestError(400, "invalid_grant");
-    const { token, digest } = newEngineeringAgentCredential(id);
+    const { token, digest } = engineeringAgentAccess.issue(id);
     const result = await records.issueEngineeringAgent(actor, scope, id, digest);
     if (result === null) throw new RequestError(404, "not_found");
     if (result.error === "agent_grant_conflict") throw new RequestError(409, result.error);

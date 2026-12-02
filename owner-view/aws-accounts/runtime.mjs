@@ -270,7 +270,9 @@ let workloadObservation;
 let engineeringAgentAccess;
 if (process.env.CLOUD_ENGINEERING_AGENTS_ENABLED === "true") {
   const { decideGovernedExecution } = await import("./canonical-spine/governedExecution.mjs");
-  engineeringAgentAccess = createEngineeringAgentAccess({ records, decide: decideGovernedExecution });
+  engineeringAgentAccess = createEngineeringAgentAccess({
+    records, decide: decideGovernedExecution, signingSecret: CLOUD_EDGE_KEY
+  });
 }
 if (CLOUD_INSPECTION_ALIAS) {
   const scope = parseInspectionScope(CLOUD_INSPECTION_SCOPE);
