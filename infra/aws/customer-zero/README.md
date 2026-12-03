@@ -203,6 +203,8 @@ A fresh capture verifies the exact scope, published version, digest, running com
 
 File source, approval, execution, AWS readback, attempts and cost in ANT-176. For deterministic evaluation, run `grade-recovery.mjs <verified-PAIGE-trajectory-registry.ts> <operator-readback-receipt.json>` offline. It uses the digest-pinned original PAIGE Intelligence verdict function to grade diagnosis, scoped planning, authorized execution and independent recovery against provider and change-set receipts. It creates no separate evaluator registry or execution history. Filing in Intelligence, durable Work and automated approval redemption remain separate qualification.
 
+The execution criterion requires the approved action to match the diagnosed incident, its scope, evidence digest and exact source and target releases. The recovery criterion requires healthy readback of the approved target version and digest after the recorded operation. Each criterion records evidence quality without granting permission or attributing a provider effect to a Work attempt.
+
 ### Durable recovery contract qualification
 
 Run against an empty database named `paige_recovery_qualification_*` on a **disposable PostgreSQL 16 cluster listening only on loopback**. Use a test superuser, since the setup creates cluster-scoped fixture roles. Destroy the isolated cluster after the run. Use a normal checkout containing the pinned PAIGE Agent AI revision. Node 24 verifies the original file digests before evaluating them.
