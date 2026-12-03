@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { planVerifiedDisposableStackExecution } from "./scoped-stack-evidence.mjs";
+import { planVerifiedDisposableStackExecution, verifyDisposableStackDeletion } from "./scoped-stack-evidence.mjs";
 
 const accountId = "123456789012";
 const region = "us-east-2";
@@ -107,5 +107,100 @@ test("denies incomplete, nested, mismatched and sibling change sets", () => {
     { ...response.siblings, response: { Summaries: [...response.siblings.response.Summaries, { ChangeSetId: changeSetArn + "other" }] } },
   ]) {
     assert.throws(() => planVerifiedDisposableStackExecution(approved, scope, { ...response, siblings }), /sibling/);
+  }
+});
+
+const cleanup = {
+  operation: "delete_disposable_stack", stackArn, executionRoleArn: approved.executionRoleArn,
+  attemptId: "0b34fb73-aaa9-4dbd-a701-221d693f134d",
+  cleanupBefore: "2026-12-03T00:50:00Z",
+};
+const deletionTime = Date.parse("2026-12-03T00:49:00Z");
+const terminalTime = deletionTime + 1_000;
+const db = { LogicalResourceId: "Db", PhysicalResourceId: "original-db", ResourceType: "AWS::RDS::DBCluster" };
+const role = { LogicalResourceId: "StackRole", PhysicalResourceId: "original-role", ResourceType: "AWS::IAM::Role" };
+const deletion = {
+  dispatch: {
+    startedAt: Date.parse("2026-12-03T00:48:00Z"),
+    request: { StackName: stackArn, RoleARN: cleanup.executionRoleArn, ClientRequestToken: "cleanup-" + cleanup.attemptId },
+    resources: [db, role],
+  },
+  stackRead: {
+    request: { StackName: stackArn },
+    response: { Stacks: [{ StackId: stackArn, StackStatus: "DELETE_COMPLETE", DeletionTime: new Date(deletionTime) }] },
+  },
+  eventRead: {
+    request: { StackName: stackArn },
+    response: { StackEvents: [{ StackId: stackArn, PhysicalResourceId: stackArn,
+      ResourceType: "AWS::CloudFormation::Stack", ResourceStatus: "DELETE_COMPLETE",
+      EventId: "provider-terminal-event", Timestamp: new Date(terminalTime),
+      ClientRequestToken: "cleanup-" + cleanup.attemptId }] },
+  },
+  resourcePages: [
+    { request: { StackName: stackArn }, response: {
+      StackResourceSummaries: [{ ...db, ResourceStatus: "DELETE_COMPLETE" }], NextToken: "page-2",
+    } },
+    { request: { StackName: stackArn, NextToken: "page-2" }, response: {
+      StackResourceSummaries: [{ ...role, ResourceStatus: "DELETE_COMPLETE" }],
+    } },
+  ],
+};
+
+test("verifies a surviving deletion record and every original physical resource after the effect deadline", () => {
+  assert.deepEqual(verifyDisposableStackDeletion(cleanup, scope, deletion), {
+    stackArn, cleanupAttemptId: cleanup.attemptId, deletedAt: deletionTime,
+    providerEventId: "provider-terminal-event", completedAt: terminalTime, deletedResourceCount: 2,
+  });
+});
+
+test("a concurrent or background-provider deletion cannot be attributed to the authorized Work attempt", () => {
+  for (const patch of [
+    { ClientRequestToken: "expiry-backstop" }, { PhysicalResourceId: stackArn + "unrelated" },
+    { ResourceType: "AWS::RDS::DBCluster" }, { ResourceStatus: "DELETE_IN_PROGRESS" },
+    { Timestamp: new Date(deletionTime - 1) },
+  ]) {
+    assert.throws(() => verifyDisposableStackDeletion(cleanup, scope, {
+      ...deletion, eventRead: { ...deletion.eventRead, response: {
+        StackEvents: [{ ...deletion.eventRead.response.StackEvents[0], ...patch }],
+      } },
+    }), /attributed/);
+  }
+});
+
+test("denies aliased cleanup, stale or unconfirmed deletion and forced or retained effects", () => {
+  for (const patch of [
+    { ClientRequestToken: "unrelated-cleanup" }, { RetainResources: [db.LogicalResourceId] },
+    { DeletionMode: "FORCE_DELETE_STACK" },
+  ]) {
+    assert.throws(() => verifyDisposableStackDeletion(cleanup, scope, {
+      ...deletion, dispatch: { ...deletion.dispatch, request: { ...deletion.dispatch.request, ...patch } },
+    }), /cleanup dispatch/);
+  }
+  for (const patch of [
+    { StackStatus: "DELETE_IN_PROGRESS" }, { DeletionTime: deletion.dispatch.startedAt - 1 }, { StackId: "same-name" },
+  ]) {
+    assert.throws(() => verifyDisposableStackDeletion(cleanup, scope, {
+      ...deletion, stackRead: { ...deletion.stackRead, response: {
+        Stacks: [{ ...deletion.stackRead.response.Stacks[0], ...patch }],
+      } },
+    }), /deletion is unverified/);
+  }
+  for (const patch of [{ ResourceStatus: "DELETE_SKIPPED" }, { PhysicalResourceId: "replacement-db" }]) {
+    const pages = structuredClone(deletion.resourcePages);
+    Object.assign(pages[0].response.StackResourceSummaries[0], patch);
+    assert.throws(() => verifyDisposableStackDeletion(cleanup, scope, {
+      ...deletion, resourcePages: pages,
+    }), /physical resource/);
+  }
+});
+
+test("keeps cleanup unverified on a partial resource inventory or invalid continuation", () => {
+  const [first, last] = deletion.resourcePages;
+  for (const resourcePages of [
+    [first], [last], [first, { ...last, request: { StackName: "unrelated", NextToken: "page-2" } }],
+    [first, { ...last, response: { ...last.response, NextToken: "page-2" } }],
+  ]) {
+    assert.throws(() => verifyDisposableStackDeletion(cleanup, scope, { ...deletion, resourcePages }),
+      /resource readback|resource pagination/);
   }
 });

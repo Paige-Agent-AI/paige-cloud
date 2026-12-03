@@ -76,7 +76,7 @@ export function planScopedStackCleanup(approved, { accountId, region, now = Date
       },
       {
         Effect: "Allow",
-        Action: ["cloudformation:DescribeStacks", "cloudformation:ListStackResources"],
+        Action: ["cloudformation:DescribeStacks", "cloudformation:ListStackResources", "cloudformation:DescribeStackEvents"],
         Resource: stackArn,
         Condition: { StringEquals: { "aws:RequestedRegion": region } }
       },

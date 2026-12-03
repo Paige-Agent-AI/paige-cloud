@@ -56,7 +56,7 @@ test("can renew the separate cleanup authority after execution closes", () => {
       Condition: { StringEquals: { "aws:RequestedRegion": scope.region, "cloudformation:RoleArn": cleanup.executionRoleArn }, DateLessThan: deadline }
     },
     {
-      Effect: "Allow", Action: ["cloudformation:DescribeStacks", "cloudformation:ListStackResources"], Resource: cleanup.stackArn,
+      Effect: "Allow", Action: ["cloudformation:DescribeStacks", "cloudformation:ListStackResources", "cloudformation:DescribeStackEvents"], Resource: cleanup.stackArn,
       Condition: { StringEquals: { "aws:RequestedRegion": scope.region } }
     },
     {
