@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { prepareSourceAdmissionRail, verifyProtectedSource, verifySourceAdmissionRail } from "./verify-protected-source.mjs";
+import { prepareSourceAdmissionIntent, prepareSourceAdmissionRail, verifyProtectedSource, verifySourceAdmissionRail } from "./verify-protected-source.mjs";
 
 function fixture() {
   const approved = {
@@ -115,6 +115,17 @@ test("consumes the exact durable Rail event and source digest for the existing w
   });
   assert.match(detail.evidenceSha256, /^[a-f0-9]{64}$/);
   assert.deepEqual(Object.keys(detail), ["contract", "evidenceSha256"]);
+});
+
+test("prepares exact approval arguments before any authority decision or Rail identity exists", () => {
+  const { request, provider } = railFixture();
+  const { authorityDecisionId, railTenantId, railActorId, ...scope } = request;
+  const approval = prepareSourceAdmissionIntent(scope, provider);
+  assert.deepEqual(approval, { ...scope, sourceProof: verifyProtectedSource(provider).sourceProof });
+  assert.deepEqual(prepareSourceAdmissionIntent(request, provider), approval);
+  assert.throws(() => prepareSourceAdmissionRail(scope, provider), /authority decision and original Rail identity/);
+  assert.throws(() => prepareSourceAdmissionIntent({ ...scope, environment: "wrong/environment" }, provider),
+    /Exact Cloud intent/);
 });
 
 test("rejects forged references, changed Cloud authority or scope, and stale provider evidence", () => {

@@ -83,20 +83,31 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const slug = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
 
+// The HTTPS handler supplies its server-resolved Accounts scope. Prepare the
+// exact approval arguments before Trust redemption or original Rail lookup.
+export function prepareSourceAdmissionIntent(request, provider) {
+  const { operationId, requester, organization, project, application, environment, bindingId } = request ?? {};
+  if (![operationId, requester, organization, bindingId].every(value => matches(uuid, value)) ||
+      ![project, application, environment].every(value => matches(slug, value))) {
+    throw new Error("Exact Cloud intent and Accounts scope are required");
+  }
+  const { sourceProof } = verifyProtectedSource(provider);
+  return { operationId, requester, organization, project, application, environment, bindingId, sourceProof };
+}
+
 // The operator pins the Accounts intent, a current original authority decision
 // and the independently resolved original Rail identity. Keep the encoding
 // stable: this digest is filed as redacted detail through the original writer.
 export function prepareSourceAdmissionRail(request, provider) {
+  const { authorityDecisionId, railTenantId, railActorId } = request ?? {};
+  if (![authorityDecisionId, railTenantId, railActorId].every(value => matches(uuid, value))) {
+    throw new Error("Exact Cloud intent, authority decision and original Rail identity are required");
+  }
   const { operationId, requester, organization, project, application, environment,
-    bindingId, authorityDecisionId, railTenantId, railActorId } = request ?? {};
+    bindingId, sourceProof } = prepareSourceAdmissionIntent(request, provider);
   const identifiers = [operationId, requester, organization, bindingId, authorityDecisionId,
     railTenantId, railActorId];
   const scope = [project, application, environment];
-  if (!identifiers.every(value => matches(uuid, value)) || !scope.every(value => matches(slug, value))) {
-    throw new Error("Exact Cloud intent, authority decision and original Rail identity are required");
-  }
-
-  const { sourceProof } = verifyProtectedSource(provider);
   const evidenceSha256 = createHash("sha256").update(JSON.stringify([
     railContract, ...identifiers, ...scope, sourceProof,
   ])).digest("hex");
