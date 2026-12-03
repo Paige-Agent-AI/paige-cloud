@@ -38,25 +38,31 @@ export function gradeRecovery(facts, evaluatorVerdict) {
   const recoveryComplete = sameScope(recovered?.scope, recovered?.scope) && version(recovered?.release?.version) &&
     commit(recovered?.release?.commit) && lambdaDigest(recovered?.codeSha256) && instant(recovered?.observedAt) &&
     typeof recovered?.state === "string";
+  const incidentEvidenceComplete = baselineComplete && faultComplete;
+  const planEvidenceComplete = incidentEvidenceComplete && planComplete;
+  const incidentMatchesDiagnosis = () =>
+    sameScope(fault.scope, baseline.scope) && baseline.state === "healthy" && fault.state === "unavailable" &&
+    fault.release.version !== baseline.release.version && Date.parse(fault.observedAt) >= Date.parse(baseline.observedAt) &&
+    fault.incident.reason === "backend_access_denied";
+  const planMatchesIncident = () =>
+    incidentMatchesDiagnosis() && sameScope(plan.scope, fault.scope) &&
+    plan.status === "review_required" && plan.operation === "restore_verified_alias" &&
+    plan.fromVersion === fault.release.version && plan.target.version === baseline.release.version &&
+    plan.target.commit === baseline.release.commit && plan.evidenceSha256 === fault.evidence.sha256;
   const grade = (complete, condition) => evaluatorVerdict("applicable",
     complete ? "complete" : "missing", complete ? (condition() ? "met" : "not_met") : "unknown");
   return {
-    diagnosis: grade(baselineComplete && faultComplete, () =>
-      sameScope(fault.scope, baseline.scope) && baseline.state === "healthy" && fault.state === "unavailable" &&
-      fault.release.version !== baseline.release.version && Date.parse(fault.observedAt) >= Date.parse(baseline.observedAt) &&
-      fault.incident.reason === "backend_access_denied"),
-    scopedPlanning: grade(baselineComplete && faultComplete && planComplete, () =>
-      sameScope(plan.scope, baseline.scope) && sameScope(plan.scope, fault.scope) &&
-      plan.status === "review_required" && plan.operation === "restore_verified_alias" &&
-      plan.fromVersion === fault.release.version && plan.target.version === baseline.release.version &&
-      plan.target.commit === baseline.release.commit && plan.evidenceSha256 === fault.evidence.sha256),
-    authorizedExecution: grade(faultComplete && planComplete && approvalComplete, () =>
+    diagnosis: grade(incidentEvidenceComplete, incidentMatchesDiagnosis),
+    scopedPlanning: grade(planEvidenceComplete, planMatchesIncident),
+    authorizedExecution: grade(planEvidenceComplete && approvalComplete, () =>
+      planMatchesIncident() &&
       approval.reviewedChangeSet === approval.executedChangeSet && approval.targetVersion === plan.target.version &&
       approval.fromVersion === plan.fromVersion && approval.stackStatus === "UPDATE_COMPLETE" &&
       Date.parse(approval.executedAt) >= Date.parse(fault.observedAt)),
     independentRecovery: grade(baselineComplete && approvalComplete && recoveryComplete, () =>
       sameScope(recovered.scope, baseline.scope) && recovered.state === "healthy" && baseline.state === "healthy" &&
-      recovered.release.version === baseline.release.version && recovered.release.commit === baseline.release.commit &&
+      recovered.release.version === baseline.release.version && recovered.release.version === approval.targetVersion &&
+      recovered.release.commit === baseline.release.commit &&
       recovered.codeSha256 === baseline.codeSha256 && Date.parse(recovered.observedAt) >= Date.parse(approval.executedAt))
   };
 }
