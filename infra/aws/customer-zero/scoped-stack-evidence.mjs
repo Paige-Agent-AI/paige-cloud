@@ -129,18 +129,13 @@ export function planVerifiedDisposableStackExecution(approved, providerScope, ev
   return planned;
 }
 
-// Verify CloudFormation's deletion record against the exact physical resources
-// captured before dispatch. Work still needs native service readback for
-// effects outside the stack lifecycle before releasing a financial reservation.
-export function verifyDisposableStackDeletion(approved, providerScope, evidence) {
-  const { dispatch, stackRead, eventRead, resourcePages } = evidence ?? {};
+function verifiedCleanupDispatch(approved, providerScope, dispatch) {
   const planned = planScopedStackCleanup(approved, { ...providerScope, now: dispatch?.startedAt });
-  const { stackArn } = approved;
-  const { StackName, RoleARN, ClientRequestToken } = dispatch?.request ?? {};
+  const request = dispatch?.request ?? {};
   if (!Number.isFinite(dispatch?.startedAt) || !Number.isFinite(providerScope?.now) ||
-      dispatch.startedAt > providerScope.now || StackName !== stackArn ||
-      RoleARN !== planned.request.RoleARN || ClientRequestToken !== planned.request.ClientRequestToken ||
-      dispatch.request.DeletionMode !== undefined || dispatch.request.RetainResources !== undefined ||
+      dispatch.startedAt > providerScope.now ||
+      Object.keys(request).length !== Object.keys(planned.request).length ||
+      Object.entries(planned.request).some(([key, value]) => !Object.hasOwn(request, key) || request[key] !== value) ||
       !Array.isArray(dispatch.resources) || dispatch.resources.length === 0) {
     throw new Error("Original disposable-stack cleanup dispatch is unverified");
   }
@@ -152,33 +147,107 @@ export function verifyDisposableStackDeletion(approved, providerScope, evidence)
         resource.ResourceType.startsWith("AWS::CloudFormation::") || expected.has(resource.LogicalResourceId)) {
       throw new Error("Original disposable-stack resource manifest is invalid");
     }
-    expected.set(resource.LogicalResourceId, resource);
+    expected.set(resource.LogicalResourceId, {
+      PhysicalResourceId: resource.PhysicalResourceId,
+      ResourceType: resource.ResourceType,
+    });
   }
+  return { planned, expected };
+}
 
+function verifiedDeletionTime(stackArn, stackRead, startedAt, now) {
   const stack = stackRead?.response?.Stacks?.[0];
   const deletedAt = providerTime(stack?.DeletionTime);
   if (stackRead?.request?.StackName !== stackArn || stackRead.request.NextToken !== undefined ||
-      stackRead.response?.NextToken !== undefined || stackRead.response?.Stacks?.length !== 1 ||
+      (stackRead.response?.NextToken ?? undefined) !== undefined || stackRead.response?.Stacks?.length !== 1 ||
       stack?.StackId !== stackArn || stack.StackStatus !== "DELETE_COMPLETE" ||
       stack.ParentId || stack.RootId || !Number.isFinite(deletedAt) ||
-      deletedAt < dispatch.startedAt || deletedAt > providerScope.now) {
+      deletedAt < startedAt || deletedAt > now) {
     throw new Error("Disposable stack deletion is unverified");
   }
-  // A completed stack alone cannot identify the Work dispatch. An independent
-  // expiry backstop or administrator can delete the same physical target.
-  const events = eventRead?.response?.StackEvents;
-  if (eventRead?.request?.StackName !== stackArn || eventRead.request.NextToken !== undefined ||
-      !Array.isArray(events)) {
+  return deletedAt;
+}
+
+function nextReadbackPage(response, usedTokens, kind = "readback") {
+  const token = response?.NextToken ?? undefined;
+  if (token !== undefined && (typeof token !== "string" || !token || usedTokens.has(token))) {
+    throw new Error(`Invalid disposable-stack ${kind} pagination`);
+  }
+  if (token !== undefined) usedTokens.add(token);
+  return token;
+}
+
+function matchesDeletionEvent(event, stackArn, token) {
+  return event?.StackId === stackArn && event.PhysicalResourceId === stackArn &&
+    event.ResourceType === "AWS::CloudFormation::Stack" && event.ResourceStatus === "DELETE_COMPLETE" &&
+    event.ClientRequestToken === token;
+}
+
+function verifiedDeletionEvent(eventPages, stackArn, token, deletedAt, now) {
+  if (!Array.isArray(eventPages) || eventPages.length === 0) {
     throw new Error("Missing exact disposable-stack deletion event readback");
   }
-  const terminal = events.find(event => event?.StackId === stackArn && event.PhysicalResourceId === stackArn &&
-    event.ResourceType === "AWS::CloudFormation::Stack" && event.ResourceStatus === "DELETE_COMPLETE" &&
-    event.ClientRequestToken === planned.request.ClientRequestToken);
+  const usedTokens = new Set();
+  let nextToken;
+  let terminal;
+  for (const [index, page] of eventPages.entries()) {
+    const events = page?.response?.StackEvents;
+    if (page?.request?.StackName !== stackArn || page.request.NextToken !== nextToken ||
+        (index > 0 && nextToken === undefined) || !Array.isArray(events)) {
+      throw new Error("Missing exact disposable-stack deletion event readback");
+    }
+    nextToken = nextReadbackPage(page.response, usedTokens);
+    terminal = events.find(event => matchesDeletionEvent(event, stackArn, token));
+    if (terminal) break;
+  }
   const terminalAt = providerTime(terminal?.Timestamp);
   if (typeof terminal?.EventId !== "string" || !terminal.EventId || !Number.isFinite(terminalAt) ||
-      terminalAt < deletedAt || terminalAt > providerScope.now) {
+      terminalAt < deletedAt || terminalAt > now) {
     throw new Error("Disposable stack deletion was not attributed to the original Work dispatch");
   }
+  return { providerEventId: terminal.EventId, completedAt: terminalAt };
+}
+
+async function readStackPages(read, operation, stackArn, stop) {
+  const pages = [];
+  const usedTokens = new Set();
+  let nextToken;
+  // Disposable stacks are bounded. Never keep a Work attempt reading an
+  // unbounded provider history or release the reservation on partial evidence.
+  for (let page = 0; page < 100; page++) {
+    const request = { StackName: stackArn, ...(nextToken === undefined ? {} : { NextToken: nextToken }) };
+    const response = await read(operation, { ...request });
+    pages.push({ request, response });
+    nextToken = nextReadbackPage(response, usedTokens);
+    if (nextToken === undefined || stop?.(response)) return pages;
+  }
+  throw new Error("Disposable-stack readback pagination exceeds the bounded collection limit");
+}
+
+export async function readVerifiedDisposableStackDeletion(approved, providerScope, dispatch, read) {
+  const { planned, expected } = verifiedCleanupDispatch(approved, providerScope, dispatch);
+  const { stackArn, attemptId: cleanupAttemptId } = approved;
+  const { startedAt } = dispatch;
+  const deletedResourceCount = expected.size;
+  const { now } = providerScope;
+  const token = planned.request.ClientRequestToken;
+  const stackRead = {
+    request: { StackName: stackArn },
+    response: await read("DescribeStacks", { StackName: stackArn }),
+  };
+  const deletedAt = verifiedDeletionTime(stackArn, stackRead, startedAt, now);
+  // The stack status alone cannot distinguish Work's cleanup from an
+  // independent expiry backstop or administrator acting on the same stack.
+  const eventPages = await readStackPages(read, "DescribeStackEvents", stackArn, response =>
+    Array.isArray(response?.StackEvents) &&
+    response.StackEvents.some(event => matchesDeletionEvent(event, stackArn, token)));
+  const terminal = verifiedDeletionEvent(eventPages, stackArn, token, deletedAt, now);
+  const resourcePages = await readStackPages(read, "ListStackResources", stackArn);
+  verifyDeletedResources(stackArn, resourcePages, expected);
+  return { stackArn, cleanupAttemptId, deletedAt, ...terminal, deletedResourceCount };
+}
+
+function verifyDeletedResources(stackArn, resourcePages, expected) {
   if (!Array.isArray(resourcePages) || resourcePages.length === 0) {
     throw new Error("Missing disposable-stack resource readback");
   }
@@ -189,11 +258,7 @@ export function verifyDisposableStackDeletion(approved, providerScope, evidence)
         (index > 0 && nextToken === undefined) || !Array.isArray(page.response?.StackResourceSummaries)) {
       throw new Error("Incomplete or unrelated disposable-stack resource readback");
     }
-    nextToken = page.response.NextToken;
-    if (nextToken !== undefined && (typeof nextToken !== "string" || !nextToken || seenTokens.has(nextToken))) {
-      throw new Error("Invalid disposable-stack resource pagination");
-    }
-    seenTokens.add(nextToken);
+    nextToken = nextReadbackPage(page.response, seenTokens, "resource");
     for (const resource of page.response.StackResourceSummaries) {
       const prior = expected.get(resource?.LogicalResourceId);
       if (!prior || prior.PhysicalResourceId !== resource.PhysicalResourceId ||
@@ -206,10 +271,19 @@ export function verifyDisposableStackDeletion(approved, providerScope, evidence)
   if (nextToken !== undefined || expected.size !== 0) {
     throw new Error("Incomplete disposable-stack resource readback");
   }
-  return {
-    stackArn, cleanupAttemptId: approved.attemptId, deletedAt,
-    providerEventId: terminal.EventId, completedAt: terminalAt, deletedResourceCount: dispatch.resources.length,
-  };
+}
+
+// Work must still verify native services for effects outside the stack
+// lifecycle before releasing the financial reservation.
+export function verifyDisposableStackDeletion(approved, providerScope, evidence) {
+  const { dispatch, stackRead, eventRead, resourcePages } = evidence ?? {};
+  const { planned, expected } = verifiedCleanupDispatch(approved, providerScope, dispatch);
+  const { stackArn } = approved;
+  const { now } = providerScope;
+  const deletedAt = verifiedDeletionTime(stackArn, stackRead, dispatch.startedAt, now);
+  const terminal = verifiedDeletionEvent([eventRead], stackArn, planned.request.ClientRequestToken, deletedAt, now);
+  verifyDeletedResources(stackArn, resourcePages, expected);
+  return { stackArn, cleanupAttemptId: approved.attemptId, deletedAt, ...terminal, deletedResourceCount: dispatch.resources.length };
 }
 
 function providerTime(value) {

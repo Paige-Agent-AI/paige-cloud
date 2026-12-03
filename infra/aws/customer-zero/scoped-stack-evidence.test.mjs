@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { planVerifiedDisposableStackExecution, readVerifiedDisposableStackExecution, verifyDisposableStackDeletion } from "./scoped-stack-evidence.mjs";
+import {
+  planVerifiedDisposableStackExecution, readVerifiedDisposableStackDeletion,
+  readVerifiedDisposableStackExecution, verifyDisposableStackDeletion,
+} from "./scoped-stack-evidence.mjs";
 
 const accountId = "123456789012";
 const region = "us-east-2";
@@ -239,5 +242,104 @@ test("keeps cleanup unverified on a partial resource inventory or invalid contin
   ]) {
     assert.throws(() => verifyDisposableStackDeletion(cleanup, scope, { ...deletion, resourcePages }),
       /resource readback|resource pagination/);
+  }
+});
+
+test("reads cleanup evidence under one exact stack ARN and follows both provider page chains", async () => {
+  const calls = [];
+  const read = async (operation, request) => {
+    calls.push([operation, request]);
+    if (operation === "DescribeStacks") return { ...deletion.stackRead.response, NextToken: null };
+    if (operation === "DescribeStackEvents") {
+      return request.NextToken === "event-page-2"
+        ? { ...deletion.eventRead.response, NextToken: "older-history" }
+        : { StackEvents: [], NextToken: "event-page-2" };
+    }
+    assert.equal(operation, "ListStackResources");
+    return deletion.resourcePages[request.NextToken ? 1 : 0].response;
+  };
+  assert.deepEqual(await readVerifiedDisposableStackDeletion(cleanup, scope, deletion.dispatch, read),
+    verifyDisposableStackDeletion(cleanup, scope, deletion));
+  assert.deepEqual(calls, [
+    ["DescribeStacks", { StackName: stackArn }],
+    ["DescribeStackEvents", { StackName: stackArn }],
+    ["DescribeStackEvents", { StackName: stackArn, NextToken: "event-page-2" }],
+    ["ListStackResources", { StackName: stackArn }],
+    ["ListStackResources", { StackName: stackArn, NextToken: "page-2" }],
+  ]);
+});
+
+test("refuses cleanup reads before provider access when Work dispatch or AWS scope differs", async () => {
+  const noRead = () => assert.fail("provider must not be called");
+  for (const patch of [
+    { ClientRequestToken: "different-attempt" },
+    { DeploymentConfig: { Mode: "EXPRESS" } },
+    { RoleArn: cleanup.executionRoleArn },
+  ]) {
+    await assert.rejects(readVerifiedDisposableStackDeletion(cleanup, scope, {
+      ...deletion.dispatch,
+      request: { ...deletion.dispatch.request, ...patch },
+    }, noRead), /cleanup dispatch/);
+  }
+  await assert.rejects(readVerifiedDisposableStackDeletion(cleanup, {
+    ...scope, accountId: "999999999999",
+  }, deletion.dispatch, noRead), /scope/);
+});
+
+test("asynchronous readback certifies only the Work inputs bound before the first await", async () => {
+  const approved = { ...cleanup };
+  const dispatch = structuredClone(deletion.dispatch);
+  const read = async (operation, request) => {
+    if (operation === "DescribeStacks") {
+      approved.attemptId = "replaced-attempt";
+      dispatch.startedAt = terminalTime + 1;
+      dispatch.resources[0].PhysicalResourceId = "reassigned-db";
+      dispatch.resources.pop();
+      return deletion.stackRead.response;
+    }
+    if (operation === "DescribeStackEvents") return deletion.eventRead.response;
+    return deletion.resourcePages[request.NextToken ? 1 : 0].response;
+  };
+  assert.deepEqual(await readVerifiedDisposableStackDeletion(approved, scope, dispatch, read),
+    verifyDisposableStackDeletion(cleanup, scope, deletion));
+});
+
+test("stops before resource readback for unfinished deletion, a different attempt, and cyclic event pages", async () => {
+  for (const failure of ["unfinished", "different-attempt", "cyclic"]) {
+    const operations = [];
+    const read = async (operation) => {
+      operations.push(operation);
+      if (operation === "DescribeStacks") {
+        return failure === "unfinished"
+          ? { Stacks: [{ ...deletion.stackRead.response.Stacks[0], StackStatus: "DELETE_IN_PROGRESS" }] }
+          : deletion.stackRead.response;
+      }
+      assert.equal(operation, "DescribeStackEvents");
+      return failure === "different-attempt"
+        ? { StackEvents: [{ ...deletion.eventRead.response.StackEvents[0], ClientRequestToken: "expiry-backstop" }] }
+        : { StackEvents: [], NextToken: "same-page" };
+    };
+    await assert.rejects(readVerifiedDisposableStackDeletion(cleanup, scope, deletion.dispatch, read),
+      /deletion is unverified|not attributed|pagination/);
+    assert.deepEqual(operations, [
+      "DescribeStacks",
+      ...Array(failure === "unfinished" ? 0 : failure === "cyclic" ? 2 : 1).fill("DescribeStackEvents"),
+    ]);
+  }
+});
+
+test("a retained resource, incomplete provider response or cyclic resource pages cannot certify cleanup", async () => {
+  for (const response of [
+    { StackResourceSummaries: [{ ...db, ResourceStatus: "DELETE_SKIPPED" }, { ...role, ResourceStatus: "DELETE_COMPLETE" }] },
+    { StackResourceSummaries: [] },
+    { StackResourceSummaries: [], NextToken: "same-page" },
+  ]) {
+    const read = async (operation) => {
+      if (operation === "DescribeStacks") return deletion.stackRead.response;
+      if (operation === "DescribeStackEvents") return deletion.eventRead.response;
+      return response;
+    };
+    await assert.rejects(readVerifiedDisposableStackDeletion(cleanup, scope, deletion.dispatch, read),
+      /physical resource|resource readback|pagination/);
   }
 });
