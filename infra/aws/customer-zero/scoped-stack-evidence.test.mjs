@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { planVerifiedDisposableStackExecution, verifyDisposableStackDeletion } from "./scoped-stack-evidence.mjs";
+import { planVerifiedDisposableStackExecution, readVerifiedDisposableStackExecution, verifyDisposableStackDeletion } from "./scoped-stack-evidence.mjs";
 
 const accountId = "123456789012";
 const region = "us-east-2";
@@ -51,6 +51,43 @@ const response = {
     response: { TemplateBody: template, StagesAvailable: ["Original", "Processed"] },
   },
 };
+
+test("binds every provider preflight read to the approved stack and full change-set ARN", async () => {
+  const requests = [];
+  const replies = {
+    DescribeStacks: { Stacks: [response.stack] },
+    DescribeChangeSet: response.changeSetRead.response,
+    ListChangeSets: response.siblings.response,
+  };
+  const result = await readVerifiedDisposableStackExecution(approved, scope, response.creation, async (operation, params) => {
+    requests.push([operation, params]);
+    if (operation !== "GetTemplate") return replies[operation];
+    return params.TemplateStage === "Original" ? response.originalTemplate.response : response.processedTemplate.response;
+  });
+  assert.deepEqual(result, planVerifiedDisposableStackExecution(approved, scope, response));
+  assert.deepEqual(requests, [
+    ["DescribeStacks", { StackName: stackArn }],
+    ["DescribeChangeSet", response.changeSetRead.request],
+    ["ListChangeSets", response.siblings.request],
+    ["GetTemplate", response.originalTemplate.request],
+    ["GetTemplate", response.processedTemplate.request],
+  ]);
+});
+
+test("halts provider reads for non-disposable, unrelated, or partial stack results", async () => {
+  for (const providerReply of [
+    { Stacks: [{ ...response.stack, StackStatus: "UPDATE_COMPLETE" }] },
+    { Stacks: [{ ...response.stack, StackId: stackArn + "-other" }] },
+    { Stacks: [response.stack], NextToken: "unrelated-page" },
+  ]) {
+    const requests = [];
+    await assert.rejects(readVerifiedDisposableStackExecution(approved, scope, response.creation, async (operation, params) => {
+      requests.push([operation, params]);
+      return providerReply;
+    }), /Disposable-stack/);
+    assert.deepEqual(requests, [["DescribeStacks", { StackName: stackArn }]]);
+  }
+});
 
 test("authorizes only the exact recorded disposable change set after checking the provider artifact", () => {
   const result = planVerifiedDisposableStackExecution(approved, scope, response);

@@ -34,6 +34,42 @@ function verifiedTemplateReadback(readback, changeSetArn, stackArn, stage, diges
     createHash("sha256").update(response.TemplateBody).digest("hex") === digest;
 }
 
+function assertDisposableStackState(stack, { stackArn, executionRoleArn }) {
+  if (stack?.StackId !== stackArn || stack.StackStatus !== "REVIEW_IN_PROGRESS" ||
+      stack.EnableTerminationProtection || stack.ParentId || stack.RootId ||
+      (stack.RoleARN !== undefined && stack.RoleARN !== executionRoleArn)) {
+    throw new Error("Disposable-stack state or role is unverified");
+  }
+}
+
+// The original Work dispatcher supplies the recorded creation receipt and a
+// trusted, read-only CloudFormation adapter for the already approved AWS scope.
+export async function readVerifiedDisposableStackExecution(approved, providerScope, creation, read) {
+  const planned = planScopedStackExecution(approved, providerScope);
+  const { StackName, ChangeSetName } = planned.request;
+  const stackResponse = await read("DescribeStacks", { StackName });
+  if (stackResponse?.NextToken !== undefined ||
+      !Array.isArray(stackResponse?.Stacks) || stackResponse.Stacks.length !== 1) {
+    throw new Error("Disposable-stack readback is incomplete");
+  }
+  const [stack] = stackResponse.Stacks;
+  assertDisposableStackState(stack, approved);
+
+  async function capture(operation, request) {
+    return { request, response: await read(operation, { ...request }) };
+  }
+
+  const [changeSetRead, siblings, originalTemplate, processedTemplate] = await Promise.all([
+    capture("DescribeChangeSet", { StackName, ChangeSetName }),
+    capture("ListChangeSets", { StackName }),
+    capture("GetTemplate", { StackName, ChangeSetName, TemplateStage: "Original" }),
+    capture("GetTemplate", { StackName, ChangeSetName, TemplateStage: "Processed" }),
+  ]);
+  return planVerifiedDisposableStackExecution(approved, providerScope, {
+    creation, stack, changeSetRead, siblings, originalTemplate, processedTemplate,
+  });
+}
+
 // Call from the original Work dispatcher while its single-writer claim is held.
 // The request/response pair belongs to the recorded CreateChangeSet attempt.
 // The remaining evidence is direct, current readback of the same provider target.
@@ -65,11 +101,7 @@ export function planVerifiedDisposableStackExecution(approved, providerScope, ev
       !sameParameters(request.Parameters, expected) || !sameCapabilities(request.Capabilities ?? [], capabilities)) {
     throw new Error("Recorded change-set creation does not match approval");
   }
-  if (stack?.StackId !== stackArn || stack.StackStatus !== "REVIEW_IN_PROGRESS" ||
-      stack.EnableTerminationProtection || stack.ParentId || stack.RootId ||
-      (stack.RoleARN !== undefined && stack.RoleARN !== executionRoleArn)) {
-    throw new Error("Disposable-stack state or role is unverified");
-  }
+  assertDisposableStackState(stack, approved);
   const changeSet = changeSetRead?.response;
   if (changeSetRead?.request?.ChangeSetName !== changeSetArn ||
       changeSetRead.request.StackName !== stackArn || changeSetRead.request.NextToken !== undefined ||
