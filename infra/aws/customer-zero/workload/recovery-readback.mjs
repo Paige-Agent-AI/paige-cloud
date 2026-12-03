@@ -39,7 +39,12 @@ export function verifyRecoveryTarget(input, now = Date.now()) {
       configuration.CodeSha256 !== expected.codeSha256) {
     return unverified("immutable_version_mismatch");
   }
-  const observation = readRuntimeWorkloadObservation(invocation, expected.scope, now);
+  const objectVersion = configuration.Environment?.Variables?.CLOUD_WORKLOAD_VERSION;
+  if (configuration.Environment?.Error || typeof objectVersion !== "string" ||
+      !objectVersion.trim() || objectVersion === "null") {
+    return unverified("immutable_dependency_unverified");
+  }
+  const observation = readRuntimeWorkloadObservation(invocation, expected.scope, now, objectVersion);
   if (observation?.state !== "healthy" || Date.parse(observation.observedAt) < started - 3_000 ||
       observation.release.version !== expected.version || observation.release.commit !== expected.commit) {
     return unverified("runtime_observation_mismatch");

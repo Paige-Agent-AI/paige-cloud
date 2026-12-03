@@ -21,7 +21,8 @@ const fixture = {
   invocation: { StatusCode: 200, ExecutedVersion: "1", Payload: JSON.stringify(runtimeRead) },
   configuration: {
     FunctionArn: "arn:aws:lambda:us-east-2:123456789012:function:private-test:1", Version: "1",
-    State: "Active", CodeSha256: "A".repeat(43) + "="
+    State: "Active", CodeSha256: "A".repeat(43) + "=",
+    Environment: { Variables: { CLOUD_WORKLOAD_VERSION: runtimeRead.objectVersion } }
   },
   aliasBefore: {
     AliasArn: "arn:aws:lambda:us-east-2:123456789012:function:private-test:live", FunctionVersion: "1",
@@ -63,6 +64,23 @@ test("recovery checks the runtime settings independently of a matching code dige
   assert.equal(verifyRecoveryTarget({ ...fixture, invocation,
     expected: { ...expected, consumedConfiguration: { ...consumedConfiguration, revision: 32 } }
   }, now).reason, "runtime_configuration_mismatch");
+});
+
+test("holds recovery if the immutable function version's object pin is absent or unreadable", () => {
+  for (const Environment of [undefined, { Error: { ErrorCode: "AccessDenied" } },
+    { Variables: { CLOUD_WORKLOAD_VERSION: "null" } }]) {
+    assert.deepEqual(verifyRecoveryTarget({
+      ...fixture, configuration: { ...fixture.configuration, Environment }
+    }, now), { state: "unverified", reason: "immutable_dependency_unverified" });
+  }
+});
+
+test("holds a healthy response that consumed a different version of the backing object", () => {
+  const invocation = { ...fixture.invocation, Payload: JSON.stringify({
+    ...runtimeRead, objectVersion: "different-private-version"
+  }) };
+  assert.deepEqual(verifyRecoveryTarget({ ...fixture, invocation }, now),
+    { state: "unverified", reason: "runtime_observation_mismatch" });
 });
 
 test("holds stale, unhealthy, foreign and unverified observations without a retry signal", () => {
