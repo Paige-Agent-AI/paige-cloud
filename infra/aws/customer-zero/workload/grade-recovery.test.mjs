@@ -49,3 +49,44 @@ test("wrong scope, plan evidence, executed change set and restored digest each f
   wrong.recovered.codeSha256 = `${"c".repeat(43)}=`;
   assert.deepEqual(Object.values(gradeRecovery(wrong, verdict)), Array(4).fill("fail"));
 });
+
+test("an exact change-set receipt cannot authorize a foreign or disconnected incident plan", () => {
+  for (const plan of [
+    { scope: { organization: "other", project: "example", application: "probe", environment: "development" } },
+    { evidenceSha256: "c".repeat(64) },
+    { operation: "deploy" },
+    { status: "denied" },
+  ]) {
+    const facts = fixture();
+    Object.assign(facts.fault.incident.plan, plan);
+    const checks = gradeRecovery(facts, verdict);
+    assert.equal(checks.scopedPlanning, "fail");
+    assert.equal(checks.authorizedExecution, "fail");
+  }
+});
+
+test("healthy baseline readback cannot establish recovery for a different executed target", () => {
+  const facts = fixture();
+  facts.approval.targetVersion = "2";
+  assert.equal(gradeRecovery(facts, verdict).independentRecovery, "fail");
+});
+
+test("a matching plan and change set do not pass when the incident itself was not established", () => {
+  for (const invalidate of [
+    facts => { facts.fault.state = "healthy"; },
+    facts => { facts.fault.incident.reason = "unrelated"; },
+    facts => { facts.baseline.observedAt = facts.approval.executedAt; },
+    facts => {
+      facts.fault.release.version = facts.baseline.release.version;
+      facts.fault.incident.plan.fromVersion = facts.baseline.release.version;
+      facts.approval.fromVersion = facts.baseline.release.version;
+    },
+  ]) {
+    const facts = fixture();
+    invalidate(facts);
+    const checks = gradeRecovery(facts, verdict);
+    assert.equal(checks.diagnosis, "fail");
+    assert.equal(checks.scopedPlanning, "fail");
+    assert.equal(checks.authorizedExecution, "fail");
+  }
+});
