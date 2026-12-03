@@ -11,7 +11,10 @@ const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-si
 const entrySource = publicEntryControls.has(publicReturn) ? publicReturn : "";
 const accountRoute = path => entrySource ? path + "?from=" + entrySource : path;
 const homeLink = find("[data-account-home]");
-if (homeLink && entrySource) homeLink.href = "/#" + entrySource;
+if (homeLink && location.pathname !== "/account") {
+  if (entrySource) homeLink.href = "/#" + entrySource;
+  homeLink.hidden = false;
+}
 const sessionUpdates = typeof BroadcastChannel === "function" ? new BroadcastChannel("paige-cloud-session") : null;
 
 const screens = {
@@ -5247,13 +5250,16 @@ async function showProfile() {
   }
   profile.hidden = false;
   const workspaceLink = find("[data-workspace-link]");
-  const options = new URLSearchParams(location.hash.slice(1));
-  const hash = options.size === 1 ? options.get("return") : null;
-  const origin = companyReturn(hash, true);
-  if (origin && account.organizations.some(organization => organization.id === origin.organization)) {
-    workspaceLink.href = `/mission-control${hash}`;
-    workspaceLink.textContent = "Return to project workspace";
+  function updateWorkspaceLink() {
+    const options = new URLSearchParams(location.hash.slice(1));
+    const hash = options.size === 1 ? options.get("return") : null;
+    const origin = companyReturn(hash, true);
+    const scoped = origin && account.organizations.some(organization => organization.id === origin.organization);
+    workspaceLink.href = scoped ? `/mission-control${hash}` : "/mission-control";
+    workspaceLink.textContent = scoped ? "Return to project workspace" : "Back to Mission Control";
   }
+  updateWorkspaceLink();
+  addEventListener("hashchange", updateWorkspaceLink);
   workspaceLink.hidden = false;
   status.textContent = "";
 }
