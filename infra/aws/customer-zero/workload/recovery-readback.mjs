@@ -13,6 +13,7 @@ const functionArn = /^arn:aws:lambda:[a-z0-9-]+:\d{12}:function:[a-zA-Z0-9_-]+$/
 const aliasName = /^(?![0-9]+$)[a-zA-Z0-9_-]{1,128}$/;
 const scopeFields = ["organization", "project", "application", "environment"];
 const unverified = reason => ({ state: "unverified", reason });
+export const recoveryReadbackSchema = "paige.cloud.workload.recovery-readback.v1";
 
 export function verifyRecoveryTarget(input, now = Date.now()) {
   const { expected, startedAt, aliasBefore, invocation, configuration, aliasAfter } = input ?? {};
@@ -59,7 +60,9 @@ export function verifyRecoveryTarget(input, now = Date.now()) {
     return unverified("runtime_configuration_mismatch");
   }
   return {
+    schema: recoveryReadbackSchema,
     state: "target_verified",
+    scope: Object.fromEntries(scopeFields.map(key => [key, observation.scope[key]])),
     observedAt: observation.observedAt,
     release: { version: expected.version, commit: expected.commit, codeSha256: expected.codeSha256 },
     evidenceSha256: observation.evidence.sha256,

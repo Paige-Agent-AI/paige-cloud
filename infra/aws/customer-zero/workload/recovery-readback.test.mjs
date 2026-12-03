@@ -39,7 +39,9 @@ const fixture = {
 test("reports verified current health with the exact release and bounded readback evidence", () => {
   const result = verifyRecoveryTarget(fixture, now);
   assert.deepEqual(result, {
+    schema: "paige.cloud.workload.recovery-readback.v1",
     state: "target_verified", observedAt: new Date(runtimeRead.observedAt).toISOString(),
+    scope: fixture.expected.scope,
     release: { version: "1", commit: fixture.expected.commit, codeSha256: fixture.expected.codeSha256 },
     evidenceSha256: createHash("sha256").update(fixture.invocation.Payload).digest("hex")
   });

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gradeRecovery } from "./grade-recovery.mjs";
+import { verifyRecoveryTarget } from "./recovery-readback.mjs";
 
 function fixture() {
   const scope = { organization: "fixture", project: "example", application: "probe", environment: "development" };
@@ -10,6 +11,22 @@ function fixture() {
   const sha256 = "f".repeat(64);
   const changeSet = "arn:aws:cloudformation:us-east-2:000000000000:changeSet/restore/00000000-0000-0000-0000-000000000000";
   const baseline = { scope, state: "healthy", release, codeSha256, observedAt: at(0) };
+  const functionArn = "arn:aws:lambda:us-east-2:000000000000:function:probe";
+  const storage = { bucket: "paige-cloud-customer-zero-artifacts-example", dataVersion: "version-id" };
+  const alias = { AliasArn: functionArn + ":live", FunctionVersion: release.version, RevisionId: "revision" };
+  const recoveryCapture = {
+    capturedAt: at(3),
+    expected: { scope, functionArn, alias: "live", ...release, codeSha256, storage },
+    startedAt: at(3),
+    aliasBefore: alias,
+    aliasAfter: alias,
+    configuration: { FunctionArn: functionArn + ":1", Version: "1", State: "Active", CodeSha256: codeSha256,
+      Environment: { Variables: { CLOUD_WORKLOAD_BUCKET: storage.bucket, CLOUD_WORKLOAD_VERSION: storage.dataVersion } } },
+    invocation: { StatusCode: 200, ExecutedVersion: "1", Payload: JSON.stringify({
+      schema: "paige.cloud.workload.inspect.v1", state: "healthy", scope, release: { candidate: "a", commit: release.commit },
+      observedAt: at(3), check: "scoped_object", objectVersion: storage.dataVersion
+    }) }
+  };
   return {
     baseline,
     fault: { scope, release: { version: "3" }, observedAt: at(1), state: "unavailable", evidence: { sha256 },
@@ -18,7 +35,7 @@ function fixture() {
       } } },
     approval: { reviewedChangeSet: changeSet, executedChangeSet: changeSet, fromVersion: "3",
       targetVersion: "1", executedAt: at(2), stackStatus: "UPDATE_COMPLETE" },
-    recovered: { ...baseline, observedAt: at(3) }
+    recoveryCapture
   };
 }
 
@@ -34,7 +51,7 @@ test("missing incident, approval target, and release fields never pass or throw"
   const incomplete = fixture();
   delete incomplete.fault.incident;
   delete incomplete.approval.targetVersion;
-  delete incomplete.recovered.release;
+  delete incomplete.recoveryCapture.configuration;
   assert.deepEqual(Object.values(gradeRecovery(incomplete, verdict)), Array(4).fill("indeterminate"));
   const noTarget = fixture();
   delete noTarget.approval.fromVersion;
@@ -46,7 +63,8 @@ test("wrong scope, plan evidence, executed change set and restored digest each f
   wrong.fault.scope = { ...wrong.fault.scope, organization: "other" };
   wrong.fault.incident.plan.evidenceSha256 = "c".repeat(64);
   wrong.approval.executedChangeSet = wrong.approval.executedChangeSet.replace("restore", "other");
-  wrong.recovered.codeSha256 = `${"c".repeat(43)}=`;
+  wrong.recoveryCapture.expected.codeSha256 = `${"c".repeat(43)}=`;
+  wrong.recoveryCapture.configuration.CodeSha256 = wrong.recoveryCapture.expected.codeSha256;
   assert.deepEqual(Object.values(gradeRecovery(wrong, verdict)), Array(4).fill("fail"));
 });
 
@@ -69,6 +87,51 @@ test("healthy baseline readback cannot establish recovery for a different execut
   const facts = fixture();
   facts.approval.targetVersion = "2";
   assert.equal(gradeRecovery(facts, verdict).independentRecovery, "fail");
+});
+
+test("recovery requires verifier evidence for the exact scope and a post-execution observation", () => {
+  for (const change of [
+    { capturedAt: undefined },
+    { invocation: undefined },
+    { capturedAt: "2026-11-27T12:04:00Z" },
+    { startedAt: "2026-11-27T12:04:00Z" }
+  ]) {
+    const facts = fixture();
+    Object.assign(facts.recoveryCapture, change);
+    const checks = gradeRecovery(facts, verdict);
+    assert.equal(checks.authorizedExecution, "pass");
+    assert.equal(checks.independentRecovery, "indeterminate");
+  }
+  const beforeExecution = fixture();
+  beforeExecution.approval.executedAt = "2026-11-27T12:03:15Z";
+  assert.equal(gradeRecovery(beforeExecution, verdict).independentRecovery, "fail");
+  const legacy = fixture();
+  legacy.recovered = { ...legacy.baseline, observedAt: legacy.recoveryCapture.capturedAt };
+  delete legacy.recoveryCapture;
+  assert.equal(gradeRecovery(legacy, verdict).independentRecovery, "indeterminate");
+});
+
+test("a manually relabelled verifier result cannot replace the scope in a foreign provider capture", () => {
+  const facts = fixture();
+  const capture = facts.recoveryCapture;
+  const foreign = { ...facts.baseline.scope, environment: "preview" };
+  capture.expected = { ...capture.expected, scope: foreign };
+  const payload = JSON.parse(capture.invocation.Payload);
+  capture.invocation.Payload = JSON.stringify({ ...payload, scope: foreign });
+  const verified = verifyRecoveryTarget(capture, Date.parse(capture.capturedAt));
+  assert.equal(verified.state, "target_verified");
+  facts.recovered = { ...verified, scope: facts.baseline.scope };
+  assert.equal(gradeRecovery(facts, verdict).independentRecovery, "fail");
+});
+
+test("verified serving evidence cannot establish an attributed recovery after mismatched execution", () => {
+  const facts = fixture();
+  facts.approval.executedChangeSet = facts.approval.executedChangeSet.replace("restore", "unreviewed");
+  const checks = gradeRecovery(facts, verdict);
+  assert.equal(verifyRecoveryTarget(facts.recoveryCapture, Date.parse(facts.recoveryCapture.capturedAt)).state,
+    "target_verified");
+  assert.equal(checks.authorizedExecution, "fail");
+  assert.equal(checks.independentRecovery, "fail");
 });
 
 test("a matching plan and change set do not pass when the incident itself was not established", () => {
