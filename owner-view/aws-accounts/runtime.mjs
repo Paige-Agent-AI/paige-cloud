@@ -26,6 +26,7 @@ import { createWorkloadObservation, parseInspectionScope, parseInspectionRecover
 import { createPrivatePreviewRelease, parsePrivatePreviewGrants } from "./private-preview-release.mjs";
 import { createPreviewAgentAuthentication } from "./private-preview-agent.mjs";
 import { privatePreviewStorage } from "./private-preview-storage.mjs";
+import { createEngineeringAgentAccess } from "./engineering-agent.mjs";
 
 function createCognitoIdentity({ userPoolId, clientId }) {
   const cognito = new CognitoIdentityProviderClient({});
@@ -215,6 +216,25 @@ function createAccountRecords({ resourceArn, secretArn, database }) {
         CAST(:organization AS uuid), :project, :application, :environment) AS text)`,
         { actor, organization, project, application, environment }, JSON.parse);
     },
+    issueEngineeringAgent(actor, scope, id, digest) {
+      return call(`SELECT CAST(cloud_accounts.issue_engineering_agent(CAST(:actor AS uuid),
+        CAST(:organization AS uuid), :project, :application, :environment, CAST(:id AS uuid), :digest) AS text)`,
+        { actor, ...scope, id, digest }, JSON.parse);
+    },
+    listEngineeringAgents(actor, scope) {
+      return call(`SELECT CAST(cloud_accounts.list_engineering_agents(CAST(:actor AS uuid),
+        CAST(:organization AS uuid), :project, :application, :environment) AS text)`,
+        { actor, ...scope }, JSON.parse);
+    },
+    revokeEngineeringAgent(actor, scope, id) {
+      return call(`SELECT CAST(cloud_accounts.revoke_engineering_agent(CAST(:actor AS uuid),
+        CAST(:organization AS uuid), :project, :application, :environment, CAST(:id AS uuid)) AS text)`,
+        { actor, ...scope, id }, value => value === "true");
+    },
+    readEngineeringAgentAuthority(scope, id, digest) {
+      return call(`SELECT CAST(cloud_accounts.read_engineering_agent_authority(CAST(:organization AS uuid),
+        :project, :application, :environment, CAST(:id AS uuid), :digest) AS text)`, { ...scope, id, digest }, JSON.parse);
+    },
     readWorkloadConfiguration(actor, { organization, project, application, environment }, revision) {
       return call(`SELECT CAST(cloud_accounts.read_workload_configuration(CAST(:actor AS uuid),
         CAST(:organization AS uuid), :project, :application, :environment, CAST(NULLIF(:revision, '') AS integer)) AS text)`,
@@ -247,6 +267,13 @@ const records = createAccountRecords({
   resourceArn: CLOUD_DB_CLUSTER_ARN, secretArn: CLOUD_DB_RUNTIME_SECRET_ARN, database: CLOUD_DB_NAME
 });
 let workloadObservation;
+let engineeringAgentAccess;
+if (process.env.CLOUD_ENGINEERING_AGENTS_ENABLED === "true") {
+  const { decideGovernedExecution } = await import("./canonical-spine/governedExecution.mjs");
+  engineeringAgentAccess = createEngineeringAgentAccess({
+    records, decide: decideGovernedExecution, signingSecret: CLOUD_EDGE_KEY
+  });
+}
 if (CLOUD_INSPECTION_ALIAS) {
   const scope = parseInspectionScope(CLOUD_INSPECTION_SCOPE);
   const { decideGovernedExecution } = await import("./canonical-spine/governedExecution.mjs");
@@ -327,5 +354,6 @@ export const handler = createAccountHandler({
   records,
   workloadObservation,
   privatePreviewRelease,
-  privatePreviewAgent
+  privatePreviewAgent,
+  engineeringAgentAccess
 });
