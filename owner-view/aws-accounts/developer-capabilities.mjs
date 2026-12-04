@@ -43,7 +43,28 @@ export function developerCapabilities(observation, privatePreviewAvailable, engi
     );
   }
   const byId = new Map(operations.map(operation => [operation.id, operation]));
+  const verification = ["workload.preview.observation.read", "workload.releases.read"].filter(id => byId.has(id));
+  const verificationDetail = [
+    byId.has("workload.preview.observation.read") && "Check the serving Private Preview for an eligible environment.",
+    byId.has("workload.releases.read") && "Read published versions for a bound workload. A version listing does not establish what is serving."
+  ].filter(Boolean).join(" ");
   const onboarding = {
+    delivery: [
+      { id: "scope", name: "Discover your scope", status: "readback",
+        operationIds: ["registry.projects.list", "registry.applications.list", "services.catalog.read"],
+        detail: "Find an authorized project and registered environment. Check its service availability before using it." },
+      { id: "submit", name: "Submit application source", status: "unavailable", operationIds: ["repository.binding.read"],
+        detail: "Read the existing repository binding. Self-service repository activation, source submission, and source admission are unavailable." },
+      { id: "deploy", name: "Build and deploy", status: "unavailable", operationIds: [],
+        detail: "The standard customer interface cannot start a build or promote a release." },
+      { id: "verify", name: "Verify a release", status: verification.length ? "readback" : "unavailable", operationIds: verification,
+        detail: verificationDetail || "Release evidence readback is unavailable on this installation." },
+      { id: "operate", name: "Operate an environment", status: "readback",
+        operationIds: ["configuration.read", ...(byId.has("workload.inspection.read") ? ["workload.inspection.read"] : [])],
+        detail: "Read saved configuration and inspect a bound workload where supported." },
+      { id: "recover", name: "Recover a deployment", status: "unavailable", operationIds: [],
+        detail: "Customer rollback and recovery execution are unavailable." }
+    ],
     steps: [
       { id: "account.read", name: "Find your organization", method: "GET", path: "/api/cloud/auth/account",
         detail: "Sign in with a verified Cloud account. Use the organization ID from your account." },
