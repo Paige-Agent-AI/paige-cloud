@@ -102,7 +102,7 @@ Resources:
         var org = '/api/cloud/v1/organizations/', slug = '[a-z0-9][a-z0-9-]{0,47}';
         var registry = new RegExp('^' + org + '[a-fA-F0-9-]{36}/projects(?:/' + slug + '/applications)?$');
         var environment = org + '[a-f0-9-]{36}/projects/' + slug + '/applications/' + slug + '/environments/';
-        var workload = new RegExp('^' + environment + slug + '/(?:inspection|published-releases|repository-binding|services|engineering-agents(?:/[a-f0-9-]{36})?|configuration(?:/revisions/[1-9][0-9]{0,9})?)$');
+        var workload = new RegExp('^' + environment + slug + '/(?:inspection|published-releases|repository-binding|source-admission/prepare|services|engineering-agents(?:/[a-f0-9-]{36})?|configuration(?:/revisions/[1-9][0-9]{0,9})?)$');
         var privatePreview = new RegExp('^(' + environment + 'preview/private-preview)(?:/(content|check|review/[a-f0-9-]{36}))?$');
 
         function response(status, description, type, method, body) {
@@ -158,8 +158,8 @@ Resources:
 
         function handler(event) {
           var request = event.request;
-          var uri = request.uri;
-          var reads = request.method === 'GET' || request.method === 'HEAD';
+          var uri = request.uri, method = request.method;
+          var reads = method === 'GET' || method === 'HEAD';
           var isApi = uri.startsWith('/api/');
           var folio = uri === '/folio' || uri.startsWith('/folio/');
           if ('${PublicCertificateArn}' !== '' && request.headers.host.value !== 'paigecloud.tech') {
@@ -168,39 +168,39 @@ Resources:
             var source = request.querystring && request.querystring.from && request.querystring.from.value;
             var suffix = folio ? folioQuery(request.querystring, uri) :
               (['get-started', 'header-sign-in', 'footer-sign-in'].indexOf(source) === -1 ? '' : '?from=' + source);
-            var redirect = response(307, 'Temporary Redirect', 'text/html', request.method, '');
+            var redirect = response(307, 'Temporary Redirect', 'text/html', method, '');
             redirect.headers.location = { value: 'https://paigecloud.tech' + uri + suffix };
             return redirect;
           }
           var evaluator = event.viewer.ip === '${EvaluatorIp}';
           if (folio) {
             if ('${SiteAccessMode}' !== 'route-governed' || '${FolioWebsiteRevision}' === '' || '${PublicCertificateArn}' === '') {
-              return response(404, 'Not Found', 'text/plain', request.method, 'Folio page not found.');
+              return response(404, 'Not Found', 'text/plain', method, 'Folio page not found.');
             }
-            if (!reads) return response(403, 'Forbidden', 'text/plain', request.method, 'This website is read only.');
+            if (!reads) return response(403, 'Forbidden', 'text/plain', method, 'This website is read only.');
             var folioDirectory = uri === '/folio' || uri === '/folio/' ? '/folio/files/' :
               (uri === '/folio/files' || uri === '/folio/present' ? uri + '/' : '');
             if (folioDirectory) {
-              var folioRedirect = response(308, 'Permanent Redirect', 'text/plain', request.method, '');
+              var folioRedirect = response(308, 'Permanent Redirect', 'text/plain', method, '');
               folioRedirect.headers.location = { value: folioDirectory + folioQuery(request.querystring) };
               return folioRedirect;
             }
             if (uri === '/folio/files/' || uri === '/folio/present/') request.uri = uri + 'index.html';
             if (folioAssets.includes(request.uri.slice('/folio'.length))) return request;
-            return response(404, 'Not Found', 'text/plain', request.method, 'Folio page not found.');
+            return response(404, 'Not Found', 'text/plain', method, 'Folio page not found.');
           }
           if (uri === '/experience' || uri.startsWith('/experience/')) {
             if (!reads || ('${SiteAccessMode}' !== 'route-governed' && !evaluator)) {
-              return response(403, 'Forbidden', 'text/plain', request.method, 'This experience is unavailable.');
+              return response(403, 'Forbidden', 'text/plain', method, 'This experience is unavailable.');
             }
             if (uri === '/experience') {
-              var directory = response(308, 'Permanent Redirect', 'text/html', request.method, '');
+              var directory = response(308, 'Permanent Redirect', 'text/html', method, '');
               directory.headers.location = { value: '/experience/' };
               return directory;
             }
             if (uri === '/experience/') request.uri = '/experience/index.html';
             if (experienceAssets.includes(request.uri)) return request;
-            return response(404, 'Not Found', 'text/plain', request.method, 'Experience not found.');
+            return response(404, 'Not Found', 'text/plain', method, 'Experience not found.');
           }
           request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
           var accountPage = accountPages.includes(uri);
@@ -212,7 +212,7 @@ Resources:
           if ('${SiteAccessMode}' !== 'route-governed') {
             if (!evaluator) {
               if (isApi) return fault(403, 'Forbidden', 'evaluator_network_required', request, true, '', '');
-              return response(403, 'Forbidden', 'text/plain', request.method, 'Open this page from the approved evaluator connection.');
+              return response(403, 'Forbidden', 'text/plain', method, 'Open this page from the approved evaluator connection.');
             }
             if (accountPage) request.uri = '/account-entry.html';
             return request;
@@ -225,7 +225,7 @@ Resources:
             request.uri = '/account-entry.html';
             return request;
           }
-          if (request.method === 'POST' &&
+          if (method === 'POST' &&
               ['sign-up', 'verify-email', 'resend-code', 'sign-in', 'sign-out', 'recover', 'reset-password'].indexOf(auth) !== -1) return request;
 
           if (reads && uri === '/mission-control') {
@@ -235,7 +235,7 @@ Resources:
           var preview = uri.match(privatePreview);
           if (preview) {
             if ('${PrivatePreviewDelivery}' !== 'true' ||
-                !(request.method === 'GET' || (request.method === 'POST' && !preview[2]))) {
+                !(method === 'GET' || (method === 'POST' && !preview[2]))) {
               return fault(404, 'Not Found', 'not_found', request, true, '', '');
             }
             var assertion = request.headers['x-paige-preview-assertion'];
@@ -243,9 +243,10 @@ Resources:
             if (!agent && !hasSessionCookie(request)) return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
             return request;
           }
-          if ((request.method === 'GET' && uri === '/api/cloud/v1/developer/capabilities') ||
+          if ((method === 'GET' && uri === '/api/cloud/v1/developer/capabilities') ||
               auth === 'account' || /^organizations(?:\/[a-fA-F0-9-]{36})?$/.test(auth) ||
-              registry.test(uri) || (workload.test(uri) && (request.method === 'GET' || !uri.endsWith('/services')))) {
+              registry.test(uri) || (workload.test(uri) && (method === 'GET' || !uri.endsWith('/services')) &&
+                (method === 'POST' || !uri.endsWith('/source-admission/prepare')))) {
             if (!hasSessionCookie(request) && !(uri.endsWith('/services') && request.headers['x-paige-engineering-agent']))
               return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
             return request;

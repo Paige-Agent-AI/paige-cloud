@@ -2,10 +2,15 @@ BEGIN;
 
 SELECT set_config('paige.source.owner', cloud_accounts.record_verified_identity('source', 'owner', 'source@example.test')::text, true);
 SELECT set_config('paige.source.foreign', cloud_accounts.record_verified_identity('source', 'foreign', 'source-foreign@example.test')::text, true);
+SELECT set_config('paige.source.member', cloud_accounts.record_verified_identity('source', 'member', 'source-member@example.test')::text, true);
 SELECT set_config('paige.source.org', cloud_accounts.onboard_organization(
   current_setting('paige.source.owner')::uuid, 'Source test')->>'id', true);
 SELECT cloud_accounts.registry_create_project(current_setting('paige.source.owner')::uuid,
   current_setting('paige.source.org')::uuid, 'workspace', 'Workspace');
+INSERT INTO cloud_accounts.memberships (organization_id, account_id, role)
+VALUES (current_setting('paige.source.org')::uuid, current_setting('paige.source.member')::uuid, 'member');
+INSERT INTO cloud_accounts.registry_grants (organization_id, project_id, account_id, role)
+VALUES (current_setting('paige.source.org')::uuid, 'workspace', current_setting('paige.source.member')::uuid, 'member');
 SELECT cloud_accounts.registry_register_application(current_setting('paige.source.owner')::uuid,
   current_setting('paige.source.org')::uuid, 'workspace', 'application', 'Application', 'application', 'Example/Source', 'development');
 SELECT cloud_accounts.registry_register_application(current_setting('paige.source.owner')::uuid,
@@ -93,6 +98,17 @@ BEGIN
       'Example/Source', 'refs/heads/main', connection, repeat('b', 40))->>'bindingId' IS DISTINCT FROM legacy_binding::text
   THEN RAISE EXCEPTION 'OIDC replacement failed or changed legacy replay'; END IF;
 
+  SET LOCAL ROLE paige_cloud_account_runtime;
+  IF cloud_accounts.read_source_admission_binding_v1(actor, org, 'workspace', 'application', 'development')
+       IS DISTINCT FROM jsonb_build_object('id', binding, 'repositoryId', '123', 'ref', 'refs/heads/main',
+         'deliveryMethod', 'github-actions-oidc.v1', 'workflowPath', workflow)
+    OR cloud_accounts.read_source_admission_binding_v1(foreign_actor, org, 'workspace', 'application', 'development') IS NOT NULL
+    OR cloud_accounts.read_source_admission_binding_v1(current_setting('paige.source.member')::uuid, org,
+      'workspace', 'application', 'development') IS NOT NULL
+    OR cloud_accounts.read_source_admission_binding_v1(actor, org, 'workspace', 'application', 'preview') IS NOT NULL
+  THEN RAISE EXCEPTION 'source preparation disclosed a binding outside exact owner and target scope'; END IF;
+  RESET ROLE;
+
   IF pg_temp.admit_source(operation, receipt, binding, proof, foreign_actor) IS NOT NULL
     OR pg_temp.admit_source(operation, receipt, binding, proof, actor, 'preview')->>'error' IS DISTINCT FROM 'binding_changed'
     OR pg_temp.admit_source(operation, receipt, binding, proof || '{"repositoryId":"124"}')->>'error' IS DISTINCT FROM 'source_authority_mismatch'
@@ -134,6 +150,10 @@ BEGIN
     OR pg_temp.admit_source(operation, receipt, binding, proof)->>'replayed' IS DISTINCT FROM 'true'
     OR cloud_accounts.read_repository_binding(actor, org, 'workspace', 'application', 'development') IS DISTINCT FROM '{"binding":null}'::jsonb
   THEN RAISE EXCEPTION 'revoked denial, historical reconciliation, or scoped readback failed'; END IF;
+  SET LOCAL ROLE paige_cloud_account_runtime;
+  IF cloud_accounts.read_source_admission_binding_v1(actor, org, 'workspace', 'application', 'development') IS NOT NULL
+  THEN RAISE EXCEPTION 'source preparation returned a revoked binding'; END IF;
+  RESET ROLE;
 END
 $$;
 

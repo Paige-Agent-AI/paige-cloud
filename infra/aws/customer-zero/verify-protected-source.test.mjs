@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createAccountHandler } from "../../../owner-view/aws-accounts/handler.mjs";
 import { prepareSourceAdmissionIntent, prepareSourceAdmissionRail, verifyProtectedSource, verifySourceAdmissionRail } from "./verify-protected-source.mjs";
+import { createSourceAdmissionPreparation } from "./source-admission-preparation.mjs";
 
 function fixture() {
   const approved = {
@@ -126,6 +128,114 @@ test("prepares exact approval arguments before any authority decision or Rail id
   assert.throws(() => prepareSourceAdmissionRail(scope, provider), /authority decision and original Rail identity/);
   assert.throws(() => prepareSourceAdmissionIntent({ ...scope, environment: "wrong/environment" }, provider),
     /Exact Cloud intent/);
+});
+
+test("prepares current owned source and returns digests without internal provider coordinates", async () => {
+  const { request, provider } = railFixture();
+  const binding = { id: request.bindingId, deliveryMethod: "github-actions-oidc.v1", repositoryId: "123",
+    ref: provider.approved.ref, workflowPath: provider.approved.workflowPath };
+  const scope = { organization: request.organization, project: request.project,
+    application: request.application, environment: request.environment };
+  const submitted = { actor: request.requester, scope, operationId: request.operationId,
+    sourceCommit: provider.approved.sourceCommit };
+  const calls = [];
+  const prepare = createSourceAdmissionPreparation({
+    async readOwnedBinding(actor, target) { calls.push(["binding", actor, target]); return binding; },
+    async readProtectedSource(input) { calls.push(["provider", input]); return provider; }
+  });
+  const first = await prepare.prepare(submitted);
+  assert.deepEqual(await prepare.prepare(submitted), first);
+  assert.deepEqual(first, { status: 200, result: {
+    state: "source_intent_prepared",
+    operationId: submitted.operationId,
+    sourceCommit: submitted.sourceCommit,
+    artifactSha256: provider.approved.sha256,
+    intentSha256: first.result.intentSha256
+  } });
+  assert.match(first.result.intentSha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(calls.slice(0, 3), [
+    ["binding", submitted.actor, scope],
+    ["provider", { binding, sourceCommit: submitted.sourceCommit }],
+    ["binding", submitted.actor, scope]
+  ]);
+  const differentOperation = await prepare.prepare({ ...submitted, operationId: request.railActorId });
+  assert.notEqual(differentOperation.result.intentSha256, first.result.intentSha256);
+});
+
+test("does not read producer evidence for a missing scope, and detects revocation and source mismatches", async () => {
+  const { request, provider } = railFixture();
+  const original = { id: request.bindingId, deliveryMethod: "github-actions-oidc.v1", repositoryId: "123",
+    ref: provider.approved.ref, workflowPath: provider.approved.workflowPath };
+  const options = { actor: request.requester, scope: { organization: request.organization,
+    project: request.project, application: request.application, environment: request.environment },
+    operationId: request.operationId, sourceCommit: provider.approved.sourceCommit };
+  for (const [first, second, expected, reads] of [
+    [null, null, 404, 0],
+    [{ ...original, deliveryMethod: "codeconnections.v1" }, original, 409, 0],
+    [original, null, 404, 1],
+    [original, { ...original, id: request.railActorId }, 409, 1],
+    [{ ...original, repositoryId: "999" }, { ...original, repositoryId: "999" }, 409, 1]
+  ]) {
+    let bound = 0;
+    let read = 0;
+    const gate = createSourceAdmissionPreparation({
+      async readOwnedBinding() { return bound++ ? second : first; },
+      async readProtectedSource() { read += 1; return provider; }
+    });
+    assert.deepEqual(await gate.prepare(options), { status: expected });
+    assert.equal(read, reads);
+  }
+  const current = createSourceAdmissionPreparation({
+    async readOwnedBinding() { return original; },
+    async readProtectedSource() { return provider; }
+  });
+  assert.deepEqual(await current.prepare({ ...options, sourceCommit: "e".repeat(40) }), { status: 409 });
+  provider.archive.head.VersionId = "some-other-version";
+  assert.deepEqual(await current.prepare(options), { status: 409 });
+});
+
+test("the ordinary Accounts pathway reaches the protected-source verifier without returning private evidence", async () => {
+  const { request, provider } = railFixture();
+  const origin = "https://cloud.example.test";
+  const edgeKey = "synthetic-test-edge-key-at-least-32-chars";
+  const token = "source.intent.test";
+  const binding = { id: request.bindingId, deliveryMethod: "github-actions-oidc.v1", repositoryId: provider.approved.repositoryId,
+    ref: provider.approved.ref, workflowPath: provider.approved.workflowPath };
+  const scope = { organization: request.organization, project: request.project,
+    application: request.application, environment: request.environment };
+  let reads = 0;
+  const sourceAdmissionPreparation = createSourceAdmissionPreparation({
+    async readOwnedBinding(actor, target) {
+      return actor === request.requester && target.organization === scope.organization && target.project === scope.project &&
+        target.application === scope.application && target.environment === scope.environment ? binding : null;
+    },
+    async readProtectedSource() { reads += 1; return provider; }
+  });
+  const handler = createAccountHandler({
+    origin, edgeKey, enrollmentMode: "public", sourceAdmissionPreparation,
+    identity: { async verify(value) { return value === token ? { email: "owner@example.test" } : null; } },
+    records: { async reserveAccountEmail() { return true; }, async findIdentity() { return request.requester; } }
+  });
+  const input = {
+    rawPath: `/api/cloud/v1/organizations/${scope.organization}/projects/${scope.project}/applications/${scope.application}/environments/${scope.environment}/source-admission/prepare`,
+    requestContext: { http: { method: "POST" } },
+    headers: { "x-paige-cloud-edge": edgeKey, origin, "content-type": "application/json" },
+    cookies: ["__Host-paige_cloud_session=" + token],
+    body: JSON.stringify({ operationId: request.operationId, sourceCommit: provider.approved.sourceCommit })
+  };
+  const otherTarget = { ...input, rawPath: input.rawPath.replace("/preview/", "/foreign/") };
+  assert.equal((await handler(otherTarget)).statusCode, 404);
+  assert.equal(reads, 0);
+  const response = await handler(input);
+  assert.equal(response.statusCode, 200);
+  assert.equal(reads, 1);
+  const reply = JSON.parse(response.body);
+  assert.deepEqual(Object.keys(reply), ["state", "operationId", "sourceCommit", "artifactSha256", "intentSha256"]);
+  assert.equal(reply.sourceCommit, provider.approved.sourceCommit);
+  assert.equal(reply.artifactSha256, provider.approved.sha256);
+  assert.ok(!response.body.includes(provider.approved.bucket));
+  provider.run.run_attempt += 1;
+  assert.equal((await handler(input)).statusCode, 409);
 });
 
 test("rejects forged references, changed Cloud authority or scope, and stale provider evidence", () => {

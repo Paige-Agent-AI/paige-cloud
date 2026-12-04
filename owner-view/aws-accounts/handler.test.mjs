@@ -583,6 +583,52 @@ test("private Preview registration uses the existing scoped registry and rejects
   assert.equal(JSON.parse(result.body).privatePreview.blueprint, "hosted-private-preview-v1");
 });
 
+test("only a signed-in customer can prepare exact repository source for review", async () => {
+  const received = [];
+  const { handle, register } = fixture({ config: {
+    sourceAdmissionPreparation: {
+      async prepare(request) {
+        received.push(request);
+        return { status: 200, result: {
+          state: "source_intent_prepared",
+          operationId: request.operationId,
+          sourceCommit: request.sourceCommit,
+          artifactSha256: "c".repeat(64),
+          intentSha256: "d".repeat(64)
+        }};
+      }
+    }
+  }});
+  await register(allowedEmails[0]);
+  const scope = { organization: ids[0], project: "project", application: "app", environment: "preview" };
+  const base = "/api/cloud/v1/organizations/" + scope.organization + "/projects/project/applications/app/environments/preview";
+  const route = base + "/source-admission/prepare";
+  const body = { operationId: ids[1], sourceCommit: "b".repeat(40) };
+  const request = (options = {}, headers = {}, method = "POST", rawPath = route) => {
+    const outgoing = event(method, "", { token: tokens[0], body, ...options });
+    return handle({ ...outgoing, rawPath, headers: { ...outgoing.headers, ...headers } });
+  };
+  assert.equal((await request({ token: undefined })).statusCode, 401);
+  assert.equal((await request({}, { "x-paige-engineering-agent": "read-only-fixture" })).statusCode, 401);
+  assert.equal((await request({ from: "https://foreign.example.test" })).statusCode, 403);
+  assert.equal((await request({ body: { ...body, bindingId: ids[0] } })).statusCode, 400);
+  assert.equal((await request({ body: { ...body, sourceCommit: "main" } })).statusCode, 400);
+  assert.equal((await request({}, {}, "GET")).statusCode, 404);
+  assert.equal((await request({}, {}, "POST", route + "/revisions/1")).statusCode, 404);
+  assert.equal(received.length, 0);
+  const response = await request();
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.deepEqual(JSON.parse(response.body), {
+    state: "source_intent_prepared", ...body, artifactSha256: "c".repeat(64), intentSha256: "d".repeat(64)
+  });
+  assert.deepEqual({ actor: received[0].actor, scope: received[0].scope, operationId: received[0].operationId },
+    { actor: "actor-0", scope, operationId: ids[1] });
+  const capabilities = JSON.parse((await request({}, {}, "GET", "/api/cloud/v1/developer/capabilities")).body);
+  assert.ok(capabilities.operations.some(operation => operation.id === "source-admission.prepare"));
+  assert.equal(capabilities.onboarding.delivery.find(step => step.id === "submit").status, "unavailable");
+});
+
 test("the developer capability reference is versioned, no-store, and session-gated", async () => {
   const developerPath = "/api/cloud/v1/developer/capabilities";
   const cases = [
