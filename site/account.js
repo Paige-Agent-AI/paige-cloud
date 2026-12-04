@@ -11,7 +11,10 @@ const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-si
 const entrySource = publicEntryControls.has(publicReturn) ? publicReturn : "";
 const accountRoute = path => entrySource ? path + "?from=" + entrySource : path;
 const homeLink = find("[data-account-home]");
-if (homeLink && entrySource) homeLink.href = "/#" + entrySource;
+if (homeLink && location.pathname !== "/account") {
+  if (entrySource) homeLink.href = "/#" + entrySource;
+  homeLink.hidden = false;
+}
 const sessionUpdates = typeof BroadcastChannel === "function" ? new BroadcastChannel("paige-cloud-session") : null;
 
 const screens = {
@@ -2329,8 +2332,25 @@ function setDeveloperScope(scope) {
   developerBack.textContent = label ? `Back to ${label}` : sameCompany ? "Back to company overview" : "Back to applications";
 }
 
+function renderDeveloperDelivery(delivery) {
+  const statusLabels = { readback: "Readback only", unavailable: "Unavailable" };
+  if (!Array.isArray(delivery) || !delivery.length || !delivery.every(stage => stage &&
+      [stage.id, stage.name, stage.detail].every(value => typeof value === "string") &&
+      Object.hasOwn(statusLabels, stage.status))) return null;
+
+  const section = commandElement("section");
+  const stages = commandElement("ol");
+  for (const { name, status, detail } of delivery) {
+    const stage = commandElement("li");
+    stage.append(commandElement("strong", "", name), commandElement("p", "", `${statusLabels[status]}. ${detail}`));
+    stages.append(stage);
+  }
+  section.append(commandElement("h3", "", "Application delivery"), stages);
+  return section;
+}
+
 function renderDeveloperOnboarding(onboarding) {
-  const { steps, pending } = onboarding ?? {};
+  const { steps, pending, delivery } = onboarding ?? {};
   if (!Array.isArray(steps) || !steps.length || !Array.isArray(pending) || !pending.length ||
       !steps.every(step => step && [step.name, step.method, step.path, step.detail].every(value => typeof value === "string")) ||
       !pending.every(item => typeof item?.name === "string")) return null;
@@ -2346,10 +2366,17 @@ function renderDeveloperOnboarding(onboarding) {
     if (example) step.append(commandElement("code", "", JSON.stringify(example)));
     list.append(step);
   }
+  const deliveryGuide = renderDeveloperDelivery(delivery);
+  const stages = new Set(deliveryGuide ? delivery.map(stage => stage.id) : []);
   const limits = commandElement("ul");
-  for (const { name } of pending) limits.append(commandElement("li", "", name));
-  guide.append(commandElement("summary", "", "Set up an application"), list,
-    commandElement("h3", "", "Unavailable through standard onboarding"), limits);
+  for (const { id, name } of pending) {
+    if (id === "repository-activation" && stages.has("submit")) continue;
+    if (id === "deployment-lifecycle" && stages.has("deploy") && stages.has("recover")) continue;
+    limits.append(commandElement("li", "", name));
+  }
+  guide.append(commandElement("summary", "", "Set up an application"), list);
+  if (deliveryGuide) guide.append(deliveryGuide);
+  if (limits.childElementCount) guide.append(commandElement("h3", "", "Unavailable through standard onboarding"), limits);
   item.append(guide);
   return item;
 }
@@ -5247,13 +5274,16 @@ async function showProfile() {
   }
   profile.hidden = false;
   const workspaceLink = find("[data-workspace-link]");
-  const options = new URLSearchParams(location.hash.slice(1));
-  const hash = options.size === 1 ? options.get("return") : null;
-  const origin = companyReturn(hash, true);
-  if (origin && account.organizations.some(organization => organization.id === origin.organization)) {
-    workspaceLink.href = `/mission-control${hash}`;
-    workspaceLink.textContent = "Return to project workspace";
+  function updateWorkspaceLink() {
+    const options = new URLSearchParams(location.hash.slice(1));
+    const hash = options.size === 1 ? options.get("return") : null;
+    const origin = companyReturn(hash, true);
+    const scoped = origin && account.organizations.some(organization => organization.id === origin.organization);
+    workspaceLink.href = scoped ? `/mission-control${hash}` : "/mission-control";
+    workspaceLink.textContent = scoped ? "Return to project workspace" : "Back to Mission Control";
   }
+  updateWorkspaceLink();
+  addEventListener("hashchange", updateWorkspaceLink);
   workspaceLink.hidden = false;
   status.textContent = "";
 }
