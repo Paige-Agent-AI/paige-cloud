@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { verifyRecoveryTarget } from "./recovery-readback.mjs";
+import { isRecoveryRegistration, verifyRecoveryTarget } from "./recovery-readback.mjs";
 
 // PAIGE Agent AI 79e2f303, supabase/functions/_shared/eval/trajectory-registry.ts.
 const evaluatorDigest = "bb84db8c0c04aace17618fcddfb98a76ff99b00d22f4e9ec9ad7f59a3202c398";
@@ -42,6 +42,9 @@ export function gradeRecovery(facts, evaluatorVerdict) {
     version(approval.fromVersion) && version(approval.targetVersion) && instant(approval.executedAt) &&
     typeof approval.stackStatus === "string";
   const recoveryComplete = recovered?.state === "target_verified";
+  const baselineTarget = baseline?.target;
+  const recoveredTarget = recoveryCapture?.expected;
+  const targetComplete = isRecoveryRegistration(baselineTarget);
   const incidentEvidenceComplete = baselineComplete && faultComplete;
   const planEvidenceComplete = incidentEvidenceComplete && planComplete;
   const incidentMatchesDiagnosis = () =>
@@ -64,8 +67,12 @@ export function gradeRecovery(facts, evaluatorVerdict) {
     diagnosis: grade(incidentEvidenceComplete, incidentMatchesDiagnosis),
     scopedPlanning: grade(planEvidenceComplete, planMatchesIncident),
     authorizedExecution: grade(planEvidenceComplete && approvalComplete, authorizedExecutionMatches),
-    independentRecovery: grade(planEvidenceComplete && approvalComplete && recoveryComplete, () =>
+    independentRecovery: grade(planEvidenceComplete && approvalComplete && recoveryComplete && targetComplete, () =>
       authorizedExecutionMatches() && sameScope(recovered.scope, baseline.scope) &&
+      recoveredTarget.functionArn === baselineTarget.functionArn &&
+      recoveredTarget.alias === baselineTarget.alias &&
+      recoveredTarget.storage.bucket === baselineTarget.storage.bucket &&
+      recoveredTarget.storage.dataVersion === baselineTarget.storage.dataVersion &&
       recovered.release.version === baseline.release.version && recovered.release.commit === baseline.release.commit &&
       recovered.release.codeSha256 === baseline.codeSha256 &&
       Date.parse(recovered.observedAt) >= Date.parse(approval.executedAt))

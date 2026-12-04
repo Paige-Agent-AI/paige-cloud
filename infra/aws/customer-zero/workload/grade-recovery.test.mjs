@@ -10,9 +10,10 @@ function fixture() {
   const release = { version: "1", commit: "a".repeat(40) };
   const sha256 = "f".repeat(64);
   const changeSet = "arn:aws:cloudformation:us-east-2:000000000000:changeSet/restore/00000000-0000-0000-0000-000000000000";
-  const baseline = { scope, state: "healthy", release, codeSha256, observedAt: at(0) };
   const functionArn = "arn:aws:lambda:us-east-2:000000000000:function:probe";
   const storage = { bucket: "paige-cloud-customer-zero-artifacts-example", dataVersion: "version-id" };
+  const target = { functionArn, alias: "live", storage: { ...storage } };
+  const baseline = { scope, state: "healthy", release, codeSha256, observedAt: at(0), target };
   const alias = { AliasArn: functionArn + ":live", FunctionVersion: release.version, RevisionId: "revision" };
   const recoveryCapture = {
     capturedAt: at(3),
@@ -87,6 +88,41 @@ test("healthy baseline readback cannot establish recovery for a different execut
   const facts = fixture();
   facts.approval.targetVersion = "2";
   assert.equal(gradeRecovery(facts, verdict).independentRecovery, "fail");
+});
+
+test("independent recovery needs the baseline's registered function, alias and storage", () => {
+  const differentFunction = fixture();
+  const capture = differentFunction.recoveryCapture;
+  capture.expected.functionArn = capture.expected.functionArn.replace(":probe", ":different-probe");
+  capture.aliasBefore = { ...capture.aliasBefore, AliasArn: capture.expected.functionArn + ":live" };
+  capture.aliasAfter = capture.aliasBefore;
+  capture.configuration.FunctionArn = capture.expected.functionArn + ":1";
+
+  const differentAlias = fixture();
+  const aliasCapture = differentAlias.recoveryCapture;
+  aliasCapture.expected.alias = "preview";
+  aliasCapture.aliasBefore = { ...aliasCapture.aliasBefore, AliasArn: aliasCapture.expected.functionArn + ":preview" };
+  aliasCapture.aliasAfter = aliasCapture.aliasBefore;
+
+  const differentStorage = fixture();
+  const storageCapture = differentStorage.recoveryCapture;
+  storageCapture.expected.storage.dataVersion = "different-data-version";
+  storageCapture.configuration.Environment.Variables.CLOUD_WORKLOAD_VERSION = storageCapture.expected.storage.dataVersion;
+  storageCapture.invocation.Payload = JSON.stringify({
+    ...JSON.parse(storageCapture.invocation.Payload), objectVersion: storageCapture.expected.storage.dataVersion
+  });
+
+  for (const facts of [differentFunction, differentAlias, differentStorage]) {
+    assert.equal(verifyRecoveryTarget(facts.recoveryCapture, Date.parse(facts.recoveryCapture.capturedAt)).state,
+      "target_verified");
+    assert.equal(gradeRecovery(facts, verdict).independentRecovery, "fail");
+  }
+});
+
+test("an archive without the baseline registration cannot establish independent recovery", () => {
+  const facts = fixture();
+  delete facts.baseline.target;
+  assert.deepEqual(Object.values(gradeRecovery(facts, verdict)), ["pass", "pass", "pass", "indeterminate"]);
 });
 
 test("recovery requires verifier evidence for the exact scope and a post-execution observation", () => {

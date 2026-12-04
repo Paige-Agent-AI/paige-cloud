@@ -15,13 +15,17 @@ const scopeFields = ["organization", "project", "application", "environment"];
 const unverified = reason => ({ state: "unverified", reason });
 export const recoveryReadbackSchema = "paige.cloud.workload.recovery-readback.v1";
 
+export function isRecoveryRegistration(target) {
+  return typeof target?.functionArn === "string" && functionArn.test(target.functionArn) &&
+    typeof target.alias === "string" && aliasName.test(target.alias) &&
+    isWorkloadStoragePin(target.storage);
+}
+
 export function verifyRecoveryTarget(input, now = Date.now()) {
   const { expected, startedAt, aliasBefore, invocation, configuration, aliasAfter } = input ?? {};
-  if (!expected || !functionArn.test(expected.functionArn) || typeof expected.alias !== "string" ||
-      !aliasName.test(expected.alias) || typeof expected.version !== "string" ||
+  if (!isRecoveryRegistration(expected) || typeof expected.version !== "string" ||
       !version.test(expected.version) || !commit.test(expected.commit) || !codeDigest.test(expected.codeSha256) ||
-      !scopeFields.every(key => typeof expected.scope?.[key] === "string" && expected.scope[key]) ||
-      !isWorkloadStoragePin(expected.storage)) {
+      !scopeFields.every(key => typeof expected.scope?.[key] === "string" && expected.scope[key])) {
     return unverified("invalid_target");
   }
   const started = typeof startedAt === "string" ? Date.parse(startedAt) : NaN;
