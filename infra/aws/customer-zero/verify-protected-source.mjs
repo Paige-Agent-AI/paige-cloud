@@ -95,16 +95,23 @@ export function prepareSourceAdmissionIntent(request, provider) {
   return { operationId, requester, organization, project, application, environment, bindingId, sourceProof };
 }
 
+export function sourceAdmissionIntentSha256(intent) {
+  return createHash("sha256").update(JSON.stringify(intent)).digest("hex");
+}
+
 // The operator pins the Accounts intent, a current original authority decision
 // and the independently resolved original Rail identity. Keep the encoding
 // stable: this digest is filed as redacted detail through the original writer.
 export function prepareSourceAdmissionRail(request, provider) {
-  const { authorityDecisionId, railTenantId, railActorId } = request ?? {};
+  const { authorityDecisionId, railTenantId, railActorId, claimedIntentSha256 } = request ?? {};
   if (![authorityDecisionId, railTenantId, railActorId].every(value => matches(uuid, value))) {
     throw new Error("Exact Cloud intent, authority decision and original Rail identity are required");
   }
-  const { operationId, requester, organization, project, application, environment,
-    bindingId, sourceProof } = prepareSourceAdmissionIntent(request, provider);
+  const intent = prepareSourceAdmissionIntent(request, provider);
+  if (!matches(sha256, claimedIntentSha256) || sourceAdmissionIntentSha256(intent) !== claimedIntentSha256) {
+    throw new Error("Current source intent differs from the redeemed Trust approval");
+  }
+  const { operationId, requester, organization, project, application, environment, bindingId, sourceProof } = intent;
   const identifiers = [operationId, requester, organization, bindingId, authorityDecisionId,
     railTenantId, railActorId];
   const scope = [project, application, environment];

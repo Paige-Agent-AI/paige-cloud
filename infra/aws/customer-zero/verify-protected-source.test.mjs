@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createAccountHandler } from "../../../owner-view/aws-accounts/handler.mjs";
-import { prepareSourceAdmissionIntent, prepareSourceAdmissionRail, verifyProtectedSource, verifySourceAdmissionRail } from "./verify-protected-source.mjs";
+import { prepareSourceAdmissionIntent, prepareSourceAdmissionRail, sourceAdmissionIntentSha256,
+  verifyProtectedSource, verifySourceAdmissionRail } from "./verify-protected-source.mjs";
 import { createSourceAdmissionPreparation } from "./source-admission-preparation.mjs";
 
 function fixture() {
@@ -100,6 +101,7 @@ function railFixture() {
     bindingId: id(4), authorityDecisionId: id(5), railTenantId: id(6), railActorId: id(7),
   };
   const provider = fixture();
+  request.claimedIntentSha256 = sourceAdmissionIntentSha256(prepareSourceAdmissionIntent(request, provider));
   const { detail } = prepareSourceAdmissionRail(request, provider);
   return { request, provider, rail: { state: "recorded", receipt: {
     id: id(8), tenant_id: request.railTenantId, actor_id: request.railActorId,
@@ -121,7 +123,7 @@ test("consumes the exact durable Rail event and source digest for the existing w
 
 test("prepares exact approval arguments before any authority decision or Rail identity exists", () => {
   const { request, provider } = railFixture();
-  const { authorityDecisionId, railTenantId, railActorId, ...scope } = request;
+  const { authorityDecisionId, railTenantId, railActorId, claimedIntentSha256, ...scope } = request;
   const approval = prepareSourceAdmissionIntent(scope, provider);
   assert.deepEqual(approval, { ...scope, sourceProof: verifyProtectedSource(provider).sourceProof });
   assert.deepEqual(prepareSourceAdmissionIntent(request, provider), approval);
@@ -153,6 +155,7 @@ test("prepares current owned source and returns digests without internal provide
     intentSha256: first.result.intentSha256
   } });
   assert.match(first.result.intentSha256, /^[a-f0-9]{64}$/);
+  assert.equal(first.result.intentSha256, request.claimedIntentSha256);
   assert.deepEqual(calls.slice(0, 3), [
     ["binding", submitted.actor, scope],
     ["provider", { binding, sourceCommit: submitted.sourceCommit }],
@@ -241,7 +244,12 @@ test("the ordinary Accounts pathway reaches the protected-source verifier withou
 test("rejects forged references, changed Cloud authority or scope, and stale provider evidence", () => {
   const input = railFixture();
   for (const changed of [{ environment: "production" }, { requester: input.request.railActorId },
-    { bindingId: input.request.requester }, { authorityDecisionId: input.request.bindingId },
+    { bindingId: input.request.requester }, { claimedIntentSha256: undefined }, { claimedIntentSha256: "f".repeat(64) }]) {
+    assert.throws(() => verifySourceAdmissionRail({
+      ...input, request: { ...input.request, ...changed },
+    }), /differs from the redeemed Trust approval/);
+  }
+  for (const changed of [{ authorityDecisionId: input.request.bindingId },
     { railActorId: input.request.requester }]) {
     assert.throws(() => verifySourceAdmissionRail({
       ...input, request: { ...input.request, ...changed },
@@ -251,6 +259,14 @@ test("rejects forged references, changed Cloud authority or scope, and stale pro
     input.provider), /Exact Cloud intent/);
   input.provider.branch.head = "d".repeat(40);
   assert.throws(() => verifySourceAdmissionRail(input), /branch protection/);
+});
+
+test("rejects a verified replacement archive before preparing an original Rail event", () => {
+  const input = railFixture();
+  input.provider.approved.versionId = "new-immutable-version";
+  input.provider.archive.head.VersionId = "new-immutable-version";
+  assert.equal(verifyProtectedSource(input.provider).state, "provider_evidence_verified");
+  assert.throws(() => prepareSourceAdmissionRail(input.request, input.provider), /differs from the redeemed Trust approval/);
 });
 
 test("rejects absent, conflicting, failed and unrelated original receipts", () => {

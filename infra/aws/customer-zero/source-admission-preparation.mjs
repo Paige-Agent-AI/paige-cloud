@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { prepareSourceAdmissionIntent } from "./verify-protected-source.mjs";
+import { prepareSourceAdmissionIntent, sourceAdmissionIntentSha256 } from "./verify-protected-source.mjs";
 
 const bindingFields = ["id", "repositoryId", "ref", "deliveryMethod", "workflowPath"];
 
@@ -41,7 +40,7 @@ export function createSourceAdmissionPreparation({ readOwnedBinding, readProtect
 
       return { status: 200, result: {
         state: "source_intent_prepared", operationId, sourceCommit,
-        artifactSha256: proof.sha256, intentSha256: createHash("sha256").update(JSON.stringify(intent)).digest("hex")
+        artifactSha256: proof.sha256, intentSha256: sourceAdmissionIntentSha256(intent)
       } };
     }
   };
