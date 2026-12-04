@@ -295,6 +295,11 @@ const companyDirectory = find("[data-company-directory]");
 const companyDashboard = find("[data-company-dashboard]");
 const companyStatus = find("[data-company-status]");
 const companySections = { overview: "Overview", applications: "Applications", repositories: "Repository connections", environments: "Environments" };
+const companyRegistryHeadings = {
+  overview: "Applications", "preview-setup": "Applications", applications: "Application registry",
+  environments: "Environment registry", repositories: "Repository records", deployments: "Release records",
+  infrastructure: "Registered workloads", configuration: "Configuration records", observability: "Project evidence"
+};
 const commandDialog = find("[data-mission-command-dialog]");
 const commandFilter = find("[data-mission-command-filter]");
 const railSetup = find("[data-mission-setup-entry]");
@@ -1162,6 +1167,12 @@ function scopeNavigationHref(route, scope) {
 
 function companySectionLabel(section) {
   return companySections[section] ?? commercialFamilies.get(section)?.[0] ?? commercialDestinations.get(section)?.[1];
+}
+
+function projectWorkspaceHeading(section, projectName = "Company dashboard") {
+  if (section === "overview") return commercialReady ? "Mission Control" : projectName;
+  if (section === "preview-setup") return "First application";
+  return companySectionLabel(section) ?? projectName;
 }
 
 const setupFields = {
@@ -2637,7 +2648,7 @@ function renderMissionRoute(moveFocus = false) {
   const atlasTarget = legacyAtlasNavigation;
   pendingReleaseEvidence = undefined;
   legacyAtlasNavigation = undefined;
-  const [label, description] = targetProject ? ["Company dashboard", ""] : missionViews[view];
+  const [label, description] = targetProject ? [projectWorkspaceHeading(targetProject.section), ""] : missionViews[view];
   workspace.dataset.missionView = view;
   observabilityTarget = undefined;
   if (dashboard) dashboard.summary.hidden = !dashboard.summary.childElementCount || (view !== "overview" && targetProject?.section !== "overview");
@@ -2656,7 +2667,7 @@ function renderMissionRoute(moveFocus = false) {
   intro.textContent = description;
   intro.hidden = !description;
   find("#projects-heading").textContent = targetProject
-    ? (["overview", "preview-setup"].includes(targetProject.section) ? "Applications" : companySectionLabel(targetProject.section))
+    ? (Object.hasOwn(companyRegistryHeadings, targetProject.section) ? companyRegistryHeadings[targetProject.section] : "Project scope")
     : view === "overview" ? "Projects" : registryWorkbenchReady && view === "projects" ? "Company registry" : "Project scope";
   if (projectBack) projectBack.hidden = !targetProject;
   const accountLink = find("[data-mission-account]");
@@ -4983,8 +4994,9 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   if (catalogReady) railSetup.textContent = "Choose a project";
   const focusWasInSetup = setupPanel?.contains(document.activeElement);
   if (focused) {
-    missionHeading.textContent = "Company dashboard";
-    document.title = "Company dashboard · PAIGE Cloud";
+    const heading = projectWorkspaceHeading(focused.section);
+    missionHeading.textContent = heading;
+    document.title = `${heading} · PAIGE Cloud`;
     if (focusWasInSetup) missionHeading.focus();
   }
   resetProjectSetup();
@@ -5028,10 +5040,10 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         projectStatus.textContent = "This project is unavailable in your account.";
         return;
       }
-      missionHeading.textContent = focused.section === "overview" ? (commercialReady ? "Mission Control" : project.name)
-        : focused.section === "preview-setup" ? "First application" : companySectionLabel(focused.section) ?? project.name;
+      const heading = projectWorkspaceHeading(focused.section, project.name);
+      missionHeading.textContent = heading;
       if (topologyReady) find("[data-mission-scope]").textContent = `${selected.name} / ${project.name}`;
-      document.title = `${project.name} · PAIGE Cloud`;
+      document.title = focused.section === "overview" ? `${project.name} · PAIGE Cloud` : `${heading} · ${project.name} · PAIGE Cloud`;
       const accountLink = find("[data-mission-account]");
       if (accountLink) accountLink.href = scopeNavigationHref("account", focused);
       showCompanyDashboard(focused, "Checking registered applications and environments…");
