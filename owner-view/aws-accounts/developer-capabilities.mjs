@@ -4,7 +4,8 @@ const projects = "/api/cloud/v1/organizations/{organization}/projects";
 const applications = projects + "/{project}/applications";
 const environment = applications + "/{application}/environments/{environment}";
 
-export function developerCapabilities(observation, privatePreviewAvailable, engineeringAgentsAvailable = false) {
+export function developerCapabilities(observation, privatePreviewAvailable, engineeringAgentsAvailable = false,
+  legacyIssuanceAvailable = engineeringAgentsAvailable) {
   const operations = [
     { id: "registry.projects.list", name: "List projects", method: "GET", path: projects,
       access: "Active organization membership and project grants" },
@@ -36,8 +37,10 @@ export function developerCapabilities(observation, privatePreviewAvailable, engi
     const access = "Current account session and active project owner";
     operations.push(
       { id: "engineering-agents.list", name: "List Engineering Agent grants", method: "GET", path: grants, access },
-      { id: "engineering-agents.issue", name: "Issue a one-hour Engineering Agent credential", method: "POST", path: grants,
-        access, detail: "Supply a new UUID in id. Keep the returned token privately. Use X-Paige-Engineering-Agent on the scoped catalog GET." },
+      ...(legacyIssuanceAvailable ? [{
+        id: "engineering-agents.issue", name: "Issue a one-hour evaluator credential", method: "POST", path: grants,
+        access, detail: "Supply a new UUID in id. Keep the returned token privately. Use X-Paige-Engineering-Agent on the scoped catalog GET."
+      }] : []),
       { id: "engineering-agents.revoke", name: "Revoke an Engineering Agent credential", method: "DELETE",
         path: grants + "/{grantId}", access }
     );
@@ -80,10 +83,10 @@ export function developerCapabilities(observation, privatePreviewAvailable, engi
       { ...byId.get("registry.applications.list"), detail: "Confirm the application and environment IDs before checking services." },
       { ...byId.get("services.catalog.read"), detail: "Check service records, entitlements and availability for that environment." },
       { ...byId.get("repository.binding.read"), detail: "A null binding means no repository connection is recorded for that environment." },
-      ...(engineeringAgentsAvailable ? [byId.get("engineering-agents.issue")] : [])
+      ...(byId.has("engineering-agents.issue") ? [byId.get("engineering-agents.issue")] : [])
     ],
     pending: [
-      ...(!engineeringAgentsAvailable ? [{ id: "engineering-identity", name: "Customer-issued Engineering Agent credentials" }] : []),
+      ...(!legacyIssuanceAvailable ? [{ id: "engineering-identity", name: "Qualified Engineering Agent connections" }] : []),
       { id: "repository-activation", name: "Self-service repository activation and source admission" },
       { id: "deployment-lifecycle", name: "Self-service builds, deployments and deployment recovery" },
       { id: "service-entitlements", name: "Entitlement decisions and service activation" }
