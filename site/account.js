@@ -350,7 +350,7 @@ const commercialFamilies = new Map([
   ["service-operations", ["Operations", "Reliability, recovery and cost evidence.", ["observability", "recovery", "backups", "usage"]]]
 ]);
 const commercialDestinations = new Map(missionCatalog.flat().map(row => [row[0], row]));
-const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability"]);
+const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", "security"]);
 let commercial;
 let commercialAccount;
 
@@ -480,10 +480,14 @@ function showCommercialNavigation(view, scope) {
   else commercial.headquarters.removeAttribute("aria-current");
   for (const { route, routes, menu } of commercial.families) menu.open = current === route || routes.includes(current);
 }
-function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, signIn, retry, render}) {
-  const base = "/api/cloud/v1/organizations/" + encodeURIComponent(scope.organization) +
+function scopedEnvironmentPath(scope) {
+  return "/api/cloud/v1/organizations/" + encodeURIComponent(scope.organization) +
     "/projects/" + encodeURIComponent(scope.project) + "/applications/" + encodeURIComponent(scope.application) +
     "/environments/" + encodeURIComponent(scope.environment);
+}
+
+function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, signIn, retry, render}) {
+  const base = scopedEnvironmentPath(scope);
   const button = commandElement("button", "plain-button", label);
   button.type = "button";
   const status = commandElement("p");
@@ -497,14 +501,14 @@ function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, sig
     try {
       const result = await requestJson(base + path, "GET");
       if (!current()) return;
-      if (result?.schema !== schema || !Object.entries(scope).every(([key, value]) => result.scope?.[key] === value)) {
+      if (schema && (result?.schema !== schema || !Object.entries(scope).every(([key, value]) => result.scope?.[key] === value))) {
         throw new Error("Unexpected service scope");
       }
       render(status, result);
     } catch (error) {
       if (!current()) return;
       status.textContent = error.status === 401 ? signIn
-        : error.status === 404 ? "Service evidence is unavailable in this environment."
+        : [403, 404].includes(error.status) ? "Service evidence is unavailable in this environment."
         : error.status === 409 ? "The serving release changed. Check again."
         : retry;
     } finally {
@@ -519,6 +523,232 @@ function workbenchCheckTime(value) {
   const time = commandElement("time", "", new Date(value).toLocaleString());
   time.dateTime = value;
   return time;
+}
+
+const engineeringGrantId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const engineeringCredentialFormat = /^pcag_v1\.[a-f0-9-]{36}\.[a-zA-Z0-9_-]{43}\.[a-zA-Z0-9_-]{43}$/;
+const pendingEngineeringGrants = new Map();
+
+function validEngineeringGrant(grant) {
+  return typeof grant?.id === "string" && engineeringGrantId.test(grant.id) &&
+    typeof grant.issuedAt === "string" && typeof grant.expiresAt === "string" &&
+    Number.isFinite(Date.parse(grant.issuedAt)) && Date.parse(grant.expiresAt) > Date.parse(grant.issuedAt);
+}
+
+function addEngineeringGrantControls(section, scope) {
+  const environmentPath = scopedEnvironmentPath(scope);
+  const grantsPath = environmentPath + "/engineering-agents";
+  const catalogPath = environmentPath + "/services";
+  const route = location.hash;
+  const current = () => !workspaceClosed && section.isConnected && location.hash === route;
+  const actions = commandElement("div", "agent-grant-actions");
+  const status = commandElement("p");
+  const handoff = commandElement("div", "agent-grant-handoff");
+  const records = commandElement("div");
+  const button = label => {
+    const control = commandElement("button", "plain-button", label);
+    control.type = "button";
+    return control;
+  };
+  const refresh = button("Manage Agent access");
+  const issue = button("Connect Engineering Agent");
+  let busy = false;
+  let ready = false;
+  let credential;
+  let shownGrant;
+  let credentialLifetime;
+  let credentialExpiry;
+  status.setAttribute("role", "status");
+  issue.hidden = true;
+  actions.append(refresh, issue);
+  section.append(commandElement("p", "", "Authorize a one-hour, read-only connection to this environment’s service catalog."),
+    actions, status, handoff, records);
+
+  function forgetCredential() {
+    credentialLifetime?.abort();
+    clearTimeout(credentialExpiry);
+    handoff.replaceChildren();
+    credential = undefined;
+    shownGrant = undefined;
+    issue.disabled = busy || !ready;
+  }
+
+  function showCredential(grant) {
+    credential = grant.token;
+    shownGrant = grant.id;
+    const heading = commandElement("h4", "", "Connection details");
+    heading.tabIndex = -1;
+    const field = commandElement("input", "agent-credential-field");
+    field.id = "engineering-agent-credential";
+    field.setAttribute("aria-label", "Engineering Agent credential");
+    field.readOnly = true;
+    field.spellcheck = false;
+    field.autocomplete = "off";
+    field.hidden = true;
+    const show = button("Show credential");
+    const copy = button("Copy credential");
+    const done = button("Close connection details");
+    const sharing = commandElement("div", "agent-grant-actions");
+    credentialLifetime = new AbortController();
+    const lifecycle = { once: true, signal: credentialLifetime.signal };
+    window.addEventListener("pagehide", forgetCredential, lifecycle);
+    window.addEventListener("hashchange", forgetCredential, lifecycle);
+    credentialExpiry = setTimeout(forgetCredential, Math.max(0, Date.parse(grant.expiresAt) - Date.now()));
+    done.addEventListener("click", () => {
+      forgetCredential();
+      issue.focus();
+    });
+    copy.addEventListener("click", async () => {
+      if (!current() || !credential) return;
+      if (Date.parse(grant.expiresAt) <= Date.now()) return forgetCredential();
+      try {
+        await navigator.clipboard.writeText(credential);
+        if (copy.isConnected) status.textContent = "Credential copied.";
+      } catch {
+        if (copy.isConnected) status.textContent = "Could not copy the credential. Show it to select it manually.";
+      }
+    });
+    show.setAttribute("aria-expanded", "false");
+    show.setAttribute("aria-controls", field.id);
+    show.addEventListener("click", () => {
+      if (!current()) return forgetCredential();
+      if (Date.parse(grant.expiresAt) <= Date.now()) {
+        forgetCredential();
+        status.textContent = "The credential expired. Connect the agent again if it still needs access.";
+        issue.focus();
+        return;
+      }
+      const visible = show.getAttribute("aria-expanded") === "true";
+      field.value = visible ? "" : credential;
+      field.hidden = visible;
+      show.setAttribute("aria-expanded", String(!visible));
+      show.textContent = visible ? "Show credential" : "Hide credential";
+      if (!visible) {
+        field.focus();
+        field.select();
+      }
+    });
+    const endpoint = commandElement("code", "", location.origin + catalogPath);
+    const expires = commandElement("p");
+    expires.append("Expires ", workbenchCheckTime(grant.expiresAt), ".");
+    sharing.append(show, copy, done);
+    handoff.replaceChildren(heading, expires,
+      commandElement("p", "", "Give the credential to the intended agent through its private credential input. It is shown only here."),
+      commandElement("p", "", "The agent sends it in the X-Paige-Engineering-Agent header to:"),
+      endpoint, sharing, field);
+    return heading;
+  }
+
+  function renderGrants(grants) {
+    const list = commandElement("ul", "agent-grant-list");
+    list.setAttribute("aria-label", "Recorded Engineering Agent grants");
+    for (const grant of grants) {
+      const row = commandElement("li");
+      const unexpired = Date.parse(grant.expiresAt) > Date.now();
+      const identity = commandElement("div", "agent-grant-id");
+      identity.append("Grant ID ", commandElement("code", "", grant.id));
+      const detail = commandElement("div");
+      if (grant.revokedAt !== null) detail.append("Revoked ", workbenchCheckTime(grant.revokedAt));
+      else detail.append(unexpired ? "Expires " : "Expired ", workbenchCheckTime(grant.expiresAt));
+      row.append(identity, detail);
+      if (grant.revokedAt === null && unexpired) {
+        const revoke = button("Revoke");
+        revoke.setAttribute("aria-label", "Revoke grant " + grant.id);
+        revoke.addEventListener("click", () => changeAccess(async () => {
+          await requestJson(grantsPath + "/" + grant.id, "DELETE");
+          if (current()) status.textContent = "Agent access revoked.";
+        }, "Could not confirm revocation. Refresh access to check this grant."));
+        row.append(revoke);
+      }
+      list.append(row);
+    }
+    records.replaceChildren(grants.length ? list : commandElement("p", "", "No Agent grants for this environment."));
+  }
+
+  async function readGrants() {
+    const result = await requestJson(grantsPath, "GET");
+    if (!current()) return;
+    const grants = result?.agents;
+    if (!Array.isArray(grants) || grants.length > 32 || grants.some(grant => !validEngineeringGrant(grant) ||
+        (grant.revokedAt !== null && (typeof grant.revokedAt !== "string" || !Number.isFinite(Date.parse(grant.revokedAt)))))) {
+      throw new Error("Unexpected Engineering Agent grant records");
+    }
+    renderGrants(grants);
+    if (shownGrant && !grants.some(grant => grant.id === shownGrant && grant.revokedAt === null)) forgetCredential();
+    const pending = pendingEngineeringGrants.get(grantsPath);
+    const recorded = grants.find(grant => grant.id === pending);
+    ready = true;
+    if (pending && !recorded) {
+      status.textContent = "The previous request is unconfirmed. Connect to retry the same request.";
+    } else if (recorded?.revokedAt === null && Date.parse(recorded.expiresAt) > Date.now()) {
+      ready = false;
+      status.textContent = "The previous grant was recorded. Its credential cannot be recovered. Revoke it before connecting again.";
+    } else if (recorded) {
+      pendingEngineeringGrants.delete(grantsPath);
+    }
+    issue.hidden = false;
+    refresh.textContent = "Refresh access";
+  }
+
+  async function changeAccess(action, retry) {
+    if (busy || !current()) return;
+    busy = true;
+    section.setAttribute("aria-busy", "true");
+    for (const control of section.querySelectorAll("button")) control.disabled = true;
+    status.textContent = "Checking Agent access…";
+    let completed = false;
+    try {
+      await action();
+      completed = true;
+      if (current()) await readGrants();
+      if (current() && status.textContent === "Checking Agent access…") status.textContent = "Agent access is up to date.";
+    } catch (error) {
+      if (!current()) return;
+      ready = false;
+      records.replaceChildren();
+      if ([401, 403, 404].includes(error.status)) forgetCredential();
+      status.textContent = error.status === 401 ? "Sign in again to manage Agent access."
+        : [403, 404].includes(error.status) ? "Agent access is unavailable in this environment."
+        : error.status === 429 ? "Too many connection requests. Wait, then refresh access."
+        : completed ? "Refresh access to update the grant list." : retry;
+    } finally {
+      busy = false;
+      if (current()) {
+        section.removeAttribute("aria-busy");
+        for (const control of section.querySelectorAll("button")) control.disabled = false;
+        issue.disabled = !ready || Boolean(credential);
+        if (!handoff.childElementCount && document.activeElement === document.body) refresh.focus();
+      }
+    }
+  }
+
+  refresh.addEventListener("click", () => changeAccess(async () => {}, "Could not check Agent access. Try again."));
+  issue.addEventListener("click", () => {
+    if (!ready || busy || credential || !current()) return;
+    let heading;
+    void changeAccess(async () => {
+      const prior = pendingEngineeringGrants.get(grantsPath);
+      const id = prior ?? crypto.randomUUID();
+      pendingEngineeringGrants.set(grantsPath, id);
+      let grant;
+      try {
+        grant = await requestJson(grantsPath, "POST", { id });
+      } catch (error) {
+        if (!prior && [400, 401, 403, 404, 429].includes(error.status)) pendingEngineeringGrants.delete(grantsPath);
+        throw error;
+      }
+      if (!current()) return;
+      if (!validEngineeringGrant(grant) || grant.id !== id || typeof grant.token !== "string" ||
+          !engineeringCredentialFormat.test(grant.token) || !grant.token.startsWith("pcag_v1." + id + ".")) {
+        throw new Error("Unexpected Engineering Agent credential");
+      }
+      pendingEngineeringGrants.delete(grantsPath);
+      heading = showCredential(grant);
+      status.textContent = "One-hour Agent access created.";
+    }, "Could not confirm the connection. Refresh access before trying again.").then(() => {
+      if (current() && heading?.isConnected) heading.focus();
+    });
+  });
 }
 
 function addScopedServiceRecordCheck(item, serviceId, scope) {
@@ -1093,7 +1323,7 @@ function readCompanyRoute(hash) {
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
-const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "overview", ...commercialFamilies.keys()];
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "overview", ...commercialFamilies.keys()];
 
 function companyReturn(hash, allowDeveloper = false) {
   const scope = typeof hash === "string" && readCompanyRoute(hash);
@@ -1121,7 +1351,7 @@ function projectWorkspaceRoute() {
     ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
     : ["repositories", "deployments", "infrastructure"];
   if (configurationWorkbenchReady) scopedSections.push("configuration");
-  if (serviceWorkbenchReady) scopedSections.push("observability");
+  if (serviceWorkbenchReady) scopedSections.push("observability", "security");
   if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
   if (commercialReady) scopedSections.push("overview", ...commercialFamilies.keys());
   if (!recognized || (registeredTarget && (!scopedSections.includes(section) ||
@@ -2628,14 +2858,14 @@ function showServiceView(route, organization, project, selection) {
   const unavailable = unavailablePages.get(route);
   panel.hidden = !unavailable && !family;
   const companySecurity = serviceWorkbenchReady && route === "security" && project;
-  message.textContent = companySecurity ? "Application and environment access management is unavailable in this workspace." : unavailable ?? "";
+  message.textContent = companySecurity ? "" : unavailable ?? "";
   if (!serviceWorkbenchReady) return;
   const heading = panel.querySelector("h2");
   const description = panel.querySelector(".service-workbench");
   description?.remove();
   if (family) return showCommercialFamily(panel, heading, message, family, organization, project, selection);
   const design = Object.hasOwn(serviceWorkbenches, route) ? serviceWorkbenches[route] : undefined;
-  heading.textContent = design?.title ?? "Availability";
+  heading.textContent = companySecurity ? "Environment permissions" : design?.title ?? "Availability";
   if (!design) return;
 
   const body = commandElement("div", "service-workbench");
@@ -2644,6 +2874,10 @@ function showServiceView(route, organization, project, selection) {
     scope.append(commandElement("dt", "", project ? "Company workspace" : "Organization"),
       commandElement("dd", "", project?.name ?? organization.name),
       commandElement("dt", "", "Your access"), commandElement("dd", "", project?.role ?? organization.role));
+    if (companySecurity && selection?.environment) {
+      scope.append(commandElement("dt", "", "Environment"),
+        commandElement("dd", "", `${selection.application.name} / ${selection.environment}`));
+    }
     body.append(scope);
   }
   const grid = commandElement("div", "access-workbench-grid");
@@ -2651,6 +2885,19 @@ function showServiceView(route, organization, project, selection) {
     const section = commandElement("section", "access-workbench-panel");
     section.append(commandElement("h3", "", title), commandElement("p", "", detail));
     grid.append(section);
+  }
+  if (companySecurity && project.role === "owner") {
+    const grants = commandElement("section", "access-workbench-panel agent-grants");
+    grants.append(commandElement("h3", "", "Engineering Agent access"));
+    if (selection?.environment) {
+      addEngineeringGrantControls(grants, { organization: organization.id, project: project.id,
+        application: selection.application.id, environment: selection.environment });
+    } else {
+      const environments = commandElement("a", "mission-link", "Choose a registered environment");
+      environments.href = projectWorkspaceHash(organization.id, project.id, "environments");
+      grants.append(environments);
+    }
+    grid.prepend(grants);
   }
   const [destination, text] = companySecurity ? ["organization", "Open organization access"] : design.destination;
   const link = commandElement("a", "mission-link service-next", text);
@@ -2761,6 +3008,7 @@ function isReleaseNavigationCurrent(target) {
 function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
+  pendingEngineeringGrants.clear();
   commercialAccount = undefined;
   pendingCommercialRestore = undefined;
   if (dashboard) {
@@ -4664,6 +4912,9 @@ function registryWorkbenchItem(records, project, scope, renderApplication, prefe
       if (environmentEditor) toolbar.append(openEditor("Add environment", environmentEditor));
       operational.append(record);
       inspectorBody.append(operational);
+      if (serviceWorkbenchReady && commercialReady && environment && project.role === "owner") {
+        inspectorBody.append(link("Manage Engineering Agent access", "security", selected, environment));
+      }
     }
   };
 
@@ -5080,7 +5331,8 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         rememberCommercialRoute(focused);
         settleCommercialRestore(true);
       }
-      if (commercialReady && commercialFamilies.has(focused.section)) {
+      if (commercialReady && (commercialFamilies.has(focused.section) ||
+          (serviceWorkbenchReady && focused.section === "security"))) {
         let selection;
         if (focused.registeredTarget) {
           const apps = await readRegistryList(path + "/" + encodeURIComponent(project.id) + "/applications");
