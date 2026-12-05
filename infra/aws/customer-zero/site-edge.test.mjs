@@ -117,7 +117,8 @@ test("the interpolated viewer request function stays within the CloudFront size 
       .replaceAll("${PublicCertificateArn}", "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001")
       .replaceAll("${PrivatePreviewDelivery}", "false")
       .replaceAll("${FolioWebsiteRevision}", "a".repeat(64))
-      .replaceAll("${EngineeringAgentRenewalEnabled}", "false");
+      .replaceAll("${EngineeringAgentRenewalEnabled}", "false")
+      .replaceAll("${EngineeringAgentConnectionsEnabled}", "false");
     assert.doesNotMatch(candidate, /\$\{[A-Za-z0-9]+\}/);
     const bytes = Buffer.byteLength(candidate);
     assert.ok(bytes < 10_000, `Interpolated code size is ${bytes} bytes`);
@@ -335,6 +336,11 @@ test("renewal ingress opens only the exact owner and Agent operations when enabl
   assert.equal(request(open, viewer, connection, "DELETE").statusCode, 401);
   assert.equal(request(open, viewer, connection, "DELETE", "a.b.c").uri, connection);
   assert.equal(request(open, viewer, token, "POST").uri, token);
+  const paused = connectionHandler("route-governed", "false", "", "true");
+  assert.equal(request(paused, viewer, url, "GET", "a.b.c").uri, url);
+  assert.equal(request(paused, viewer, connection, "DELETE", "a.b.c").uri, connection);
+  assert.equal(request(paused, viewer, url, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(paused, viewer, token, "POST").statusCode, 404);
   assert.equal(request(open, viewer, token, "POST", "a.b.c").statusCode, 401);
   for (const name of ["origin", "x-paige-engineering-agent", "x-paige-preview-assertion"]) {
     assert.equal(request(open, viewer, token, "POST", undefined, "paigecloud.tech", {},
@@ -352,11 +358,12 @@ test("renewal ingress opens only the exact owner and Agent operations when enabl
   assert.equal(request(handler("route-governed"), viewer, token, "POST").statusCode, 404);
 });
 
-function connectionHandler(mode, enabled = "false", certificate = "") {
+function connectionHandler(mode, enabled = "false", certificate = "", management = enabled) {
   const functionCode = connectionCode.replaceAll("${EvaluatorIp}", evaluatorIp)
     .replaceAll("${SiteAccessMode}", mode)
     .replaceAll("${PublicCertificateArn}", certificate)
-    .replaceAll("${EngineeringAgentRenewalEnabled}", enabled);
+    .replaceAll("${EngineeringAgentRenewalEnabled}", enabled)
+    .replaceAll("${EngineeringAgentConnectionsEnabled}", management);
   return runInNewContext(functionCode + "\nhandler");
 }
 
@@ -366,7 +373,8 @@ test("connection ingress uses the uncached protected Accounts origin and is off 
     assert.match(source, /EngineeringAgentRenewalEnabled:\n    Type: String\n    Default: 'false'/);
   }
   assert.match(accounts, /CLOUD_ENGINEERING_AGENT_RENEWAL_ENABLED: !Ref EngineeringAgentRenewalEnabled/);
-  assert.match(accounts, /RenewalRequiresEngineeringAgents:[\s\S]*?Assert: !Equals \[!Ref EngineeringAgentsEnabled, 'true'\]/);
+  assert.match(accounts, /ConnectionsRequireEngineeringAgents:[\s\S]*?Assert: !Equals \[!Ref EngineeringAgentsEnabled, 'true'\]/);
+  assert.match(accounts, /RenewalRequiresEngineeringAgents:[\s\S]*?Assert: !Equals \[!Ref EngineeringAgentConnectionsEnabled, 'true'\]/);
   const path = "PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/*/engineering-agent-connections*";
   const specific = template.indexOf(path);
   const fallback = template.indexOf("PathPattern: /api/cloud/v1/*");

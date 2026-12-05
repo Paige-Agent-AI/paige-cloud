@@ -34,6 +34,7 @@ function qualification({ enabled = true, initial = Date.now() } = {}) {
   let admitted = false;
   let revoked = false;
   let renewalAttempts = 0;
+  let renewing = enabled;
   let duringCatalogRead;
   const observed = new Map();
   const assertions = new Set();
@@ -63,7 +64,7 @@ function qualification({ enabled = true, initial = Date.now() } = {}) {
       if (!correctScope(target) || !ownerAccepted || !admitted || revoked || proof.publicKey !== clientKey ||
           proof.connectionId !== connectionId || assertions.has(proof.assertionId)) return null;
       assertions.add(proof.assertionId);
-      const row = { id: proof.grantId, digest: proof.digest, sponsor: owner,
+      const row = { id: proof.grantId, digest: proof.digest, sponsor: owner, renewable: true,
         expiresAt: new Date(milliseconds + 300_000).toISOString() };
       observed.set(row.id, row);
       return row;
@@ -81,11 +82,12 @@ function qualification({ enabled = true, initial = Date.now() } = {}) {
   const clock = () => milliseconds;
   const endpoint = () => {
     const grantIssuer = createEngineeringAgentAccess({
-      records, signingSecret: edgeKey, clock, decide: ({ requestArgs }) => ({ kind: "execute", args: requestArgs })
+      records, signingSecret: edgeKey, clock, renewableEnabled: renewing, decide: ({ requestArgs }) => ({ kind: "execute", args: requestArgs })
     });
     return createAccountHandler({
       origin, evaluatorEmails: ["owner@example.test"], records, edgeKey, engineeringAgentAccess: grantIssuer,
-      engineeringAgentRenewal: enabled ? createEngineeringAgentRenewal({ records, grantIssuer, issuer: origin, clock }) : undefined,
+      engineeringAgentConnectionsEnabled: enabled,
+      engineeringAgentRenewal: renewing ? createEngineeringAgentRenewal({ records, grantIssuer, issuer: origin, clock }) : undefined,
       identity: { verify: async () => ({ subject: "fixture-owner", email: "owner@example.test" }) }
     });
   };
@@ -108,6 +110,7 @@ function qualification({ enabled = true, initial = Date.now() } = {}) {
     get now() { return Math.floor(milliseconds / 1000); },
     get renewalAttempts() { return renewalAttempts; },
     admit() { admitted = true; },
+    pauseRenewal() { renewing = false; account = endpoint(); },
     expireCredentialAndRestart() { milliseconds += 301_000; account = endpoint(); },
     revokeDuringCatalogRead() { duringCatalogRead = () => { revoked = true; }; }
   };
@@ -190,7 +193,7 @@ test("owners can read durable connection states and only in the exact registered
   assert.equal((await qa.request("GET", connectionPath)).statusCode, 401);
   assert.equal((await qa.request("GET", connectionPath, { cookie: true, query: { after: "bad" } })).statusCode, 400);
   assert.equal((await qa.request("GET", connectionPath.replace("/development", "/foreign"), ownerRequest)).statusCode, 404);
-  assert.deepEqual(await read({ headers: { origin: undefined } }), { connections: [], nextCursor: null });
+  assert.deepEqual(await read({ headers: { origin: undefined } }), { connections: [], nextCursor: null, approvalsAvailable: true });
   assert.equal((await qa.accept()).statusCode, 201);
   let page = await read();
   assert.equal(page.connections[0].state, "pending_admission");
@@ -199,7 +202,25 @@ test("owners can read durable connection states and only in the exact registered
   qa.expireCredentialAndRestart();
   page = await read();
   assert.equal(page.connections[0].state, "eligible");
-  assert.deepEqual(await read({ query: { after: connectionId } }), { connections: [], nextCursor: null });
+  assert.deepEqual(await read({ query: { after: connectionId } }), { connections: [], nextCursor: null, approvalsAvailable: true });
   assert.equal((await qa.request("DELETE", connectionPath + "/" + connectionId, ownerRequest)).statusCode, 204);
   assert.equal((await read()).connections[0].state, "revoked");
+});
+
+test("pausing renewal immediately fences existing renewable credentials and keeps owner revocation available", async () => {
+  const qa = qualification();
+  assert.equal((await qa.accept()).statusCode, 201);
+  qa.admit();
+  const issued = await qa.renew(assertion(qa.now));
+  assert.equal(issued.statusCode, 200);
+  const credential = JSON.parse(issued.body).token;
+  assert.equal((await qa.catalog(credential)).statusCode, 200);
+  qa.pauseRenewal();
+  assert.equal((await qa.catalog(credential)).statusCode, 401);
+  assert.equal((await qa.renew(assertion(qa.now))).statusCode, 404);
+  assert.equal((await qa.accept()).statusCode, 404);
+  const page = await qa.request("GET", connectionPath, { cookie: true });
+  assert.equal(page.statusCode, 200);
+  assert.equal(JSON.parse(page.body).approvalsAvailable, false);
+  assert.equal((await qa.request("DELETE", connectionPath + "/" + connectionId, { cookie: true })).statusCode, 204);
 });

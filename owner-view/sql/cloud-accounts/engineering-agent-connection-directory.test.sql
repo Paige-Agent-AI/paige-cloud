@@ -61,10 +61,17 @@ DECLARE
   org uuid := current_setting('paige.directory.org')::uuid;
   connection_id uuid := 'a9000000-0000-4000-8000-000000000001';
   page jsonb;
+  grant_id uuid := gen_random_uuid();
 BEGIN
   page := cloud_accounts.list_engineering_agent_connections(owner_id, org, 'workspace', 'app', 'development', NULL);
   IF page->'connections'->0->>'state' IS DISTINCT FROM 'eligible' THEN
     RAISE EXCEPTION 'Qualified admission was not reflected';
+  END IF;
+  IF cloud_accounts.renew_engineering_agent(org, 'workspace', 'app', 'development', connection_id,
+    repeat('A', 43), gen_random_uuid(), clock_timestamp() + interval '30 seconds', grant_id, repeat('d', 64)) IS NULL
+    OR cloud_accounts.read_engineering_agent_authority(org, 'workspace', 'app', 'development', grant_id,
+      repeat('d', 64))->'renewable' IS DISTINCT FROM 'true'::jsonb THEN
+    RAISE EXCEPTION 'Renewable grant classification was not projected at the catalog authority boundary';
   END IF;
   IF NOT cloud_accounts.revoke_engineering_agent_connection(owner_id, org, 'workspace', 'app', 'development', connection_id) THEN
     RAISE EXCEPTION 'Revocation failed';

@@ -293,13 +293,15 @@ const records = createAccountRecords({
 });
 let workloadObservation;
 let engineeringAgentAccess;
+const engineeringAgentConnectionsEnabled = process.env.CLOUD_ENGINEERING_AGENT_CONNECTIONS_ENABLED === "true";
+const renewableEnabled = engineeringAgentConnectionsEnabled && process.env.CLOUD_ENGINEERING_AGENT_RENEWAL_ENABLED === "true";
 if (process.env.CLOUD_ENGINEERING_AGENTS_ENABLED === "true") {
   const { decideGovernedExecution } = await import("./canonical-spine/governedExecution.mjs");
   engineeringAgentAccess = createEngineeringAgentAccess({
-    records, decide: decideGovernedExecution, signingSecret: CLOUD_EDGE_KEY
+    records, decide: decideGovernedExecution, signingSecret: CLOUD_EDGE_KEY, renewableEnabled
   });
 }
-const engineeringAgentRenewal = engineeringAgentAccess && process.env.CLOUD_ENGINEERING_AGENT_RENEWAL_ENABLED === "true"
+const engineeringAgentRenewal = engineeringAgentAccess && renewableEnabled
   ? createEngineeringAgentRenewal({ records, grantIssuer: engineeringAgentAccess, issuer: CLOUD_SITE_ORIGIN })
   : undefined;
 if (CLOUD_INSPECTION_ALIAS) {
@@ -384,5 +386,6 @@ export const handler = createAccountHandler({
   privatePreviewRelease,
   privatePreviewAgent,
   engineeringAgentAccess,
+  engineeringAgentConnectionsEnabled,
   engineeringAgentRenewal
 });

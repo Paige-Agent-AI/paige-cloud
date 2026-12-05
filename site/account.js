@@ -583,7 +583,7 @@ function addRenewableAgentControls(section, scope) {
     const page = await requestJson(path + (after ? "?after=" + encodeURIComponent(after) : ""), "GET");
     if (!current()) return;
     const entries = page?.connections;
-    if (!Array.isArray(entries) || entries.length > 30 ||
+    if (!Array.isArray(entries) || entries.length > 30 || typeof page.approvalsAvailable !== "boolean" ||
         (page.nextCursor !== null && (typeof page.nextCursor !== "string" ||
           !entries.length || page.nextCursor !== entries[entries.length - 1]?.id)) ||
         entries.some(connection => typeof connection?.id !== "string" ||
@@ -594,21 +594,24 @@ function addRenewableAgentControls(section, scope) {
     pageAfter = after;
     nextCursor = page.nextCursor;
     next.hidden = !nextCursor;
-    form.hidden = false;
-    status.textContent = announcement || (entries.length ? "" : "No renewable connections in this environment.");
+    form.hidden = !page.approvalsAvailable;
+    const message = page.approvalsAvailable
+      ? (entries.length ? "" : "No renewable connections in this environment.")
+      : "New approvals and renewal are paused. Existing connections can still be revoked.";
+    status.textContent = announcement || message;
     for (const connection of entries) {
       const row = commandElement("li");
       const id = commandElement("span", "agent-grant-id");
       id.append(commandElement("code", "", connection.id));
-      const state = commandElement("span", "", states[connection.state]);
+      const state = commandElement("span", "",
+        !page.approvalsAvailable && connection.state === "eligible" ? "Renewal paused" : states[connection.state]);
       row.append(id, state);
       if (connection.state !== "revoked") {
         const revoke = commandElement("button", "plain-button", "Revoke");
         revoke.type = "button";
         revoke.setAttribute("aria-label", "Revoke connection " + connection.id);
         revoke.addEventListener("click", () => perform(async () => {
-          await requestJson(path + "/" + encodeURIComponent(connection.id), "DELETE");
-          if (current()) await load(pageAfter, "Connection revoked.");
+          await change("DELETE", path + "/" + encodeURIComponent(connection.id), undefined, pageAfter, "Connection revoked.");
         }, revoke));
         row.append(revoke);
       }
@@ -634,6 +637,28 @@ function addRenewableAgentControls(section, scope) {
     }
   }
 
+  async function change(method, destination, payload, after, confirmation) {
+    try {
+      await requestJson(destination, method, payload);
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500) throw error;
+      if (current()) {
+        status.textContent = "The change outcome is unknown. Refresh connections before retrying.";
+        form.hidden = next.hidden = true;
+        list.replaceChildren();
+        nextCursor = undefined;
+      }
+      return;
+    }
+    if (!current()) return;
+    if (method === "POST") form.reset();
+    try {
+      await load(after, confirmation);
+    } catch {
+      if (current()) status.textContent = confirmation + " The connection list could not be refreshed. Try refreshing it.";
+    }
+  }
+
   form.addEventListener("submit", event => {
     event.preventDefault();
     void perform(async () => {
@@ -644,10 +669,8 @@ function addRenewableAgentControls(section, scope) {
           !/^[A-Za-z0-9_-]{43}$/.test(intent.publicKey)) {
         throw new Error("Use a request containing a connection ID and an Ed25519 public key.");
       }
-      await requestJson(path, "POST", { connectionId: intent.connectionId, publicKey: intent.publicKey });
-      if (!current()) return;
-      form.reset();
-      await load(undefined, "Connection approved. Qualification determines when the Agent can renew.");
+      await change("POST", path, { connectionId: intent.connectionId, publicKey: intent.publicKey },
+        undefined, "Connection approved. Qualification determines when the Agent can renew.");
     }, approve);
   });
   refresh.addEventListener("click", () => perform(() => load(undefined), refresh));

@@ -37,6 +37,11 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['false', 'true']
+  EngineeringAgentConnectionsEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable the scoped owner connection directory and revocation.
   EngineeringAgentRenewalEnabled:
     Type: String
     Default: 'false'
@@ -297,12 +302,14 @@ Resources:
             return fault(request, 403, 'Forbidden', 'evaluator_network_required');
           }
           var connection = request.uri.match(route);
-          if ('${EngineeringAgentRenewalEnabled}' !== 'true' || !connection) {
+          if ('${EngineeringAgentConnectionsEnabled}' !== 'true' || !connection) {
             return fault(request, 404, 'Not Found', 'not_found');
           }
           var exchange = connection[2];
           var list = request.method === 'GET' && !connection[1];
-          if (!list && request.method !== (connection[1] && !exchange ? 'DELETE' : 'POST')) {
+          var needsRenewal = exchange || (!connection[1] && request.method === 'POST');
+          if ((needsRenewal && '${EngineeringAgentRenewalEnabled}' !== 'true') ||
+              (!list && request.method !== (connection[1] && !exchange ? 'DELETE' : 'POST'))) {
             return fault(request, 404, 'Not Found', 'not_found');
           }
           var cookies = request.cookies || {};

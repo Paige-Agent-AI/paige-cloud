@@ -63,4 +63,29 @@ REVOKE ALL ON FUNCTION
 GRANT EXECUTE ON FUNCTION
   cloud_accounts.list_engineering_agent_connections(uuid, uuid, text, text, text, uuid) TO paige_cloud_account_runtime;
 
+CREATE OR REPLACE FUNCTION cloud_accounts.read_engineering_agent_authority(
+  org uuid, project text, app text, environment text, grant_id uuid, digest text
+) RETURNS jsonb
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT jsonb_build_object('id', a.id, 'sponsor', a.sponsor, 'expiresAt', a.expires_at,
+    'renewable', a.connection_id IS NOT NULL)
+  FROM cloud_accounts.engineering_agent_grants a
+  JOIN cloud_accounts.registry_grants g
+    ON (g.organization_id, g.project_id, g.account_id) = (a.organization_id, a.project_id, a.sponsor)
+  JOIN cloud_accounts.memberships m ON (m.organization_id, m.account_id) = (a.organization_id, a.sponsor)
+  WHERE a.id = grant_id AND a.credential_sha256 = digest AND a.revoked_at IS NULL
+    AND a.expires_at > clock_timestamp() AND g.role = 'owner' AND m.revoked_at IS NULL
+    AND (a.organization_id, a.project_id, a.application_id, a.environment_id) = (org, project, app, environment)
+    AND (a.connection_id IS NULL OR EXISTS (
+      SELECT 1 FROM cloud_accounts.engineering_agent_connections c
+      JOIN cloud_accounts.engineering_agent_admissions p ON p.connection_id = c.id
+      JOIN cloud_accounts.engineering_agent_doctrine d ON (d.version, d.digest) = (p.doctrine_version, p.doctrine_digest)
+      WHERE c.id = a.connection_id AND c.sponsor = a.sponsor AND c.revoked_at IS NULL
+        AND (c.organization_id, c.project_id, c.application_id, c.environment_id) = (org, project, app, environment)
+        AND p.evidence_id = a.admission_evidence_id AND p.valid_until > clock_timestamp()
+        AND p.version = (SELECT max(q.version) FROM cloud_accounts.engineering_agent_admissions q WHERE q.connection_id = c.id)
+    ))
+$$;
+
 COMMIT;
