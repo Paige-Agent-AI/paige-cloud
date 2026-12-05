@@ -109,13 +109,16 @@ test("one approval, uninterrupted scoped catalog reads, renewal after restart, a
   const foreign = createRenewablePaigeCloudClient({ ...options, environment: { ...environment, environment: "foreign" } });
   await assert.rejects(foreign.readServiceCatalog(), { code: "connection_not_admitted" });
   now += 301_000;
+  assert.deepEqual((await agent.readServiceCatalog()).scope, environment);
+  assert.equal(grants.size, 2);
+  now += 301_000;
   const restarted = createRenewablePaigeCloudClient(options);
   assert.deepEqual((await restarted.readServiceCatalog()).scope, environment);
-  assert.equal(grants.size, 2);
+  assert.equal(grants.size, 3);
   assert.equal((await request("DELETE", path + "/" + connectionId, { owner: true })).statusCode, 204);
   await assert.rejects(restarted.readServiceCatalog(), { code: "credential_required" });
   await assert.rejects(restarted.readServiceCatalog(), { code: "connection_not_admitted" });
-  assert.equal(grants.size, 2);
+  assert.equal(grants.size, 3);
 });
 
 test("invalid receipts never reach the catalog, and transport failure does not retry or expose the proof", async () => {
