@@ -35,6 +35,18 @@ export function checkedEnvironment(scope) {
   return { organization, project, application, environment };
 }
 
+function validCatalogServices(services) {
+  if (!Array.isArray(services)) return false;
+  const hasText = value => typeof value === "string" && value.trim().length > 0;
+  const validRows = services.every(service => hasText(service?.id) && hasText(service.family) &&
+    hasText(service.name) && hasText(service.entitlement?.state) &&
+    hasText(service.operationalAvailability?.state) && hasText(service.recordEvidence?.state) &&
+    (service.recordEvidence.state !== "recorded" ||
+      (hasText(service.recordEvidence.source) && typeof service.recordEvidence.recordedAt === "string" &&
+        Number.isFinite(Date.parse(service.recordEvidence.recordedAt)))));
+  return validRows && new Set(services.map(service => service.id)).size === services.length;
+}
+
 export function createPaigeCloudClient({ engineeringAgentCredential, fetch: transport = globalThis.fetch } = {}) {
   const format = typeof engineeringAgentCredential === "string" && engineeringAgentCredential.length === 132 &&
     credentialPattern.exec(engineeringAgentCredential);
@@ -67,7 +79,7 @@ export function createPaigeCloudClient({ engineeringAgentCredential, fetch: tran
       }
       const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
       const catalog = type === "application/json" ? await response.json().catch(() => null) : null;
-      if (catalog?.schema !== catalogSchema || catalog.catalogVersion !== 1 || !Array.isArray(catalog.services) ||
+      if (catalog?.schema !== catalogSchema || catalog.catalogVersion !== 1 || !validCatalogServices(catalog.services) ||
           !Object.entries(scope).every(([key, value]) => catalog.scope?.[key] === value)) {
         throw new PaigeCloudError("invalid_response");
       }

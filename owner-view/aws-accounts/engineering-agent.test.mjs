@@ -57,13 +57,14 @@ function fixture(enabled = true) {
     decisions.push(args);
     return refuse ? { kind: "refuse" } : { kind: "execute", args: args.requestArgs };
   };
-  const handler = createAccountHandler({
-    origin, edgeKey: edge, evaluatorEmails: [], enrollmentMode: "public", records,
+  const createHandler = enrollmentMode => createAccountHandler({
+    origin, edgeKey: edge, evaluatorEmails: ["owner@example.test", "other@example.test"], enrollmentMode, records,
     identity: { verify: async token => token === "auth.owner.session" ? { subject: owner, email: "owner@example.test" }
       : token === "auth.other.session" ? { subject: other, email: "other@example.test" } : null },
     engineeringAgentAccess: enabled
       ? createEngineeringAgentAccess({ records, decide, signingSecret: edge, clock: () => checkedAt }) : undefined
   });
+  let handler = createHandler("evaluator-only");
   async function request(method, path, { actor, token, from, body } = {}) {
     const response = await handler({ rawPath: path, requestContext: { http: { method } },
       cookies: actor ? [session + "auth." + actor + ".session"] : [],
@@ -73,7 +74,8 @@ function fixture(enabled = true) {
     return { status: response.statusCode, body: response.body ? JSON.parse(response.body) : null,
       cacheControl: response.headers["cache-control"] };
   }
-  return { request, decisions, getRow: () => row, authorityReads: () => authorityReads, failRead: () => { failAfterData = true; },
+  return { request, decisions, getRow: () => row, authorityReads: () => authorityReads,
+    changeEnrollmentMode: mode => { handler = createHandler(mode); }, failRead: () => { failAfterData = true; },
     refuseRead: () => { refuse = true; }, expire: () => { checkedAt = expiry; } };
 }
 
@@ -158,4 +160,32 @@ test("a correctly shaped token with the wrong issuer tag never reaches the Accou
   assert.equal(authorityReads(), 0);
   assert.equal((await request("GET", env + "/services", { token })).status, 200);
   assert.equal(authorityReads(), 2);
+});
+
+test("public and members enrollment preserve existing grants without starting new evaluator credentials", async () => {
+  for (const mode of ["public", "members"]) {
+    const { request, getRow, changeEnrollmentMode } = fixture();
+    const input = { actor: "owner", from: origin, body: { id } };
+    const issued = await request("POST", grants, input);
+    assert.equal(issued.status, 201);
+    const existing = getRow();
+    changeEnrollmentMode(mode);
+    const fresh = fixture();
+    fresh.changeEnrollmentMode(mode);
+    assert.equal((await fresh.request("POST", grants, input)).status, 403);
+    assert.equal(fresh.getRow(), undefined);
+    const denial = await request("POST", grants, { ...input, body: { id: other } });
+    assert.equal(denial.status, 403);
+    assert.deepEqual(denial.body, { error: "agent_admission_required" });
+    assert.equal(getRow(), existing);
+    const list = await request("GET", grants, { actor: "owner" });
+    assert.equal(list.body.canIssue, false);
+    assert.equal(list.body.agents[0].id, id);
+    assert.equal((await request("GET", env + "/services", { token: issued.body.token })).status, 200);
+    const metadata = await request("GET", "/api/cloud/v1/developer/capabilities", { actor: "owner" });
+    assert.ok(!metadata.body.operations.some(item => item.id === "engineering-agents.issue"));
+    assert.ok(metadata.body.operations.some(item => item.id === "engineering-agents.revoke"));
+    assert.equal((await request("DELETE", grants + "/" + id, { actor: "owner", from: origin })).status, 204);
+    assert.equal((await request("GET", env + "/services", { token: issued.body.token })).status, 401);
+  }
 });

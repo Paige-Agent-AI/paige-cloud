@@ -124,7 +124,7 @@ function requireResourceId(value) {
 }
 
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
-  privatePreviewRelease, privatePreviewAgent, engineeringAgentAccess, engineeringAgentRenewal,
+  privatePreviewRelease, privatePreviewAgent, engineeringAgentAccess, engineeringAgentConnectionsEnabled = false, engineeringAgentRenewal,
   enrollmentMode = "evaluator-only" }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
@@ -329,8 +329,11 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
   }
 
   async function handleEngineeringAgentConnection(event, method, [, organization, project, application, environment, id, tokenPath]) {
+    const list = method === "GET" && !id;
     const expectedMethod = id && !tokenPath ? "DELETE" : "POST";
-    if (!engineeringAgentAccess || !engineeringAgentRenewal || method !== expectedMethod || !uuid.test(organization) ||
+    const requiresRenewal = Boolean(tokenPath) || (!id && method === "POST");
+    if (!engineeringAgentAccess || !engineeringAgentConnectionsEnabled || (requiresRenewal && !engineeringAgentRenewal) ||
+        (!list && method !== expectedMethod) || !uuid.test(organization) ||
         (id && !engineeringAgentId.test(id))) throw new RequestError(404, "not_found");
     if (event.headers?.[engineeringAgentHeader] !== undefined || event.headers?.[previewAgentHeader] !== undefined) {
       throw new RequestError(401, "sign_in_required");
@@ -344,8 +347,17 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       return reply(200, grant);
     }
 
-    if (event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    if (!list && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
     const actor = await requireAccount(event);
+    if (list) {
+      const after = event.queryStringParameters?.after;
+      if (after !== undefined && (typeof after !== "string" || !engineeringAgentId.test(after))) {
+        throw new RequestError(400, "invalid_cursor");
+      }
+      const page = await records.listEngineeringAgentConnections(actor, scope, after);
+      if (page === null) throw new RequestError(404, "not_found");
+      return reply(200, { ...page, approvalsAvailable: Boolean(engineeringAgentRenewal) });
+    }
     if (id) {
       if (!await records.revokeEngineeringAgentConnection(actor, scope, id)) throw new RequestError(404, "not_found");
       return reply(204);
@@ -373,12 +385,13 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (method === "GET") {
       const agents = await records.listEngineeringAgents(actor, scope);
       if (agents === null) throw new RequestError(404, "not_found");
-      return reply(200, { agents });
+      return reply(200, { agents, canIssue: !publicAccounts });
     }
     if (method === "DELETE") {
       if (!await records.revokeEngineeringAgent(actor, scope, grantId)) throw new RequestError(404, "not_found");
       return reply(204);
     }
+    if (publicAccounts) throw new RequestError(403, "agent_admission_required");
     const { id } = readJson(event, ["id"], 256);
     if (typeof id !== "string" || !engineeringAgentId.test(id) || id === actor) throw new RequestError(400, "invalid_grant");
     const { token, digest } = engineeringAgentAccess.issue(id);
@@ -446,7 +459,9 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (path === developerCapabilitiesPath) {
       if (method !== "GET") throw new RequestError(404, "not_found");
       await requireAccount(event);
-      return reply(200, developerCapabilities(workloadObservation, Boolean(privatePreviewRelease), Boolean(engineeringAgentAccess)));
+      return reply(200, developerCapabilities(workloadObservation, Boolean(privatePreviewRelease),
+        Boolean(engineeringAgentAccess), Boolean(engineeringAgentAccess) && !publicAccounts,
+        engineeringAgentConnectionsEnabled && Boolean(engineeringAgentAccess), Boolean(engineeringAgentRenewal)));
     }
     if (method === "GET" && path === "/mission-control" && consoleHtml) {
       try {

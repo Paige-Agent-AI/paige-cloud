@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const template = readFileSync(new URL("site-edge.yaml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-const code = template.split("FunctionCode: !Sub |\n")[1].split("\n  AccountsRequestPolicy:")[0];
+const code = template.split("FunctionCode: !Sub |\n")[1].split("\n  EngineeringAgentConnectionAccess:")[0];
+const connectionCode = template.split("FunctionCode: !Sub |\n")[2].split("\n  AccountsRequestPolicy:")[0];
 const evaluatorIp = "192.0.2.1";
 const externalIps = ["198.51.100.4", "203.0.113.59", "2001:db8::20"];
 const signup = "/api/cloud/auth/sign-up";
@@ -109,15 +110,19 @@ test("the public Folio release serves a bounded static workspace without Cloud a
 });
 
 test("the interpolated viewer request function stays within the CloudFront size limit", () => {
-  const candidate = code.replace(/^ {8}/gm, "")
-    .replaceAll("${EvaluatorIp}", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
-    .replaceAll("${SiteAccessMode}", "route-governed")
-    .replaceAll("${PublicCertificateArn}", "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001")
-    .replaceAll("${PrivatePreviewDelivery}", "false")
-    .replaceAll("${FolioWebsiteRevision}", "a".repeat(64));
-  assert.doesNotMatch(candidate, /\$\{[A-Za-z0-9]+\}/);
-  const bytes = Buffer.byteLength(candidate);
-  assert.ok(bytes < 10_000, `Interpolated code size is ${bytes} bytes`);
+  for (const source of [code, connectionCode]) {
+    const candidate = source.replace(/^ {8}/gm, "")
+      .replaceAll("${EvaluatorIp}", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+      .replaceAll("${SiteAccessMode}", "route-governed")
+      .replaceAll("${PublicCertificateArn}", "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001")
+      .replaceAll("${PrivatePreviewDelivery}", "false")
+      .replaceAll("${FolioWebsiteRevision}", "a".repeat(64))
+      .replaceAll("${EngineeringAgentRenewalEnabled}", "false")
+      .replaceAll("${EngineeringAgentConnectionsEnabled}", "false");
+    assert.doesNotMatch(candidate, /\$\{[A-Za-z0-9]+\}/);
+    const bytes = Buffer.byteLength(candidate);
+    assert.ok(bytes < 10_000, `Interpolated code size is ${bytes} bytes`);
+  }
 });
 
 test("private Preview is opt-in and routes only the exact authenticated surface", () => {
@@ -313,4 +318,73 @@ test("Engineering Agent ingress admits credentials only for a scoped catalog rea
   assert.equal(request(site, ip, base + "/engineering-agents", "POST", "a.b.c").uri, base + "/engineering-agents");
   const grant = base + "/engineering-agents/00000000-0000-4000-8000-000000000002";
   assert.equal(request(site, ip, grant, "DELETE", "a.b.c").uri, grant);
+});
+
+test("renewal ingress opens only the exact owner and Agent operations when enabled", () => {
+  const url = registry + "/platform/applications/independent/environments/development/engineering-agent-connections";
+  const connection = url + "/00000000-0000-4000-8000-000000000002";
+  const token = connection + "/token";
+  const denied = connectionHandler("route-governed");
+  const open = connectionHandler("route-governed", "true", "test-certificate");
+  const viewer = externalIps[0];
+  assert.equal(request(denied, viewer, url, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(denied, viewer, token, "POST").statusCode, 404);
+  assert.equal(request(open, viewer, url, "POST").statusCode, 401);
+  assert.equal(request(open, viewer, url, "POST", "a.b.c").uri, url);
+  assert.equal(request(open, viewer, url, "GET").statusCode, 401);
+  assert.equal(request(open, viewer, url, "GET", "a.b.c").uri, url);
+  assert.equal(request(open, viewer, connection, "DELETE").statusCode, 401);
+  assert.equal(request(open, viewer, connection, "DELETE", "a.b.c").uri, connection);
+  assert.equal(request(open, viewer, token, "POST").uri, token);
+  const paused = connectionHandler("route-governed", "false", "", "true");
+  assert.equal(request(paused, viewer, url, "GET", "a.b.c").uri, url);
+  assert.equal(request(paused, viewer, connection, "DELETE", "a.b.c").uri, connection);
+  assert.equal(request(paused, viewer, url, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(paused, viewer, token, "POST").statusCode, 404);
+  assert.equal(request(open, viewer, token, "POST", "a.b.c").statusCode, 401);
+  for (const name of ["origin", "x-paige-engineering-agent", "x-paige-preview-assertion"]) {
+    assert.equal(request(open, viewer, token, "POST", undefined, "paigecloud.tech", {},
+      { [name]: { value: "synthetic-mixed-credential" } }).statusCode, 401);
+  }
+  for (const [path, method] of [[url, "PUT"], [connection, "GET"], [connection, "POST"], [token, "DELETE"], [token + "/nested", "POST"],
+    [url + "/" + "-".repeat(36) + "/token", "POST"]]) {
+    assert.equal(request(open, viewer, path, method).statusCode, 404);
+  }
+  assert.equal(request(connectionHandler("marketing-public", "true"), viewer, token, "POST").statusCode, 403);
+  assert.equal(request(open, viewer, token, "POST", undefined, "alternate.example").statusCode, 403);
+  const rejected = request(denied, viewer, token, "POST");
+  assert.equal(rejected.headers["cache-control"].value, "no-store");
+  assert.equal(request(open, viewer, token, "POST").headers["x-paige-viewer-ip"].value, viewer);
+  assert.equal(request(handler("route-governed"), viewer, token, "POST").statusCode, 404);
+});
+
+function connectionHandler(mode, enabled = "false", certificate = "", management = enabled) {
+  const functionCode = connectionCode.replaceAll("${EvaluatorIp}", evaluatorIp)
+    .replaceAll("${SiteAccessMode}", mode)
+    .replaceAll("${PublicCertificateArn}", certificate)
+    .replaceAll("${EngineeringAgentRenewalEnabled}", enabled)
+    .replaceAll("${EngineeringAgentConnectionsEnabled}", management);
+  return runInNewContext(functionCode + "\nhandler");
+}
+
+test("connection ingress uses the uncached protected Accounts origin and is off by default", () => {
+  const accounts = readFileSync(new URL("accounts.yaml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  for (const source of [template, accounts]) {
+    assert.match(source, /EngineeringAgentRenewalEnabled:\n    Type: String\n    Default: 'false'/);
+  }
+  assert.match(accounts, /CLOUD_ENGINEERING_AGENT_RENEWAL_ENABLED: !Ref EngineeringAgentRenewalEnabled/);
+  assert.match(accounts, /ConnectionsRequireEngineeringAgents:[\s\S]*?Assert: !Equals \[!Ref EngineeringAgentsEnabled, 'true'\]/);
+  assert.match(accounts, /RenewalRequiresEngineeringAgents:[\s\S]*?Assert: !Equals \[!Ref EngineeringAgentConnectionsEnabled, 'true'\]/);
+  const path = "PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/*/engineering-agent-connections*";
+  const specific = template.indexOf(path);
+  const fallback = template.indexOf("PathPattern: /api/cloud/v1/*");
+  assert.ok(specific >= 0 && specific < fallback);
+  const behavior = template.slice(specific, fallback);
+  assert.match(behavior, /TargetOriginId: accounts/);
+  assert.match(behavior, /ViewerProtocolPolicy: https-only/);
+  assert.match(behavior, /CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad/);
+  assert.match(behavior, /OriginRequestPolicyId: !Ref EngineeringAgentConnectionRequestPolicy/);
+  const policy = template.split("  EngineeringAgentConnectionRequestPolicy:\n")[1].split("  PreviewReleaseRequestPolicy:")[0];
+  assert.match(policy, /QueryStringBehavior: whitelist\n\s+QueryStrings: \[after\]/);
+  assert.match(behavior, /FunctionARN: !GetAtt EngineeringAgentConnectionAccess.FunctionARN/);
 });

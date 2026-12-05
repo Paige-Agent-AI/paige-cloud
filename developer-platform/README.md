@@ -1,6 +1,6 @@
 # PAIGE Cloud Developer Platform clients
 
-Use a project owner's one-hour Engineering Agent grant for the exact registered environment. In the signed-in Developer Platform, follow the Engineering Agent credential operation for that environment. Keep the returned credential in the authorized workload's secret channel.
+Use a current PAIGE Cloud Engineering Agent credential for the exact registered environment. After confirming your email and signing in, create your organization, project and app in Mission Control. Renewable Agent credential issuance has its own admission requirements. During the public signup rollout, these clients can read the catalog with an existing eligible grant. Keep the credential in the authorized workload's secret channel.
 
 This source distribution supports `services.catalog.read`. The catalog reports service records, entitlements and availability as returned by Accounts. Read an operation's availability and entitlement before using it. Registry changes, source submission, builds, deployment, provisioning and recovery require their own qualified operations.
 
@@ -40,7 +40,7 @@ const catalog = await cloud.readServiceCatalog({
 });
 ```
 
-Both clients call the same registered environment's HTTPS `GET /services` operation at `paigecloud.tech`. Accounts verifies the grant and current authority for each request. An expired, revoked or differently scoped credential requires the ordinary grant path. Keep credentials out of interactive command lines, browser code and diagnostic output.
+Both clients call the same registered environment's HTTPS `GET /services` operation at `paigecloud.tech`. Accounts verifies the grant and current authority for each request. An expired, revoked or differently scoped credential is denied. Keep credentials out of interactive command lines, browser code and diagnostic output.
 
 ## MCP
 
@@ -50,4 +50,4 @@ Supply the four scope variables used above and `PAIGE_CLOUD_AGENT_CREDENTIAL` th
 
 Run this transport in a supported customer-controlled process or CI host. It runs on standard input and output. Hosted HTTP MCP and its client authentication require separate qualification.
 
-Use `npm --prefix developer-platform test` to qualify the source checkout. The tests exercise the Accounts handler and grant lifecycle with synthetic identities.
+Use `npm --prefix developer-platform test` to qualify the source checkout. The tests exercise the Accounts handler with synthetic identities, including continuity of an existing grant after public signup opens and denial of new temporary issuance.
