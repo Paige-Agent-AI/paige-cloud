@@ -1,6 +1,6 @@
 # PAIGE Cloud Developer Platform clients
 
-Use a current PAIGE Cloud Engineering Agent credential for the exact registered environment. Public signup creates an account and workspace. Renewable Agent credential issuance has its own admission requirements. During the public signup rollout, these clients can read the catalog with an existing eligible grant. Keep the credential in the authorized workload's secret channel.
+Use a current PAIGE Cloud Engineering Agent credential for the exact registered environment. After confirming your email and signing in, create your organization, project and app in Mission Control. Renewable Agent credential issuance has its own admission requirements. During the public signup rollout, these clients can read the catalog with an existing eligible grant. Keep the credential in the authorized workload's secret channel.
 
 This source distribution supports `services.catalog.read`. The catalog reports service records, entitlements and availability as returned by Accounts. Read an operation's availability and entitlement before using it. Registry changes, source submission, builds, deployment, provisioning and recovery require their own qualified operations.
 
@@ -41,5 +41,13 @@ const catalog = await cloud.readServiceCatalog({
 ```
 
 Both clients call the same registered environment's HTTPS `GET /services` operation at `paigecloud.tech`. Accounts verifies the grant and current authority for each request. An expired, revoked or differently scoped credential is denied. Keep credentials out of interactive command lines, browser code and diagnostic output.
+
+## MCP
+
+From the reviewed checkout, install the locked dependencies with `npm --prefix developer-platform/mcp ci --omit=dev --ignore-scripts`. Configure the MCP host to launch Node.js with the absolute path to `developer-platform/mcp/stdio.mjs`.
+
+Supply the four scope variables used above and `PAIGE_CLOUD_AGENT_CREDENTIAL` through the host's protected environment injection. Use a distinct process per authorized environment. The host can call `read_service_catalog` with empty arguments. The tool uses the same SDK and Accounts operation, rechecks current authority on every call, and returns the catalog with its original availability and entitlement fields.
+
+Run this transport in a supported customer-controlled process or CI host. It runs on standard input and output. Hosted HTTP MCP and its client authentication require separate qualification.
 
 Use `npm --prefix developer-platform test` to qualify the source checkout. The tests exercise the Accounts handler with synthetic identities, including continuity of an existing grant after public signup opens and denial of new temporary issuance.
