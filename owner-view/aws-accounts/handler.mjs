@@ -7,10 +7,12 @@ import { environmentServiceCatalog } from "./service-catalog.mjs";
 import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
 import { previewAgentHeader } from "./private-preview-agent.mjs";
 import { engineeringAgentHeader, engineeringAgentId } from "./engineering-agent.mjs";
+import { isEngineeringAgentPublicKey } from "./engineering-agent-renewal.mjs";
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
 const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|services|engineering-agents)(?:\/revisions\/([1-9][0-9]{0,9})|\/([a-f0-9-]{36}))?$/;
+const engineeringAgentConnectionPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/engineering-agent-connections(?:\/([a-f0-9-]{36})(\/token)?)?$/;
 const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content|check)|\/review\/([a-f0-9-]{36}))?$/;
 const maxConfigurationRevision = 2147483647;
 const resourceId = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -122,7 +124,8 @@ function requireResourceId(value) {
 }
 
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
-  privatePreviewRelease, privatePreviewAgent, engineeringAgentAccess, enrollmentMode = "evaluator-only" }) {
+  privatePreviewRelease, privatePreviewAgent, engineeringAgentAccess, engineeringAgentRenewal,
+  enrollmentMode = "evaluator-only" }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
   if (typeof edgeKey !== "string" || Buffer.byteLength(edgeKey) < 32) throw new Error("A private edge key is required");
@@ -325,6 +328,37 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, environmentServiceCatalog(scope, configuration, repository));
   }
 
+  async function handleEngineeringAgentConnection(event, method, [, organization, project, application, environment, id, tokenPath]) {
+    const expectedMethod = id && !tokenPath ? "DELETE" : "POST";
+    if (!engineeringAgentAccess || !engineeringAgentRenewal || method !== expectedMethod || !uuid.test(organization) ||
+        (id && !engineeringAgentId.test(id))) throw new RequestError(404, "not_found");
+    if (event.headers?.[engineeringAgentHeader] !== undefined || event.headers?.[previewAgentHeader] !== undefined) {
+      throw new RequestError(401, "sign_in_required");
+    }
+    const scope = Object.freeze({ organization, project, application, environment });
+    if (tokenPath) {
+      if (event.cookies?.length || event.headers?.origin !== undefined) throw new RequestError(401, "agent_credential_required");
+      const { assertion } = readJson(event, ["assertion"], 3072);
+      const grant = await engineeringAgentRenewal(scope, id, assertion);
+      if (!grant) throw new RequestError(401, "agent_credential_required");
+      return reply(200, grant);
+    }
+
+    if (event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    if (id) {
+      if (!await records.revokeEngineeringAgentConnection(actor, scope, id)) throw new RequestError(404, "not_found");
+      return reply(204);
+    }
+    const { connectionId, publicKey } = readJson(event, ["connectionId", "publicKey"], 512);
+    if (typeof connectionId !== "string" || !engineeringAgentId.test(connectionId) || connectionId === actor ||
+        !isEngineeringAgentPublicKey(publicKey)) throw new RequestError(400, "invalid_grant");
+    if (!await records.acceptEngineeringAgentConnection(actor, scope, connectionId, publicKey)) {
+      throw new RequestError(404, "not_found");
+    }
+    return reply(201, { id: connectionId });
+  }
+
   async function handleEngineeringAgents(event, method, [, organization, project, application, environment, , , grantId]) {
     if (!engineeringAgentAccess || !uuid.test(organization) ||
         !(grantId ? method === "DELETE" && engineeringAgentId.test(grantId) : method === "GET" || method === "POST")) {
@@ -427,6 +461,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
         body: consoleHtml
       };
     }
+    const agentConnection = typeof path === "string" && path.match(engineeringAgentConnectionPath);
+    if (agentConnection) return handleEngineeringAgentConnection(event, method, agentConnection);
     const workload = typeof path === "string" && path.match(workloadPath);
     if (workload?.[7] && workload[5] !== "engineering-agents") throw new RequestError(404, "not_found");
     if (workload?.[5] === "engineering-agents" && !workload[6]) return handleEngineeringAgents(event, method, workload);
