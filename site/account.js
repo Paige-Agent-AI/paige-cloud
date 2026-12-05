@@ -350,7 +350,7 @@ const commercialFamilies = new Map([
   ["service-operations", ["Operations", "Reliability, recovery and cost evidence.", ["observability", "recovery", "backups", "usage"]]]
 ]);
 const commercialDestinations = new Map(missionCatalog.flat().map(row => [row[0], row]));
-const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability"]);
+const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", "security"]);
 let commercial;
 let commercialAccount;
 
@@ -497,14 +497,14 @@ function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, sig
     try {
       const result = await requestJson(base + path, "GET");
       if (!current()) return;
-      if (result?.schema !== schema || !Object.entries(scope).every(([key, value]) => result.scope?.[key] === value)) {
+      if (schema && (result?.schema !== schema || !Object.entries(scope).every(([key, value]) => result.scope?.[key] === value))) {
         throw new Error("Unexpected service scope");
       }
       render(status, result);
     } catch (error) {
       if (!current()) return;
       status.textContent = error.status === 401 ? signIn
-        : error.status === 404 ? "Service evidence is unavailable in this environment."
+        : [403, 404].includes(error.status) ? "Service evidence is unavailable in this environment."
         : error.status === 409 ? "The serving release changed. Check again."
         : retry;
     } finally {
@@ -519,6 +519,26 @@ function workbenchCheckTime(value) {
   const time = commandElement("time", "", new Date(value).toLocaleString());
   time.dateTime = value;
   return time;
+}
+
+function addEngineeringGrantCheck(section, scope) {
+  addScopedWorkbenchCheck(section, scope, {
+    label: "Check recorded Agent grants", path: "/engineering-agents",
+    waiting: "Checking this environment…", signIn: "Sign in again to check Agent grants.",
+    retry: "Could not check Agent grants. Try again.",
+    render(status, result) {
+      // This established Accounts response is bound to the environment in the
+      // authenticated no-store URL. Display counts without retaining grant IDs.
+      const grants = result?.agents;
+      if (!Array.isArray(grants) || grants.length > 32 || grants.some(grant => !grant ||
+          !(grant.revokedAt === null || (typeof grant.revokedAt === "string" && Number.isFinite(Date.parse(grant.revokedAt)))))) {
+        throw new Error("Unexpected Engineering Agent grant records");
+      }
+      const revoked = grants.filter(grant => grant.revokedAt !== null).length;
+      if (!grants.length) status.textContent = "No Agent grants were returned for this environment.";
+      else status.textContent = `${grants.length} grant ${grants.length === 1 ? "record" : "records"} returned, ${revoked} revoked.`;
+    }
+  });
 }
 
 function addScopedServiceRecordCheck(item, serviceId, scope) {
@@ -1093,7 +1113,7 @@ function readCompanyRoute(hash) {
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
-const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "overview", ...commercialFamilies.keys()];
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "overview", ...commercialFamilies.keys()];
 
 function companyReturn(hash, allowDeveloper = false) {
   const scope = typeof hash === "string" && readCompanyRoute(hash);
@@ -1121,7 +1141,7 @@ function projectWorkspaceRoute() {
     ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
     : ["repositories", "deployments", "infrastructure"];
   if (configurationWorkbenchReady) scopedSections.push("configuration");
-  if (serviceWorkbenchReady) scopedSections.push("observability");
+  if (serviceWorkbenchReady) scopedSections.push("observability", "security");
   if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
   if (commercialReady) scopedSections.push("overview", ...commercialFamilies.keys());
   if (!recognized || (registeredTarget && (!scopedSections.includes(section) ||
@@ -2600,7 +2620,7 @@ function showServiceView(route, organization, project, selection) {
   const unavailable = unavailablePages.get(route);
   panel.hidden = !unavailable && !family;
   const companySecurity = serviceWorkbenchReady && route === "security" && project;
-  message.textContent = companySecurity ? "Application and environment access management is unavailable in this workspace." : unavailable ?? "";
+  message.textContent = companySecurity ? "Review access evidence for this project." : unavailable ?? "";
   if (!serviceWorkbenchReady) return;
   const heading = panel.querySelector("h2");
   const description = panel.querySelector(".service-workbench");
@@ -2616,6 +2636,10 @@ function showServiceView(route, organization, project, selection) {
     scope.append(commandElement("dt", "", project ? "Company workspace" : "Organization"),
       commandElement("dd", "", project?.name ?? organization.name),
       commandElement("dt", "", "Your access"), commandElement("dd", "", project?.role ?? organization.role));
+    if (companySecurity && selection?.environment) {
+      scope.append(commandElement("dt", "", "Environment"),
+        commandElement("dd", "", `${selection.application.name} / ${selection.environment}`));
+    }
     body.append(scope);
   }
   const grid = commandElement("div", "access-workbench-grid");
@@ -2623,6 +2647,19 @@ function showServiceView(route, organization, project, selection) {
     const section = commandElement("section", "access-workbench-panel");
     section.append(commandElement("h3", "", title), commandElement("p", "", detail));
     grid.append(section);
+  }
+  if (companySecurity && project.role === "owner") {
+    const grants = commandElement("section", "access-workbench-panel");
+    grants.append(commandElement("h3", "", "Engineering Agent grants"));
+    if (selection?.environment) {
+      addEngineeringGrantCheck(grants, { organization: organization.id, project: project.id,
+        application: selection.application.id, environment: selection.environment });
+    } else {
+      const environments = commandElement("a", "mission-link", "Choose a registered environment");
+      environments.href = projectWorkspaceHash(organization.id, project.id, "environments");
+      grants.append(environments);
+    }
+    grid.prepend(grants);
   }
   const [destination, text] = companySecurity ? ["organization", "Open organization access"] : design.destination;
   const link = commandElement("a", "mission-link service-next", text);
@@ -4636,6 +4673,9 @@ function registryWorkbenchItem(records, project, scope, renderApplication, prefe
       if (environmentEditor) toolbar.append(openEditor("Add environment", environmentEditor));
       operational.append(record);
       inspectorBody.append(operational);
+      if (serviceWorkbenchReady && commercialReady && environment && project.role === "owner") {
+        inspectorBody.append(link("Review environment access", "security", selected, environment));
+      }
     }
   };
 
@@ -5052,7 +5092,8 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         rememberCommercialRoute(focused);
         settleCommercialRestore(true);
       }
-      if (commercialReady && commercialFamilies.has(focused.section)) {
+      if (commercialReady && (commercialFamilies.has(focused.section) ||
+          (serviceWorkbenchReady && focused.section === "security"))) {
         let selection;
         if (focused.registeredTarget) {
           const apps = await readRegistryList(path + "/" + encodeURIComponent(project.id) + "/applications");
