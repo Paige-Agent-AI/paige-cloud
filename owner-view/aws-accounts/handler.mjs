@@ -383,6 +383,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       actor, scope: Object.freeze({ organization, project, application, environment }),
       operationId: operationId.toLowerCase(), sourceCommit
     });
+    if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
     if (result?.status === 404) throw new RequestError(404, "not_found");
     if (result?.status === 409) throw new RequestError(409, "source_evidence_conflict");
     const prepared = result?.result;
@@ -392,7 +393,6 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
         typeof prepared.intentSha256 !== "string" || !sha256.test(prepared.intentSha256)) {
       throw new RequestError(503, "source_evidence_unavailable");
     }
-    if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
     return reply(200, {
       state: prepared.state, operationId: prepared.operationId, sourceCommit: prepared.sourceCommit,
       artifactSha256: prepared.artifactSha256, intentSha256: prepared.intentSha256

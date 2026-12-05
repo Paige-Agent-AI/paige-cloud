@@ -629,6 +629,26 @@ test("only a signed-in customer can prepare exact repository source for review",
   assert.equal(capabilities.onboarding.delivery.find(step => step.id === "submit").status, "unavailable");
 });
 
+test("a session revoked during source preparation cannot observe the provider outcome", async () => {
+  const path = `/api/cloud/v1/organizations/${ids[0]}/projects/project/applications/app/environments/preview/source-admission/prepare`;
+  const body = { operationId: ids[1], sourceCommit: "b".repeat(40) };
+  for (const providerStatus of [404, 409, 503]) {
+    const { handle, register, request } = fixture({ config: {
+      sourceAdmissionPreparation: {
+        async prepare() {
+          assert.equal((await request("POST", "/sign-out", { token: tokens[0] })).statusCode, 204);
+          return { status: providerStatus };
+        }
+      }
+    } });
+    await register(allowedEmails[0]);
+    const response = await handle({ ...event("POST", "", { token: tokens[0], body }), rawPath: path });
+    assert.equal(response.statusCode, 401, `after provider status ${providerStatus}`);
+    assert.deepEqual(JSON.parse(response.body), { error: "sign_in_required" });
+    assert.equal(response.headers["cache-control"], "no-store");
+  }
+});
+
 test("the developer capability reference is versioned, no-store, and session-gated", async () => {
   const developerPath = "/api/cloud/v1/developer/capabilities";
   const cases = [
