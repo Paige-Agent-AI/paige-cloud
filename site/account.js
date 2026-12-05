@@ -535,16 +535,33 @@ function validEngineeringGrant(grant) {
     Number.isFinite(Date.parse(grant.issuedAt)) && Date.parse(grant.expiresAt) > Date.parse(grant.issuedAt);
 }
 
-function addEngineeringGrantControls(section, scope) {
+function addEngineeringGrantControls(section, scope, applicationName) {
   const environmentPath = scopedEnvironmentPath(scope);
   const grantsPath = environmentPath + "/engineering-agents";
   const catalogPath = environmentPath + "/services";
   const route = location.hash;
   const current = () => !workspaceClosed && section.isConnected && location.hash === route;
   const actions = commandElement("div", "agent-grant-actions");
+  const summary = commandElement("span", "agent-grant-indicator");
+  const path = commandElement("ol", "agent-access-path");
+  path.setAttribute("role", "list");
+  path.setAttribute("aria-label", "Engineering Agent access path");
+  for (const [icon, label, detail] of [
+    ["agent", "Engineering Agent", "Uses the issued credential"],
+    ["grant", "PAIGE Cloud grant", "Read-only · 1 hour"],
+    ["environment", `${applicationName} / ${scope.environment}`, "Service catalog only"]
+  ]) {
+    const item = commandElement("li", "agent-access-node");
+    const glyph = commandElement("span", "agent-access-icon agent-access-icon-" + icon);
+    glyph.setAttribute("aria-hidden", "true");
+    const text = commandElement("span");
+    text.append(commandElement("strong", "", label), commandElement("small", "", detail));
+    item.append(glyph, text);
+    path.append(item);
+  }
   const status = commandElement("p");
   const handoff = commandElement("div", "agent-grant-handoff");
-  const records = commandElement("div");
+  const records = commandElement("div", "agent-grant-records");
   const button = label => {
     const control = commandElement("button", "plain-button", label);
     control.type = "button";
@@ -560,9 +577,14 @@ function addEngineeringGrantControls(section, scope) {
   let credentialExpiry;
   status.setAttribute("role", "status");
   issue.hidden = true;
-  actions.append(refresh, issue);
-  section.append(commandElement("p", "", "Authorize a one-hour, read-only connection to this environment’s service catalog."),
-    actions, status, handoff, records);
+  issue.className = "button button-dark";
+  summary.hidden = true;
+  const heading = section.querySelector("h3");
+  const header = commandElement("div", "agent-access-header");
+  heading.before(header);
+  header.append(heading, summary);
+  actions.append(issue, refresh);
+  section.append(path, actions, status, handoff, records);
 
   function forgetCredential() {
     credentialLifetime?.abort();
@@ -641,18 +663,27 @@ function addEngineeringGrantControls(section, scope) {
 
   function renderGrants(grants) {
     const list = commandElement("ul", "agent-grant-list");
+    list.setAttribute("role", "list");
     list.setAttribute("aria-label", "Recorded Engineering Agent grants");
+    const now = Date.now();
+    let unexpiredCount = 0;
     for (const grant of grants) {
       const row = commandElement("li");
-      const unexpired = Date.parse(grant.expiresAt) > Date.now();
+      const unexpired = Date.parse(grant.expiresAt) > now;
+      const state = grant.revokedAt !== null ? "revoked" : unexpired ? "unexpired" : "expired";
+      if (state === "unexpired") unexpiredCount++;
       const identity = commandElement("div", "agent-grant-id");
       identity.append("Grant ID ", commandElement("code", "", grant.id));
-      const detail = commandElement("div");
+      const detail = commandElement("div", "agent-grant-time");
       if (grant.revokedAt !== null) detail.append("Revoked ", workbenchCheckTime(grant.revokedAt));
       else detail.append(unexpired ? "Expires " : "Expired ", workbenchCheckTime(grant.expiresAt));
-      row.append(identity, detail);
-      if (grant.revokedAt === null && unexpired) {
+      identity.append(detail);
+      const indicator = commandElement("span", "agent-grant-indicator", state[0].toUpperCase() + state.slice(1));
+      indicator.dataset.kind = state;
+      row.append(identity, indicator);
+      if (state === "unexpired") {
         const revoke = button("Revoke");
+        revoke.classList.add("agent-grant-revoke");
         revoke.setAttribute("aria-label", "Revoke grant " + grant.id);
         revoke.addEventListener("click", () => changeAccess(async () => {
           await requestJson(grantsPath + "/" + grant.id, "DELETE");
@@ -662,7 +693,15 @@ function addEngineeringGrantControls(section, scope) {
       }
       list.append(row);
     }
-    records.replaceChildren(grants.length ? list : commandElement("p", "", "No Agent grants for this environment."));
+    summary.hidden = false;
+    summary.dataset.kind = unexpiredCount ? "unexpired" : "";
+    summary.textContent = `${unexpiredCount} unexpired at last check`;
+    path.toggleAttribute("data-grants-recorded", unexpiredCount > 0);
+    const heading = commandElement("div", "agent-access-header");
+    const checked = commandElement("span", "agent-grant-time");
+    checked.append("Checked ", workbenchCheckTime(new Date(now).toISOString()));
+    heading.append(commandElement("h4", "", "Recorded grants"), checked);
+    records.replaceChildren(heading, grants.length ? list : commandElement("p", "", "No Agent grants for this environment."));
   }
 
   async function readGrants() {
@@ -706,6 +745,8 @@ function addEngineeringGrantControls(section, scope) {
       if (!current()) return;
       ready = false;
       records.replaceChildren();
+      summary.hidden = true;
+      path.removeAttribute("data-grants-recorded");
       if ([401, 403, 404].includes(error.status)) forgetCredential();
       status.textContent = error.status === 401 ? "Sign in again to manage Agent access."
         : [403, 404].includes(error.status) ? "Agent access is unavailable in this environment."
@@ -2863,7 +2904,7 @@ function showServiceView(route, organization, project, selection) {
     grants.append(commandElement("h3", "", "Engineering Agent access"));
     if (selection?.environment) {
       addEngineeringGrantControls(grants, { organization: organization.id, project: project.id,
-        application: selection.application.id, environment: selection.environment });
+        application: selection.application.id, environment: selection.environment }, selection.application.name);
     } else {
       const environments = commandElement("a", "mission-link", "Choose a registered environment");
       environments.href = projectWorkspaceHash(organization.id, project.id, "environments");
