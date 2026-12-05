@@ -106,6 +106,9 @@ async function bootstrap(mode) {
   const engineeringAgentGrants = engineeringAgentOnly
     ? await readFile(new URL("../sql/cloud-accounts/014-engineering-agent-grants.sql", import.meta.url), "utf8")
     : null;
+  const sourceAdmission = mode !== undefined ? null : await readFile(
+    new URL("../sql/cloud-accounts/013-repository-source-admission.sql", import.meta.url), "utf8"
+  );
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
     ["006", configurationHistory], ["007", accountEmailAdmission], ["008", accountEmailCapacity],
@@ -152,6 +155,7 @@ async function bootstrap(mode) {
     applied = (engineeringAgentOnly
       ? await applyAdditiveMigration("014", engineeringAgentGrants, execute)
       : await applyAdditiveMigration("012", privatePreviewSetup, execute)) || applied;
+    if (sourceAdmission) applied = (await applyAdditiveMigration("013", sourceAdmission, execute)) || applied;
     await data.send(new CommitTransactionCommand(transaction));
   } catch (error) {
     try {
@@ -186,6 +190,9 @@ async function bootstrap(mode) {
       AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_bindings', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       ${bindingTransitionApplied ? `AND ${bindingTransitionPresent} AND ${bindingTransitionDenied("current_user")}` : ""}
       ${engineeringAgentOnly && !bindingTransitionApplied ? `AND ${bindingTransitionAbsent}` : ""}
+      ${sourceAdmission ? `AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_binding_operation_v2(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text, text, text)', 'EXECUTE')
+      AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_source_admissions', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+      AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_source_admission_v1(uuid, uuid, uuid, text, text, text, uuid, uuid, text, jsonb)', 'EXECUTE')` : ""}
       ${engineeringAgentOnly ? `AND NOT has_table_privilege(current_user, 'cloud_accounts.engineering_agent_grants', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       AND has_function_privilege(current_user, 'cloud_accounts.issue_engineering_agent(uuid, uuid, text, text, text, uuid, text)', 'EXECUTE')
       AND has_function_privilege(current_user, 'cloud_accounts.list_engineering_agents(uuid, uuid, text, text, text)', 'EXECUTE')

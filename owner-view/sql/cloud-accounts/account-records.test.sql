@@ -13,7 +13,11 @@ RESET ROLE;
 
 DO $$
 DECLARE
-  operator_binding regprocedure := 'cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)'::regprocedure;
+  operator_functions oid[] := ARRAY[
+    'cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)'::regprocedure,
+    'cloud_accounts.record_repository_binding_operation_v2(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text, text, text)'::regprocedure,
+    'cloud_accounts.record_repository_source_admission_v1(uuid, uuid, uuid, text, text, text, uuid, uuid, text, jsonb)'::regprocedure
+  ];
   internal_configuration regprocedure := 'cloud_accounts.save_workload_configuration_revision(uuid, uuid, text, text, text, integer, text, integer, boolean)'::regprocedure;
   internal_agent_sponsor regprocedure := 'cloud_accounts.is_engineering_agent_sponsor(uuid, uuid, text)'::regprocedure;
   internal_agent_revocation regprocedure := 'cloud_accounts.revoke_agents_on_sponsor_loss()'::regprocedure;
@@ -25,11 +29,12 @@ BEGIN
     FROM pg_proc AS proc
     JOIN pg_namespace AS schema ON schema.oid = proc.pronamespace
     WHERE schema.nspname = 'cloud_accounts'
-      AND (proc.prosecdef <> (proc.oid NOT IN (operator_binding, internal_agent_sponsor))
+      AND (proc.prosecdef <> (proc.oid <> ALL(operator_functions) AND proc.oid <> internal_agent_sponsor)
            OR NOT COALESCE('search_path=pg_catalog, pg_temp' = ANY(proc.proconfig), false)
            OR has_function_privilege('untrusted_account_test', proc.oid, 'EXECUTE')
            OR has_function_privilege('paige_cloud_account_runtime', proc.oid, 'EXECUTE') <>
-             (proc.oid NOT IN (internal_configuration, operator_binding, internal_agent_sponsor, internal_agent_revocation,
+             (proc.oid <> ALL(operator_functions)
+               AND proc.oid NOT IN (internal_configuration, internal_agent_sponsor, internal_agent_revocation,
                                internal_agent_doctrine, internal_agent_admission)))
   ) THEN
     RAISE EXCEPTION 'unexpected execution authority or function search path';
