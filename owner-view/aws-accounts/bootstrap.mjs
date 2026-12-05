@@ -89,6 +89,8 @@ const renewalPrivileges = `
         ]) AS protected_relation(name)
         WHERE has_table_privilege(current_user, to_regclass(protected_relation.name),
           'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') IS DISTINCT FROM false
+          OR has_any_column_privilege(current_user, to_regclass(protected_relation.name),
+            'SELECT, INSERT, UPDATE, REFERENCES') IS DISTINCT FROM false
       )
       AND NOT EXISTS (
         SELECT 1 FROM unnest(ARRAY[

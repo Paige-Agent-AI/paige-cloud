@@ -68,6 +68,7 @@ test("renewal installs only with the reviewed grant baseline and verifies both p
     }
     assert.match(sql, /has_table_privilege\('paige_cloud_app'::name,/);
     assert.match(sql, /engineering_agent_admissions/);
+    assert.match(sql, /has_any_column_privilege\('paige_cloud_app'::name,/);
     assert.match(sql, /has_function_privilege\('paige_cloud_app'::name,/);
     assert.match(sql, /renew_engineering_agent\(/);
     assert.match(sql, /project_engineering_agent_admission\(/);
