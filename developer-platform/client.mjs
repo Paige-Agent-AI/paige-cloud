@@ -6,7 +6,7 @@ const credentialPattern = /^pcag_v1\.([a-f0-9-]{36})\.[A-Za-z0-9_-]{43}\.[A-Za-z
 
 const failureMessages = {
   credential_required: "A current Engineering Agent credential is required for this environment.",
-  connection_not_admitted: "This Agent connection is not currently admitted.",
+  renewal_denied: "Cloud denied Agent renewal. Check the connection status, environment and workload clock.",
   invalid_renewal_response: "Cloud returned an invalid Agent credential.",
   renewal_unavailable: "Could not renew the Cloud Agent credential.",
   access_denied: "Cloud denied this operation in the selected environment.",

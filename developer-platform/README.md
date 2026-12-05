@@ -42,6 +42,14 @@ const catalog = await cloud.readServiceCatalog({
 
 Both clients call the same registered environment's HTTPS `GET /services` operation at `paigecloud.tech`. Accounts verifies the grant and current authority for each request. An expired, revoked or differently scoped credential is denied. Keep credentials out of interactive command lines, browser code and diagnostic output.
 
+## MCP
+
+From the reviewed checkout, install the locked dependencies with `npm --prefix developer-platform/mcp ci --omit=dev --ignore-scripts`. Configure the MCP host to launch Node.js with the absolute path to `developer-platform/mcp/stdio.mjs`.
+
+Supply the four scope variables used above and `PAIGE_CLOUD_AGENT_CREDENTIAL` through the host's protected environment injection. Use a distinct process per authorized environment. The host can call `read_service_catalog` with empty arguments. The tool uses the same SDK and Accounts operation, rechecks current authority on every call, and returns the catalog with its original availability and entitlement fields.
+
+Run this transport in a supported customer-controlled process or CI host. It runs on standard input and output. Hosted HTTP MCP and its client authentication require separate qualification.
+
 Use `npm --prefix developer-platform test` to qualify the source checkout. The tests exercise the Accounts handler with synthetic identities, including continuity of an existing grant after public signup opens and denial of new temporary issuance.
 
 ## Renewable Agent SDK
@@ -66,3 +74,5 @@ const cloud = createRenewablePaigeCloudClient({
 ```
 
 On first connection, share only `JSON.stringify(cloud.approval)` with the environment owner. They approve it in **Security & access → Renewable connections**. Once Cloud admits the connection, `await cloud.readServiceCatalog()` renews as needed. Reuse the same connection ID and private key after restart. The credential stays in process memory, and Cloud checks current authority on every read. To stop access, revoke the connection in the same workbench.
+
+Keep the workload clock synchronized. If Cloud denies renewal, check the connection status, registered environment and workload time. Cloud uses the same denial for several conditions, including withdrawn access and an invalid or mistimed proof.

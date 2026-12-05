@@ -95,8 +95,12 @@ test("one approval, uninterrupted scoped catalog reads, renewal after restart, a
   assert.deepEqual(methods, []);
   assert.equal((await request("POST", path, { owner: true, body: JSON.stringify(agent.approval) })).statusCode, 201);
 
-  await assert.rejects(agent.readServiceCatalog(), { code: "connection_not_admitted", status: 401 });
+  await assert.rejects(agent.readServiceCatalog(), { code: "renewal_denied", status: 401 });
   admitted = true;
+  const skewed = createRenewablePaigeCloudClient({ ...options, clock: () => now + 2_000 });
+  await assert.rejects(skewed.readServiceCatalog(), error => error.code === "renewal_denied" &&
+    error.status === 401 && error.message.includes("workload clock"));
+  assert.equal(grants.size, 0);
   methods.length = 0;
   const catalogs = await Promise.all([agent.readServiceCatalog(), agent.readServiceCatalog()]);
   assert.equal(catalogs[0].services.length, 17);
@@ -107,7 +111,7 @@ test("one approval, uninterrupted scoped catalog reads, renewal after restart, a
   assert.equal(grants.size, 1);
 
   const foreign = createRenewablePaigeCloudClient({ ...options, environment: { ...environment, environment: "foreign" } });
-  await assert.rejects(foreign.readServiceCatalog(), { code: "connection_not_admitted" });
+  await assert.rejects(foreign.readServiceCatalog(), { code: "renewal_denied" });
   now += 301_000;
   assert.deepEqual((await agent.readServiceCatalog()).scope, environment);
   assert.equal(grants.size, 2);
@@ -117,7 +121,7 @@ test("one approval, uninterrupted scoped catalog reads, renewal after restart, a
   assert.equal(grants.size, 3);
   assert.equal((await request("DELETE", path + "/" + connectionId, { owner: true })).statusCode, 204);
   await assert.rejects(restarted.readServiceCatalog(), { code: "credential_required" });
-  await assert.rejects(restarted.readServiceCatalog(), { code: "connection_not_admitted" });
+  await assert.rejects(restarted.readServiceCatalog(), { code: "renewal_denied" });
   assert.equal(grants.size, 3);
 });
 

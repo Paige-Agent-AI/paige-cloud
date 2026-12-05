@@ -53,7 +53,7 @@ export function createRenewablePaigeCloudClient({ environment, connectionId, pri
     }
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
-        throw new PaigeCloudError("connection_not_admitted", response.status);
+        throw new PaigeCloudError("renewal_denied", response.status);
       }
       if (response.status === 404) throw new PaigeCloudError("not_found", response.status);
       if (response.status === 429) throw new PaigeCloudError("rate_limited", response.status);
