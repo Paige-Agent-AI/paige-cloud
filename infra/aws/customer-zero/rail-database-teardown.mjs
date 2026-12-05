@@ -22,8 +22,12 @@ function databaseTarget(scope, stackArn, executionAttemptId, resources) {
 
   const clusters = resources.filter(resource => resource?.ResourceType === "AWS::RDS::DBCluster");
   const instances = resources.filter(resource => resource?.ResourceType === "AWS::RDS::DBInstance");
-  if (clusters.length !== 1 || clusters[0].PhysicalResourceId !== cluster ||
-      instances.length !== 1 || instances[0].PhysicalResourceId !== instance) {
+  // A failed create can leave a cluster before CloudFormation records a
+  // physical writer. RDS must still prove the exact writer ID absent later.
+  if (clusters.length !== 1 || clusters[0].LogicalResourceId !== "TestDatabase" ||
+      clusters[0].PhysicalResourceId !== cluster || instances.length > 1 ||
+      (instances.length === 1 && (instances[0].LogicalResourceId !== "TestDatabaseInstance" ||
+        instances[0].PhysicalResourceId !== instance))) {
     throw new Error("The original Rail database physical resources are unverified");
   }
   const clusterArn = `arn:aws:rds:${region}:${accountId}:cluster:${cluster}`;

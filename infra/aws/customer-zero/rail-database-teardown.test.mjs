@@ -86,6 +86,33 @@ test("combines the original Work cleanup event and complete direct RDS absence p
   });
 });
 
+test("preserves the cluster identity when the writer never appeared in the stack manifest", async () => {
+  const clusterOnly = [resources[0]];
+  const captured = await readRailDatabaseIdentity(scope, { stackArn, attemptId: executionAttemptId },
+    clusterOnly, async () => ({
+      DBClusters: [{ DBClusterArn: clusterArn, DBClusterIdentifier: cluster, Engine: "aurora-postgresql", DbClusterResourceId: resourceId }],
+      $metadata: { requestId: database.captureReadId },
+    }));
+  assert.deepEqual(captured, database);
+  const partialRead = async (operation, params) => {
+    if (operation === "ListStackResources") {
+      assert.deepEqual(params, { StackName: stackArn });
+      return { StackResourceSummaries: [{ ...resources[0], ResourceStatus: "DELETE_COMPLETE" }] };
+    }
+    return readStack(operation, params);
+  };
+  const partial = { ...dispatch, resources: clusterOnly, database: captured };
+  const result = await readVerifiedRailDatabaseTeardown(approved, scope, partial, { readStack: partialRead, readRds });
+  assert.equal(result.deletedResourceCount, 1);
+  assert.equal(result.databaseTeardown.instanceReadId, "instance");
+  await assert.rejects(readVerifiedRailDatabaseTeardown(approved, scope, partial, {
+    readStack: partialRead,
+    readRds: async (operation, params) => operation === "DescribeDBInstances"
+      ? { DBInstances: [{ DBInstanceArn: instanceArn }] }
+      : readRds(operation, params),
+  }), /still returns/);
+});
+
 test("denies wrong physical resources, wrong region and incomplete stack deletion before native readback", async () => {
   const noRead = async () => assert.fail("Unexpected provider read");
   await assert.rejects(readVerifiedRailDatabaseTeardown(approved, { ...scope, region: "us-east-1" }, dispatch,
