@@ -9,7 +9,7 @@ export const engineeringAgentId = new RegExp("^" + uuidSource + "$");
 const tokenFormat = new RegExp("^(pcag_v1\\.(" + uuidSource + ")\\.[a-zA-Z0-9_-]{43})\\.([a-zA-Z0-9_-]{43})$");
 const fingerprint = secret => createHash("sha256").update(secret).digest("hex");
 
-export function createEngineeringAgentAccess({ records, decide, signingSecret, clock = Date.now }) {
+export function createEngineeringAgentAccess({ records, decide, signingSecret, clock = Date.now, renewableEnabled = false }) {
   if (typeof signingSecret !== "string" || Buffer.byteLength(signingSecret) < 32) {
     throw new Error("A private Accounts secret is required for Engineering Agent credentials");
   }
@@ -24,6 +24,7 @@ export function createEngineeringAgentAccess({ records, decide, signingSecret, c
     const digest = fingerprint(value);
     const readAuthority = () => records.readEngineeringAgentAuthority(scope, id, digest);
     const current = grant => grant?.id === id && typeof grant.sponsor === "string" &&
+      (grant.renewable === undefined || grant.renewable === false || (grant.renewable === true && renewableEnabled)) &&
       engineeringAgentId.test(grant.sponsor) && grant.sponsor !== id && Date.parse(grant.expiresAt) > clock();
 
     const first = await readAuthority();
@@ -43,7 +44,7 @@ export function createEngineeringAgentAccess({ records, decide, signingSecret, c
     const catalog = environmentServiceCatalog(scope, configuration, repository);
 
     const final = await readAuthority();
-    if (!current(final) || first.sponsor !== final.sponsor || first.expiresAt !== final.expiresAt) return { status: 401 };
+    if (!current(final) || first.sponsor !== final.sponsor || first.expiresAt !== final.expiresAt || first.renewable !== final.renewable) return { status: 401 };
     return { status: 200, catalog };
   }
   return {
