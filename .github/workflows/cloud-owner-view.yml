@@ -31,6 +31,9 @@ jobs:
           [[ "$REVIEW_HEAD" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$REVIEW_HEAD"
           node --test scripts/prepare-pages-preview.test.mjs
+          npm --prefix developer-platform test
+          npm --prefix developer-platform/mcp ci --ignore-scripts --no-audit --no-fund
+          npm --prefix developer-platform/mcp test
           docker build --target verify ./owner-view
           docker build --tag "paige-cloud-owner-view-check:$REVIEW_HEAD" ./owner-view
           bash owner-view/sql/cloud-accounts/verify-postgres.sh
