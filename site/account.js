@@ -350,7 +350,8 @@ const commercialFamilies = new Map([
   ["service-operations", ["Operations", "Reliability, recovery and cost evidence.", ["observability", "recovery", "backups", "usage"]]]
 ]);
 const commercialDestinations = new Map(missionCatalog.flat().map(row => [row[0], row]));
-const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", "security"]);
+const scopedServiceEvidence = new Set(["security", "storage"]);
+const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", ...scopedServiceEvidence]);
 let commercial;
 let commercialAccount;
 
@@ -486,7 +487,7 @@ function scopedEnvironmentPath(scope) {
     "/environments/" + encodeURIComponent(scope.environment);
 }
 
-function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, signIn, retry, render}) {
+function addScopedWorkbenchCheck(item, scope, {label, path, method = "GET", schema, waiting, signIn, retry, render}) {
   const base = scopedEnvironmentPath(scope);
   const button = commandElement("button", "plain-button", label);
   button.type = "button";
@@ -499,7 +500,7 @@ function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, sig
     button.setAttribute("aria-disabled", "true");
     status.textContent = waiting;
     try {
-      const result = await requestJson(base + path, "GET");
+      const result = await requestJson(base + path, method);
       if (!current()) return;
       if (schema && (result?.schema !== schema || !Object.entries(scope).every(([key, value]) => result.scope?.[key] === value))) {
         throw new Error("Unexpected service scope");
@@ -510,6 +511,7 @@ function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, sig
       status.textContent = error.status === 401 ? signIn
         : [403, 404].includes(error.status) ? "Service evidence is unavailable in this environment."
         : error.status === 409 ? "The serving release changed. Check again."
+        : error.status === 429 ? "Request limit reached. Try again later."
         : retry;
     } finally {
       if (current()) button.removeAttribute("aria-disabled");
@@ -748,6 +750,29 @@ function addEngineeringGrantControls(section, scope) {
     }, "Could not confirm the connection. Refresh access before trying again.").then(() => {
       if (current() && heading?.isConnected) heading.focus();
     });
+  });
+}
+
+function addStorageDependencyCheck(section, scope) {
+  addScopedWorkbenchCheck(section, scope, {
+    label: "Check workload storage", path: "/inspection", method: "POST", schema: "paige.cloud.workload.inspect.v1",
+    waiting: "Checking the serving workload…", signIn: "Sign in again to check workload storage.",
+    retry: "Could not verify workload storage. Try again.",
+    render(status, observation) {
+      const time = workbenchCheckTime(observation.observedAt);
+      if (!time || observation.compute?.dependency !== "versioned_object" ||
+          observation.evidence?.source !== "runtime_backend_read" ||
+          typeof observation.evidence.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(observation.evidence.sha256)) {
+        throw new Error("Unexpected workload storage evidence");
+      }
+      if (observation.state === "healthy") {
+        status.replaceChildren("The running workload read its registered object version at ", time, ".");
+      } else if (observation.state === "unavailable") {
+        status.replaceChildren("The running workload could not verify its registered object at ", time, ".");
+      } else {
+        throw new Error("Unexpected workload storage state");
+      }
+    }
   });
 }
 
@@ -1323,7 +1348,7 @@ function readCompanyRoute(hash) {
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
-const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "overview", ...commercialFamilies.keys()];
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "overview", ...scopedServiceEvidence, ...commercialFamilies.keys()];
 
 function companyReturn(hash, allowDeveloper = false) {
   const scope = typeof hash === "string" && readCompanyRoute(hash);
@@ -1351,7 +1376,7 @@ function projectWorkspaceRoute() {
     ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
     : ["repositories", "deployments", "infrastructure"];
   if (configurationWorkbenchReady) scopedSections.push("configuration");
-  if (serviceWorkbenchReady) scopedSections.push("observability", "security");
+  if (serviceWorkbenchReady) scopedSections.push("observability", ...scopedServiceEvidence);
   if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
   if (commercialReady) scopedSections.push("overview", ...commercialFamilies.keys());
   if (!recognized || (registeredTarget && (!scopedSections.includes(section) ||
@@ -2524,8 +2549,13 @@ function renderDeveloperCatalog(result) {
   const route = commandElement("code");
   const endpoint = commandElement("div", "developer-endpoint");
   const authority = commandElement("p");
+  const readback = commandElement("div");
+  const project = projectWorkspaceRoute();
+  const selection = developerSourceRoute(project)?.registeredTarget;
+  const application = selection?.get("application");
+  const environment = selection?.get("environment");
   endpoint.append(method, route);
-  contract.append(title, endpoint, commandElement("h4", "", "Required authority"), authority);
+  contract.append(title, endpoint, commandElement("h4", "", "Required authority"), authority, readback);
   identity.append(commandElement("h3", "", "Client access"),
     commandElement("p", "", "HTTP API · Cloud account session"),
     commandElement("p", "", "Each request rechecks access to its resource."),
@@ -2539,6 +2569,24 @@ function renderDeveloperCatalog(result) {
     method.textContent = operation.method;
     route.textContent = operation.path;
     authority.textContent = operation.access;
+    readback.replaceChildren();
+    if (operation.id === "services.catalog.read" && operation.method === "GET" && application && environment) {
+      const check = commandElement("div");
+      check.append(commandElement("p", "", `${application} / ${environment}`));
+      addScopedWorkbenchCheck(check, { organization: project.organization, project: project.project, application, environment }, {
+        label: "Read this environment’s catalog", path: "/services", schema: "paige.cloud.environment-service-catalog.v1",
+        waiting: "Reading this environment…", signIn: "Sign in again to read the catalog.",
+        retry: "Could not read the catalog. Try again.",
+        render(status, catalog) {
+          if (catalog.catalogVersion !== 1 || !Array.isArray(catalog.services)) {
+            throw new Error("Unexpected service catalog");
+          }
+          const count = catalog.services.length;
+          status.textContent = `${count} ${count === 1 ? "service" : "services"} listed. Entitlements and availability vary by service.`;
+        }
+      });
+      readback.append(check);
+    }
   };
   select.addEventListener("change", show);
   show();
@@ -2547,11 +2595,16 @@ function renderDeveloperCatalog(result) {
   return item;
 }
 
-function setDeveloperScope(scope) {
-  if (!developerBack || !developerProjects || !developerDeployments) return;
+function developerSourceRoute(scope) {
   const query = scope?.registeredTarget;
   const origin = query?.size === 1 && companyReturn(query.get("return"));
-  const sameCompany = origin && origin.section !== "developer" && origin.organization === scope.organization && origin.project === scope.project;
+  return origin && origin.section !== "developer" && origin.organization === scope.organization &&
+    origin.project === scope.project ? origin : null;
+}
+
+function setDeveloperScope(scope) {
+  if (!developerBack || !developerProjects || !developerDeployments) return;
+  const origin = developerSourceRoute(scope);
   developerBack.hidden = !scope;
   if (!scope) {
     developerBack.removeAttribute("href");
@@ -2562,15 +2615,15 @@ function setDeveloperScope(scope) {
   }
   const applications = projectWorkspaceHash(scope.organization, scope.project, "applications");
   const deployments = projectWorkspaceHash(scope.organization, scope.project, "deployments");
-  const target = sameCompany ? origin.registeredTarget : null;
+  const target = origin?.registeredTarget;
   const application = target?.get("application");
   const environment = target?.get("environment");
   developerProjects.href = application ? `${applications}?${new URLSearchParams({ application })}` : applications;
   developerDeployments.href = application && environment
     ? `${deployments}?${new URLSearchParams({ application, environment })}` : deployments;
-  developerBack.href = sameCompany ? query.get("return") : applications;
-  const label = sameCompany && origin.section !== "overview" ? companySectionLabel(origin.section) : null;
-  developerBack.textContent = label ? `Back to ${label}` : sameCompany ? "Back to company overview" : "Back to applications";
+  developerBack.href = origin ? scope.registeredTarget.get("return") : applications;
+  const label = origin && origin.section !== "overview" ? companySectionLabel(origin.section) : null;
+  developerBack.textContent = label ? `Back to ${label}` : origin ? "Back to company overview" : "Back to applications";
 }
 
 function renderDeveloperDelivery(delivery) {
@@ -2830,7 +2883,9 @@ function showServiceView(route, organization, project, selection) {
   const unavailable = unavailablePages.get(route);
   panel.hidden = !unavailable && !family;
   const companySecurity = serviceWorkbenchReady && route === "security" && project;
-  message.textContent = companySecurity ? "" : unavailable ?? "";
+  const companyStorage = serviceWorkbenchReady && commercialReady && route === "storage" && project;
+  message.textContent = companyStorage ? "Inspect storage evidence for a registered workload."
+    : companySecurity ? "" : unavailable ?? "";
   if (!serviceWorkbenchReady) return;
   const heading = panel.querySelector("h2");
   const description = panel.querySelector(".service-workbench");
@@ -2846,7 +2901,7 @@ function showServiceView(route, organization, project, selection) {
     scope.append(commandElement("dt", "", project ? "Company workspace" : "Organization"),
       commandElement("dd", "", project?.name ?? organization.name),
       commandElement("dt", "", "Your access"), commandElement("dd", "", project?.role ?? organization.role));
-    if (companySecurity && selection?.environment) {
+    if ((companySecurity || companyStorage) && selection?.environment) {
       scope.append(commandElement("dt", "", "Environment"),
         commandElement("dd", "", `${selection.application.name} / ${selection.environment}`));
     }
@@ -2870,6 +2925,20 @@ function showServiceView(route, organization, project, selection) {
       grants.append(environments);
     }
     grid.prepend(grants);
+  } else if (companyStorage) {
+    const evidence = commandElement("section", "access-workbench-panel");
+    evidence.append(commandElement("h3", "", "Running workload storage"));
+    if (selection?.environment && selection.application.inspectionEnvironment === selection.environment) {
+      addStorageDependencyCheck(evidence, { organization: organization.id, project: project.id,
+        application: selection.application.id, environment: selection.environment });
+    } else if (selection?.environment) {
+      evidence.append(commandElement("p", "", "No workload storage check is bound to this environment."));
+    } else {
+      const environments = commandElement("a", "mission-link", "Choose a registered environment");
+      environments.href = projectWorkspaceHash(organization.id, project.id, "environments");
+      evidence.append(environments);
+    }
+    grid.prepend(evidence);
   }
   const [destination, text] = companySecurity ? ["organization", "Open organization access"] : design.destination;
   const link = commandElement("a", "mission-link service-next", text);
@@ -4884,8 +4953,9 @@ function registryWorkbenchItem(records, project, scope, renderApplication, prefe
       if (environmentEditor) toolbar.append(openEditor("Add environment", environmentEditor));
       operational.append(record);
       inspectorBody.append(operational);
-      if (serviceWorkbenchReady && commercialReady && environment && project.role === "owner") {
-        inspectorBody.append(link("Manage Engineering Agent access", "security", selected, environment));
+      if (serviceWorkbenchReady && commercialReady && environment) {
+        if (project.role === "owner") inspectorBody.append(link("Manage Engineering Agent access", "security", selected, environment));
+        if (selected.inspectionEnvironment === environment) inspectorBody.append(link("Open object storage", "storage", selected, environment));
       }
     }
   };
@@ -5304,7 +5374,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         settleCommercialRestore(true);
       }
       if (commercialReady && (commercialFamilies.has(focused.section) ||
-          (serviceWorkbenchReady && focused.section === "security"))) {
+          (serviceWorkbenchReady && scopedServiceEvidence.has(focused.section)))) {
         let selection;
         if (focused.registeredTarget) {
           const apps = await readRegistryList(path + "/" + encodeURIComponent(project.id) + "/applications");
