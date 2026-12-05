@@ -22,15 +22,19 @@ CREATE TABLE cloud_accounts.engineering_agent_connections (
 -- runtime can consume this evidence but cannot attest admission or change policy.
 CREATE TABLE cloud_accounts.engineering_agent_doctrine (
   singleton boolean PRIMARY KEY CHECK (singleton),
+  version bigint NOT NULL CHECK (version > 0),
   digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$')
 );
 
 CREATE TABLE cloud_accounts.engineering_agent_admissions (
-  connection_id uuid PRIMARY KEY REFERENCES cloud_accounts.engineering_agent_connections,
+  connection_id uuid NOT NULL REFERENCES cloud_accounts.engineering_agent_connections,
+  version bigint NOT NULL CHECK (version > 0),
+  doctrine_version bigint NOT NULL CHECK (doctrine_version > 0),
   doctrine_digest text NOT NULL CHECK (doctrine_digest ~ '^[0-9a-f]{64}$'),
   evidence_id uuid NOT NULL UNIQUE,
-  valid_until timestamptz NOT NULL CHECK (isfinite(valid_until)),
-  revoked_at timestamptz
+  -- A new decision with no validity is an irreversible revocation at that version.
+  valid_until timestamptz CHECK (isfinite(valid_until)),
+  PRIMARY KEY (connection_id, version)
 );
 
 CREATE TABLE cloud_accounts.engineering_agent_assertions (
@@ -49,12 +53,75 @@ CREATE INDEX engineering_agent_connections_sponsor
   ON cloud_accounts.engineering_agent_connections (organization_id, sponsor, project_id)
   WHERE revoked_at IS NULL;
 CREATE INDEX engineering_agent_renewed_grants
-  ON cloud_accounts.engineering_agent_grants (connection_id, expires_at)
+  ON cloud_accounts.engineering_agent_grants (connection_id, issued_at)
   WHERE connection_id IS NOT NULL;
 
 REVOKE ALL ON cloud_accounts.engineering_agent_connections,
   cloud_accounts.engineering_agent_doctrine, cloud_accounts.engineering_agent_admissions,
   cloud_accounts.engineering_agent_assertions FROM PUBLIC, paige_cloud_account_runtime;
+
+-- Only an independently authorized evidence publisher may be granted these
+-- projection functions. Accounts has neither publisher nor table privileges.
+CREATE FUNCTION cloud_accounts.project_engineering_agent_doctrine(policy_version bigint, policy_digest text)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF policy_version IS NULL OR policy_version <= 0 OR policy_digest IS NULL
+    OR policy_digest !~ '^[0-9a-f]{64}$' THEN RETURN false; END IF;
+  INSERT INTO cloud_accounts.engineering_agent_doctrine AS d (singleton, version, digest)
+    VALUES (true, policy_version, policy_digest)
+  ON CONFLICT (singleton) DO UPDATE SET version = EXCLUDED.version, digest = EXCLUDED.digest
+    WHERE d.version < EXCLUDED.version;
+  RETURN FOUND OR EXISTS (
+    SELECT 1 FROM cloud_accounts.engineering_agent_doctrine d
+    WHERE d.version = policy_version AND d.digest = policy_digest
+  );
+END
+$$;
+
+CREATE FUNCTION cloud_accounts.project_engineering_agent_admission(
+  connection uuid, decision_version bigint, policy_version bigint, policy_digest text,
+  evidence uuid, approved_until timestamptz
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE latest cloud_accounts.engineering_agent_admissions%ROWTYPE;
+BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' OR decision_version IS NULL
+    OR decision_version <= 0 OR evidence IS NULL OR policy_version IS NULL OR policy_version <= 0
+    OR policy_digest IS NULL OR policy_digest !~ '^[0-9a-f]{64}$'
+    OR (approved_until IS NOT NULL AND NOT isfinite(approved_until))
+    THEN RETURN false; END IF;
+  PERFORM 1 FROM cloud_accounts.engineering_agent_connections c
+    WHERE c.id = connection AND c.revoked_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  -- Only positive decisions need the current policy. A newer revocation must
+  -- still take effect if its publisher observed an earlier policy version.
+  IF approved_until IS NOT NULL THEN
+    PERFORM 1 FROM cloud_accounts.engineering_agent_doctrine d
+      WHERE d.version = policy_version AND d.digest = policy_digest FOR SHARE;
+    IF NOT FOUND THEN RETURN false; END IF;
+  END IF;
+
+  SELECT * INTO latest FROM cloud_accounts.engineering_agent_admissions a
+    WHERE a.connection_id = connection ORDER BY a.version DESC LIMIT 1;
+  IF FOUND AND decision_version <= latest.version THEN
+    RETURN decision_version = latest.version AND evidence = latest.evidence_id
+      AND policy_version = latest.doctrine_version AND policy_digest = latest.doctrine_digest
+      AND approved_until IS NOT DISTINCT FROM latest.valid_until;
+  END IF;
+  INSERT INTO cloud_accounts.engineering_agent_admissions
+    (connection_id, version, doctrine_version, doctrine_digest, evidence_id, valid_until)
+    VALUES (connection, decision_version, policy_version, policy_digest, evidence, approved_until)
+    ON CONFLICT (evidence_id) DO NOTHING;
+  RETURN FOUND;
+END
+$$;
+
+REVOKE ALL ON FUNCTION cloud_accounts.project_engineering_agent_doctrine(bigint, text),
+  cloud_accounts.project_engineering_agent_admission(uuid, bigint, bigint, text, uuid, timestamptz)
+  FROM PUBLIC, paige_cloud_account_runtime;
 
 CREATE FUNCTION cloud_accounts.accept_engineering_agent_connection(
   actor uuid, org uuid, project text, app text, environment text, connection uuid, client_key text
@@ -137,23 +204,26 @@ BEGIN
   IF NOT FOUND THEN RETURN NULL; END IF;
   SELECT a.valid_until, a.evidence_id INTO admission_end, admission_evidence
   FROM cloud_accounts.engineering_agent_admissions a
-  JOIN cloud_accounts.engineering_agent_doctrine d ON a.doctrine_digest = d.digest
-  WHERE a.connection_id = connection AND a.revoked_at IS NULL
+  JOIN cloud_accounts.engineering_agent_doctrine d ON (a.doctrine_version, a.doctrine_digest) = (d.version, d.digest)
+  WHERE a.connection_id = connection AND a.version = (
+    SELECT max(p.version) FROM cloud_accounts.engineering_agent_admissions p WHERE p.connection_id = connection
+  )
   FOR SHARE OF a, d;
   issued := clock_timestamp();
   IF admission_end IS NULL OR admission_end <= issued OR assertion_expires <= issued
     OR assertion_expires > issued + interval '2 minutes' THEN RETURN NULL; END IF;
   expires := LEAST(issued + interval '5 minutes', admission_end);
 
-  IF (SELECT count(*) FROM cloud_accounts.engineering_agent_assertions j
-      WHERE j.connection_id = connection AND j.expires_at > issued) >= 8 THEN RETURN NULL; END IF;
+  IF (SELECT count(*) FROM cloud_accounts.engineering_agent_grants g
+      WHERE g.connection_id = connection AND g.issued_at > issued - interval '5 minutes') >= 8 THEN RETURN NULL; END IF;
   DELETE FROM cloud_accounts.engineering_agent_assertions j
     WHERE j.connection_id = connection AND j.expires_at <= issued;
   INSERT INTO cloud_accounts.engineering_agent_assertions (connection_id, id, expires_at)
     VALUES (connection, assertion_id, assertion_expires) ON CONFLICT DO NOTHING;
   IF NOT FOUND THEN RETURN NULL; END IF;
 
-  DELETE FROM cloud_accounts.engineering_agent_grants a WHERE a.connection_id = connection AND a.expires_at <= issued;
+  DELETE FROM cloud_accounts.engineering_agent_grants a WHERE a.connection_id = connection
+    AND a.expires_at <= issued AND a.issued_at <= issued - interval '5 minutes';
   INSERT INTO cloud_accounts.engineering_agent_grants
     (id, organization_id, project_id, application_id, environment_id, sponsor, credential_sha256,
      issued_at, expires_at, connection_id, admission_evidence_id)
@@ -180,10 +250,11 @@ AS $$
     AND (a.connection_id IS NULL OR EXISTS (
       SELECT 1 FROM cloud_accounts.engineering_agent_connections c
       JOIN cloud_accounts.engineering_agent_admissions p ON p.connection_id = c.id
-      JOIN cloud_accounts.engineering_agent_doctrine d ON d.digest = p.doctrine_digest
+      JOIN cloud_accounts.engineering_agent_doctrine d ON (d.version, d.digest) = (p.doctrine_version, p.doctrine_digest)
       WHERE c.id = a.connection_id AND c.sponsor = a.sponsor AND c.revoked_at IS NULL
         AND (c.organization_id, c.project_id, c.application_id, c.environment_id) = (org, project, app, environment)
-        AND p.evidence_id = a.admission_evidence_id AND p.revoked_at IS NULL AND p.valid_until > clock_timestamp()
+        AND p.evidence_id = a.admission_evidence_id AND p.valid_until > clock_timestamp()
+        AND p.version = (SELECT max(q.version) FROM cloud_accounts.engineering_agent_admissions q WHERE q.connection_id = c.id)
     ))
 $$;
 
