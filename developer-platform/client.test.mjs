@@ -55,21 +55,26 @@ async function accountsFixture() {
   const engineeringAgentAccess = createEngineeringAgentAccess({
     records, signingSecret: edgeKey, decide: input => ({ kind: "execute", args: input.requestArgs })
   });
-  const handler = createAccountHandler({
-    origin, edgeKey, records, engineeringAgentAccess, evaluatorEmails: [], enrollmentMode: "public",
+  const createHandler = enrollmentMode => createAccountHandler({
+    origin, edgeKey, records, engineeringAgentAccess, evaluatorEmails: ["owner@example.test"], enrollmentMode,
     identity: { async verify(token) {
       return token === "fixture.owner.session" ? { subject: sponsor, email: "owner@example.test" } : null;
     } }
   });
-  const account = (method, path, body) => handler({
+  const account = (handler, method, path, body) => handler({
     rawPath: path, requestContext: { http: { method } },
     headers: { origin, "x-paige-cloud-edge": edgeKey, "content-type": "application/json" },
     cookies: ["__Host-paige_cloud_session=fixture.owner.session"], body: body && JSON.stringify(body)
   });
-  const issued = await account("POST", environmentPath + "/engineering-agents", { id: grantId });
+  const grantPath = environmentPath + "/engineering-agents";
+  const issued = await account(createHandler("evaluator-only"), "POST", grantPath, { id: grantId });
   assert.equal(issued.statusCode, 201);
   const { token } = JSON.parse(issued.body);
   assert.equal(grant.digest, createHash("sha256").update(token).digest("hex"));
+  const handler = createHandler("public");
+  const publicIssue = await account(handler, "POST", grantPath, { id: grantId });
+  assert.equal(publicIssue.statusCode, 403);
+  assert.equal(JSON.parse(publicIssue.body).error, "agent_admission_required");
   return { token, async fetch(url, init) {
     const target = new URL(url);
     assert.equal(target.origin, origin);
@@ -81,7 +86,7 @@ async function accountsFixture() {
       headers: { ...Object.fromEntries(new Headers(init.headers)), "x-paige-cloud-edge": edgeKey } });
     return new Response(response.body, { status: response.statusCode, headers: response.headers });
   }, async revoke() {
-    assert.equal((await account("DELETE", environmentPath + "/engineering-agents/" + grantId)).statusCode, 204);
+    assert.equal((await account(handler, "DELETE", grantPath + "/" + grantId)).statusCode, 204);
   } };
 }
 
