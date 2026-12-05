@@ -2294,8 +2294,13 @@ function renderDeveloperCatalog(result) {
   const route = commandElement("code");
   const endpoint = commandElement("div", "developer-endpoint");
   const authority = commandElement("p");
+  const readback = commandElement("div");
+  const project = projectWorkspaceRoute();
+  const selection = developerSourceRoute(project)?.registeredTarget;
+  const application = selection?.get("application");
+  const environment = selection?.get("environment");
   endpoint.append(method, route);
-  contract.append(title, endpoint, commandElement("h4", "", "Required authority"), authority);
+  contract.append(title, endpoint, commandElement("h4", "", "Required authority"), authority, readback);
   identity.append(commandElement("h3", "", "Client access"),
     commandElement("p", "", "HTTP API · Cloud account session"),
     commandElement("p", "", "Each request rechecks access to its resource."),
@@ -2309,6 +2314,24 @@ function renderDeveloperCatalog(result) {
     method.textContent = operation.method;
     route.textContent = operation.path;
     authority.textContent = operation.access;
+    readback.replaceChildren();
+    if (operation.id === "services.catalog.read" && operation.method === "GET" && application && environment) {
+      const check = commandElement("div");
+      check.append(commandElement("p", "", `${application} / ${environment}`));
+      addScopedWorkbenchCheck(check, { organization: project.organization, project: project.project, application, environment }, {
+        label: "Read this environment’s catalog", path: "/services", schema: "paige.cloud.environment-service-catalog.v1",
+        waiting: "Reading this environment…", signIn: "Sign in again to read the catalog.",
+        retry: "Could not read the catalog. Try again.",
+        render(status, catalog) {
+          if (catalog.catalogVersion !== 1 || !Array.isArray(catalog.services)) {
+            throw new Error("Unexpected service catalog");
+          }
+          const count = catalog.services.length;
+          status.textContent = `${count} ${count === 1 ? "service" : "services"} listed. Entitlements and availability vary by service.`;
+        }
+      });
+      readback.append(check);
+    }
   };
   select.addEventListener("change", show);
   show();
@@ -2317,11 +2340,16 @@ function renderDeveloperCatalog(result) {
   return item;
 }
 
-function setDeveloperScope(scope) {
-  if (!developerBack || !developerProjects || !developerDeployments) return;
+function developerSourceRoute(scope) {
   const query = scope?.registeredTarget;
   const origin = query?.size === 1 && companyReturn(query.get("return"));
-  const sameCompany = origin && origin.section !== "developer" && origin.organization === scope.organization && origin.project === scope.project;
+  return origin && origin.section !== "developer" && origin.organization === scope.organization &&
+    origin.project === scope.project ? origin : null;
+}
+
+function setDeveloperScope(scope) {
+  if (!developerBack || !developerProjects || !developerDeployments) return;
+  const origin = developerSourceRoute(scope);
   developerBack.hidden = !scope;
   if (!scope) {
     developerBack.removeAttribute("href");
@@ -2332,15 +2360,15 @@ function setDeveloperScope(scope) {
   }
   const applications = projectWorkspaceHash(scope.organization, scope.project, "applications");
   const deployments = projectWorkspaceHash(scope.organization, scope.project, "deployments");
-  const target = sameCompany ? origin.registeredTarget : null;
+  const target = origin?.registeredTarget;
   const application = target?.get("application");
   const environment = target?.get("environment");
   developerProjects.href = application ? `${applications}?${new URLSearchParams({ application })}` : applications;
   developerDeployments.href = application && environment
     ? `${deployments}?${new URLSearchParams({ application, environment })}` : deployments;
-  developerBack.href = sameCompany ? query.get("return") : applications;
-  const label = sameCompany && origin.section !== "overview" ? companySectionLabel(origin.section) : null;
-  developerBack.textContent = label ? `Back to ${label}` : sameCompany ? "Back to company overview" : "Back to applications";
+  developerBack.href = origin ? scope.registeredTarget.get("return") : applications;
+  const label = origin && origin.section !== "overview" ? companySectionLabel(origin.section) : null;
+  developerBack.textContent = label ? `Back to ${label}` : origin ? "Back to company overview" : "Back to applications";
 }
 
 function renderDeveloperDelivery(delivery) {
