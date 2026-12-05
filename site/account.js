@@ -7,7 +7,7 @@ const profile = find('[data-account-form="profile"]');
 const workspace = find("[data-workspace]");
 const links = find("[data-account-links]");
 const publicReturn = new URLSearchParams(location.search).get("from");
-const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-sign-in"]);
+const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-sign-in", "integrations"]);
 const entrySource = publicEntryControls.has(publicReturn) ? publicReturn : "";
 const accountRoute = path => entrySource ? path + "?from=" + entrySource : path;
 const homeLink = find("[data-account-home]");
@@ -210,7 +210,7 @@ credentials?.addEventListener("submit", event => {
         advance("/sign-in", values.email, "Password reset. Sign in with your new password.");
         break;
       case "/sign-in":
-        location.replace("/mission-control");
+        location.replace(entrySource === "integrations" ? "/mission-control#developer" : "/mission-control");
         break;
     }
   }, isCurrent);
