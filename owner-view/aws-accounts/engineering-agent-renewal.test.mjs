@@ -41,6 +41,14 @@ function qualification({ enabled = true, initial = Date.now() } = {}) {
   const records = {
     reserveAccountEmail: async () => true,
     findIdentity: async () => owner,
+    async listEngineeringAgentConnections(actor, target, after) {
+      if (actor !== owner || !correctScope(target)) return null;
+      return { connections: ownerAccepted && !after ? [{
+        id: connectionId, acceptedAt: new Date(milliseconds).toISOString(),
+        revokedAt: revoked ? new Date(milliseconds).toISOString() : null,
+        state: revoked ? "revoked" : admitted ? "eligible" : "pending_admission"
+      }] : [], nextCursor: null };
+    },
     async acceptEngineeringAgentConnection(actor, target, id, key) {
       return ownerAccepted = actor === owner && correctScope(target) && id === connectionId && key === clientKey;
     },
@@ -90,7 +98,7 @@ function qualification({ enabled = true, initial = Date.now() } = {}) {
       ...(options.body ? { "content-type": "application/json" } : {}),
       ...options.headers
     },
-    cookies: options.cookie ? [ownerCookie] : [], body: options.body && JSON.stringify(options.body)
+    cookies: options.cookie ? [ownerCookie] : [], queryStringParameters: options.query, body: options.body && JSON.stringify(options.body)
   });
   return {
     request,
@@ -169,4 +177,29 @@ test("default-off endpoints cannot establish or renew connection authority", asy
   const qa = qualification({ enabled: false });
   assert.equal((await qa.accept()).statusCode, 404);
   assert.equal((await qa.renew(assertion(qa.now))).statusCode, 404);
+});
+
+test("owners can read durable connection states and only in the exact registered environment", async () => {
+  const qa = qualification();
+  const ownerRequest = { cookie: true };
+  const read = async options => {
+    const response = await qa.request("GET", connectionPath, { ...ownerRequest, ...options });
+    assert.equal(response.statusCode, 200);
+    return JSON.parse(response.body);
+  };
+  assert.equal((await qa.request("GET", connectionPath)).statusCode, 401);
+  assert.equal((await qa.request("GET", connectionPath, { cookie: true, query: { after: "bad" } })).statusCode, 400);
+  assert.equal((await qa.request("GET", connectionPath.replace("/development", "/foreign"), ownerRequest)).statusCode, 404);
+  assert.deepEqual(await read({ headers: { origin: undefined } }), { connections: [], nextCursor: null });
+  assert.equal((await qa.accept()).statusCode, 201);
+  let page = await read();
+  assert.equal(page.connections[0].state, "pending_admission");
+  assert.ok(!Object.hasOwn(page.connections[0], "publicKey"));
+  qa.admit();
+  qa.expireCredentialAndRestart();
+  page = await read();
+  assert.equal(page.connections[0].state, "eligible");
+  assert.deepEqual(await read({ query: { after: connectionId } }), { connections: [], nextCursor: null });
+  assert.equal((await qa.request("DELETE", connectionPath + "/" + connectionId, ownerRequest)).statusCode, 204);
+  assert.equal((await read()).connections[0].state, "revoked");
 });

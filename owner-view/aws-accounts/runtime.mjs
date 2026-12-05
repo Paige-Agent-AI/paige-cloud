@@ -236,6 +236,11 @@ function createAccountRecords({ resourceArn, secretArn, database }) {
       return call(`SELECT CAST(cloud_accounts.read_engineering_agent_authority(CAST(:organization AS uuid),
         :project, :application, :environment, CAST(:id AS uuid), :digest) AS text)`, { ...scope, id, digest }, JSON.parse);
     },
+    listEngineeringAgentConnections(actor, scope, after) {
+      return call(`SELECT CAST(cloud_accounts.list_engineering_agent_connections(CAST(:actor AS uuid),
+        CAST(:organization AS uuid), :project, :application, :environment, CAST(NULLIF(:after, '') AS uuid)) AS text)`,
+        { actor, ...scope, after: after ?? "" }, JSON.parse);
+    },
     acceptEngineeringAgentConnection(actor, scope, id, publicKey) {
       return call(`SELECT CAST(cloud_accounts.accept_engineering_agent_connection(CAST(:actor AS uuid),
         CAST(:organization AS uuid), :project, :application, :environment, CAST(:id AS uuid), :publicKey) AS text)`,

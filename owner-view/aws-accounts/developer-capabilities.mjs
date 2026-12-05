@@ -5,7 +5,7 @@ const applications = projects + "/{project}/applications";
 const environment = applications + "/{application}/environments/{environment}";
 
 export function developerCapabilities(observation, privatePreviewAvailable, engineeringAgentsAvailable = false,
-  legacyIssuanceAvailable = engineeringAgentsAvailable) {
+  legacyIssuanceAvailable = engineeringAgentsAvailable, renewableAgentsAvailable = false) {
   const operations = [
     { id: "registry.projects.list", name: "List projects", method: "GET", path: projects,
       access: "Active organization membership and project grants" },
@@ -43,6 +43,21 @@ export function developerCapabilities(observation, privatePreviewAvailable, engi
       }] : []),
       { id: "engineering-agents.revoke", name: "Revoke an Engineering Agent credential", method: "DELETE",
         path: grants + "/{grantId}", access }
+    );
+  }
+  if (renewableAgentsAvailable) {
+    const connections = environment + "/engineering-agent-connections";
+    const access = "Current account session and active project owner";
+    operations.push(
+      { id: "engineering-agent-connections.list", name: "List renewable Agent connections", method: "GET",
+        path: connections, access, detail: "Pass the returned nextCursor as after to read the next page." },
+      { id: "engineering-agent-connections.accept", name: "Approve Agent connection", method: "POST",
+        path: connections, access, detail: "Provide the connection ID and Ed25519 public key from the Agent client." },
+      { id: "engineering-agent-connections.revoke", name: "Revoke Agent connection", method: "DELETE",
+        path: connections + "/{connectionId}", access },
+      { id: "engineering-agent-connections.renew", name: "Renew an admitted Agent credential", method: "POST",
+        path: connections + "/{connectionId}/token", access: "Agent client key and current independent admission",
+        detail: "Send a single-use signed assertion without an account session or Origin header." }
     );
   }
   const byId = new Map(operations.map(operation => [operation.id, operation]));
@@ -86,7 +101,7 @@ export function developerCapabilities(observation, privatePreviewAvailable, engi
       ...(byId.has("engineering-agents.issue") ? [byId.get("engineering-agents.issue")] : [])
     ],
     pending: [
-      ...(!legacyIssuanceAvailable ? [{ id: "engineering-identity", name: "Qualified Engineering Agent connections" }] : []),
+      ...(!legacyIssuanceAvailable && !renewableAgentsAvailable ? [{ id: "engineering-identity", name: "Qualified Engineering Agent connections" }] : []),
       { id: "repository-activation", name: "Self-service repository activation and source admission" },
       { id: "deployment-lifecycle", name: "Self-service builds, deployments and deployment recovery" },
       { id: "service-entitlements", name: "Entitlement decisions and service activation" }

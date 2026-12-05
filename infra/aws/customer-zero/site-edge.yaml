@@ -301,7 +301,8 @@ Resources:
             return fault(request, 404, 'Not Found', 'not_found');
           }
           var exchange = connection[2];
-          if (request.method !== (connection[1] && !exchange ? 'DELETE' : 'POST')) {
+          var list = request.method === 'GET' && !connection[1];
+          if (!list && request.method !== (connection[1] && !exchange ? 'DELETE' : 'POST')) {
             return fault(request, 404, 'Not Found', 'not_found');
           }
           var cookies = request.cookies || {};
@@ -329,6 +330,25 @@ Resources:
           Headers: [Origin, Content-Type, X-Paige-Viewer-IP, X-Paige-Engineering-Agent]
         QueryStringsConfig:
           QueryStringBehavior: none
+
+  EngineeringAgentConnectionRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Forward the scoped directory pagination cursor to Accounts.
+        must: Keep the owner cookie and origin auth context with no general query forwarding or caching.
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-agent-connections'
+        CookiesConfig:
+          CookieBehavior: whitelist
+          Cookies: [__Host-paige_cloud_session]
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers: [Origin, Content-Type, X-Paige-Viewer-IP]
+        QueryStringsConfig:
+          QueryStringBehavior: whitelist
+          QueryStrings: [after]
 
   PreviewReleaseRequestPolicy:
     Condition: PreviewDeliveryEnabled
@@ -568,7 +588,7 @@ Resources:
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
             CachedMethods: [GET, HEAD]
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
-            OriginRequestPolicyId: !Ref AccountsRequestPolicy
+            OriginRequestPolicyId: !Ref EngineeringAgentConnectionRequestPolicy
             ResponseHeadersPolicyId: !Ref BrowserSecurity
             FunctionAssociations:
               - EventType: viewer-request

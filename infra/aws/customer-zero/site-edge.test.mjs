@@ -330,6 +330,8 @@ test("renewal ingress opens only the exact owner and Agent operations when enabl
   assert.equal(request(denied, viewer, token, "POST").statusCode, 404);
   assert.equal(request(open, viewer, url, "POST").statusCode, 401);
   assert.equal(request(open, viewer, url, "POST", "a.b.c").uri, url);
+  assert.equal(request(open, viewer, url, "GET").statusCode, 401);
+  assert.equal(request(open, viewer, url, "GET", "a.b.c").uri, url);
   assert.equal(request(open, viewer, connection, "DELETE").statusCode, 401);
   assert.equal(request(open, viewer, connection, "DELETE", "a.b.c").uri, connection);
   assert.equal(request(open, viewer, token, "POST").uri, token);
@@ -338,7 +340,7 @@ test("renewal ingress opens only the exact owner and Agent operations when enabl
     assert.equal(request(open, viewer, token, "POST", undefined, "paigecloud.tech", {},
       { [name]: { value: "synthetic-mixed-credential" } }).statusCode, 401);
   }
-  for (const [path, method] of [[url, "GET"], [connection, "POST"], [token, "DELETE"], [token + "/nested", "POST"],
+  for (const [path, method] of [[url, "PUT"], [connection, "GET"], [connection, "POST"], [token, "DELETE"], [token + "/nested", "POST"],
     [url + "/" + "-".repeat(36) + "/token", "POST"]]) {
     assert.equal(request(open, viewer, path, method).statusCode, 404);
   }
@@ -373,6 +375,8 @@ test("connection ingress uses the uncached protected Accounts origin and is off 
   assert.match(behavior, /TargetOriginId: accounts/);
   assert.match(behavior, /ViewerProtocolPolicy: https-only/);
   assert.match(behavior, /CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad/);
-  assert.match(behavior, /OriginRequestPolicyId: !Ref AccountsRequestPolicy/);
+  assert.match(behavior, /OriginRequestPolicyId: !Ref EngineeringAgentConnectionRequestPolicy/);
+  const policy = template.split("  EngineeringAgentConnectionRequestPolicy:\n")[1].split("  PreviewReleaseRequestPolicy:")[0];
+  assert.match(policy, /QueryStringBehavior: whitelist\n\s+QueryStrings: \[after\]/);
   assert.match(behavior, /FunctionARN: !GetAtt EngineeringAgentConnectionAccess.FunctionARN/);
 });

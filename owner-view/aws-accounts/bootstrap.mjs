@@ -94,6 +94,7 @@ const renewalPrivileges = `
       )
       AND NOT EXISTS (
         SELECT 1 FROM unnest(ARRAY[
+          'cloud_accounts.list_engineering_agent_connections(uuid, uuid, text, text, text, uuid)',
           'cloud_accounts.accept_engineering_agent_connection(uuid, uuid, text, text, text, uuid, text)',
           'cloud_accounts.revoke_engineering_agent_connection(uuid, uuid, text, text, text, uuid)',
           'cloud_accounts.read_engineering_agent_connection_key(uuid, text, text, text, uuid)',
@@ -111,16 +112,17 @@ const renewalPrivileges = `
           IS DISTINCT FROM false
       )`;
 
-export async function applyAgentRenewalMigration(grants, renewal, execute) {
+export async function applyAgentRenewalMigration(grants, renewal, directory, execute) {
   const grantsChecksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = '014'");
   if (grantsChecksum !== migrationParts(grants).hash) {
     throw new Error("Engineering Agent grants baseline differs from reviewed source");
   }
   const applied = await applyAdditiveMigration("016", renewal, execute);
+  const directoryApplied = await applyAdditiveMigration("017", directory, execute);
   const privilegeCheck = renewalPrivileges.replaceAll("current_user", "'paige_cloud_app'::name");
   const matches = await execute(`SELECT (true ${privilegeCheck})::text`);
   if (matches !== "true") throw new Error("Engineering Agent renewal privileges differ from reviewed source");
-  return applied;
+  return applied || directoryApplied;
 }
 
 async function bootstrap(mode) {
@@ -152,6 +154,9 @@ async function bootstrap(mode) {
     : null;
   const renewal = renewalOnly
     ? await readFile(new URL("../sql/cloud-accounts/016-engineering-agent-connections.sql", import.meta.url), "utf8")
+    : null;
+  const directory = renewalOnly
+    ? await readFile(new URL("../sql/cloud-accounts/017-engineering-agent-connection-directory.sql", import.meta.url), "utf8")
     : null;
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
@@ -197,7 +202,7 @@ async function bootstrap(mode) {
       }
     }
     if (renewalOnly) {
-      applied = await applyAgentRenewalMigration(engineeringAgentGrants, renewal, execute);
+      applied = await applyAgentRenewalMigration(engineeringAgentGrants, renewal, directory, execute);
     } else {
       applied = (engineeringAgentOnly
         ? await applyAdditiveMigration("014", engineeringAgentGrants, execute)
