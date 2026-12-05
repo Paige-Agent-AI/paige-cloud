@@ -1,4 +1,4 @@
-const cloudOrigin = "https://paigecloud.tech";
+export const cloudOrigin = "https://paigecloud.tech";
 const catalogSchema = "paige.cloud.environment-service-catalog.v1";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const slug = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -6,6 +6,9 @@ const credentialPattern = /^pcag_v1\.([a-f0-9-]{36})\.[A-Za-z0-9_-]{43}\.[A-Za-z
 
 const failureMessages = {
   credential_required: "A current Engineering Agent credential is required for this environment.",
+  connection_not_admitted: "This Agent connection is not currently admitted.",
+  invalid_renewal_response: "Cloud returned an invalid Agent credential.",
+  renewal_unavailable: "Could not renew the Cloud Agent credential.",
   access_denied: "Cloud denied this operation in the selected environment.",
   not_found: "This operation is unavailable in the selected environment.",
   rate_limited: "Cloud request limit reached. Try again later.",
@@ -47,10 +50,13 @@ function validCatalogServices(services) {
   return validRows && new Set(services.map(service => service.id)).size === services.length;
 }
 
+export function engineeringAgentCredentialId(credential) {
+  const format = typeof credential === "string" && credential.length === 132 && credentialPattern.exec(credential);
+  return format && uuid.test(format[1]) ? format[1] : null;
+}
+
 export function createPaigeCloudClient({ engineeringAgentCredential, fetch: transport = globalThis.fetch } = {}) {
-  const format = typeof engineeringAgentCredential === "string" && engineeringAgentCredential.length === 132 &&
-    credentialPattern.exec(engineeringAgentCredential);
-  if (!format || !uuid.test(format[1])) {
+  if (!engineeringAgentCredentialId(engineeringAgentCredential)) {
     throw new PaigeCloudError("credential_required");
   }
   if (typeof transport !== "function") throw new TypeError("A Fetch-compatible transport is required.");
