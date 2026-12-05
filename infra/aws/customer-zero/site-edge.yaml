@@ -37,6 +37,11 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['false', 'true']
+  EngineeringAgentRenewalEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+    Description: Enable renewable Agent routes after managed admission and the Accounts runtime qualify.
 
 Conditions:
   RouteGovernedAccess: !Equals [!Ref SiteAccessMode, route-governed]
@@ -252,6 +257,63 @@ Resources:
           }
           return fault(404, 'Not Found', 'not_found', request, isApi,
             'Page not found', 'Check the address or return to the PAIGE Cloud website.');
+        }
+
+  EngineeringAgentConnectionAccess:
+    Type: AWS::CloudFront::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Route renewable Agent connections to the existing Accounts origin without expanding the main viewer function.
+        must: Fail closed when inactive, keep credentials out of cache, and defer authentication and authority to Accounts.
+    Properties:
+      Name: !Sub '${AWS::StackName}-agent-connections'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Gate the scoped Agent connection and renewal routes
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        var uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+        var slug = '[a-z0-9][a-z0-9-]{0,47}';
+        var scope = '^/api/cloud/v1/organizations/' + uuid + '/projects/' + slug +
+          '/applications/' + slug + '/environments/' + slug;
+        var route = new RegExp(scope + '/engineering-agent-connections(?:/(' + uuid + ')(/token)?)?$');
+
+        function fault(request, status, description, error) {
+          var result = { statusCode: status, statusDescription: description, headers: {
+            'content-type': { value: 'application/json; charset=utf-8' },
+            'cache-control': { value: 'no-store' },
+            'x-content-type-options': { value: 'nosniff' }
+          }};
+          if (request.method !== 'HEAD') result.body = '{"error":"' + error + '"}';
+          return result;
+        }
+
+        function handler(event) {
+          var request = event.request;
+          if ('${PublicCertificateArn}' !== '' && request.headers.host.value !== 'paigecloud.tech') {
+            return fault(request, 403, 'Forbidden', 'canonical_host_required');
+          }
+          if ('${SiteAccessMode}' !== 'route-governed' && event.viewer.ip !== '${EvaluatorIp}') {
+            return fault(request, 403, 'Forbidden', 'evaluator_network_required');
+          }
+          var connection = request.uri.match(route);
+          if ('${EngineeringAgentRenewalEnabled}' !== 'true' || !connection) {
+            return fault(request, 404, 'Not Found', 'not_found');
+          }
+          var exchange = connection[2];
+          if (request.method !== (connection[1] && !exchange ? 'DELETE' : 'POST')) {
+            return fault(request, 404, 'Not Found', 'not_found');
+          }
+          var cookies = request.cookies || {};
+          var session = cookies['__Host-paige_cloud_session'];
+          var invalidCredential = exchange ? Object.keys(cookies).length || request.headers.origin :
+            !session || typeof session.value !== 'string' || session.value.length > 3800 ||
+            !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(session.value);
+          if (invalidCredential || request.headers['x-paige-engineering-agent'] || request.headers['x-paige-preview-assertion']) {
+            return fault(request, 401, 'Unauthorized', 'sign_in_required');
+          }
+          request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
+          return request;
         }
 
   AccountsRequestPolicy:
@@ -500,6 +562,17 @@ Resources:
                 - EventType: viewer-request
                   FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
             - !Ref AWS::NoValue
+          - PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/*/engineering-agent-connections*
+            TargetOriginId: accounts
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: !Ref AccountsRequestPolicy
+            ResponseHeadersPolicyId: !Ref BrowserSecurity
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt EngineeringAgentConnectionAccess.FunctionARN
           - PathPattern: /api/cloud/v1/*
             TargetOriginId: accounts
             ViewerProtocolPolicy: https-only

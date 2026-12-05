@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyAgentBindingTransitionBaseline } from "./bootstrap.mjs";
+import { applyAgentRenewalMigration, verifyAgentBindingTransitionBaseline } from "./bootstrap.mjs";
 
 const migration = "BEGIN; SELECT 1; COMMIT;\n";
 const exactChecksum = createHash("sha256").update(migration).digest("hex");
@@ -42,4 +42,53 @@ test("Agent bootstrap verifies the exact 011 receipt and both catalog objects wh
     /catalog differs/);
   await assert.rejects(verifyAgentBindingTransitionBaseline(migration, observations("stale", "present")),
     /migration differs/);
+});
+
+test("renewal installs only with the reviewed grant baseline and verifies both permission boundaries", async () => {
+  const renewal = "BEGIN; SELECT 2; COMMIT;\n";
+  const renewalChecksum = createHash("sha256").update(renewal).digest("hex");
+  let ledger;
+  let writes = 0;
+  let correctPrivileges = true;
+  const execute = async (sql, params) => {
+    if (sql.endsWith("WHERE version = '014'")) return exactChecksum;
+    if (sql.startsWith("SELECT checksum")) {
+      assert.deepEqual(params, { version: "016" });
+      return ledger;
+    }
+    if (sql.startsWith("DO $cloud_ddl$ BEGIN")) {
+      assert.match(sql, /SELECT 2;/);
+      writes++;
+      return;
+    }
+    if (sql.startsWith("INSERT INTO cloud_account_migrations.applied")) {
+      assert.deepEqual(params, { version: "016", checksum: renewalChecksum });
+      ledger = params.checksum;
+      return;
+    }
+    assert.match(sql, /has_table_privilege\('paige_cloud_app'::name,/);
+    assert.match(sql, /engineering_agent_admissions/);
+    assert.match(sql, /has_function_privilege\('paige_cloud_app'::name,/);
+    assert.match(sql, /renew_engineering_agent\(/);
+    assert.match(sql, /project_engineering_agent_admission\(/);
+    assert.match(sql, /IS DISTINCT FROM true/);
+    assert.match(sql, /IS DISTINCT FROM false/);
+    return String(correctPrivileges);
+  };
+  assert.equal(await applyAgentRenewalMigration(migration, renewal, execute), true);
+  assert.equal(await applyAgentRenewalMigration(migration, renewal, execute), false);
+  correctPrivileges = false;
+  await assert.rejects(applyAgentRenewalMigration(migration, renewal, execute), /privileges differ/);
+  ledger = "unreviewed";
+  await assert.rejects(applyAgentRenewalMigration(migration, renewal, execute), /migration differs/);
+  assert.equal(writes, 1);
+});
+
+test("renewal refuses to install or query new objects without the exact 014 receipt", async () => {
+  for (const receipt of [undefined, "unreviewed"]) {
+    await assert.rejects(applyAgentRenewalMigration(migration, migration, async (sql) => {
+      assert.match(sql, /applied WHERE version = '014'$/);
+      return receipt;
+    }), /grants baseline differs/);
+  }
 });
