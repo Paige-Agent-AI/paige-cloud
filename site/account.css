@@ -1368,6 +1368,27 @@
 .access-workbench-table th { font-size: 0.78rem; }
 .access-workbench-table button { min-block-size: 2.75rem; max-inline-size: 100%; text-align: start; white-space: normal; }
 .access-workbench-table button[aria-pressed="true"] { border-color: var(--orb-gold); color: var(--orb-gold); }
+.agent-grants { grid-column: 1 / -1; }
+.agent-grant-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.agent-grants button { min-block-size: 2.75rem; }
+.agent-grants [role="status"]:not(:empty), .agent-grant-handoff:not(:empty) { margin-block: 0.55rem; }
+.agent-grant-handoff code { display: block; overflow-wrap: anywhere; }
+.agent-grant-handoff .agent-grant-actions { margin-block: 0.55rem; }
+.agent-credential-field:not([hidden]) { inline-size: 100%; box-sizing: border-box; }
+.agent-grant-list { margin: 0.55rem 0 0; padding: 0; list-style: none; }
+.agent-grant-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.3rem 0.75rem;
+  border-block-start: 1px solid var(--line);
+  padding-block: 0.4rem;
+}
+.agent-grant-id code { overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .agent-grant-list li { grid-template-columns: minmax(0, 1fr) auto; }
+  .agent-grant-id { grid-column: 1 / -1; }
+}
 .developer-select { display: flex; align-items: center; flex-wrap: wrap; gap: 0.45rem; margin-block-end: 0.7rem; font-weight: 650; }
 .developer-select select {
   max-inline-size: 100%;
