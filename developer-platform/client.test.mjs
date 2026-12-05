@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { createAccountHandler } from "../owner-view/aws-accounts/handler.mjs";
 import { createEngineeringAgentAccess } from "../owner-view/aws-accounts/engineering-agent.mjs";
 import { createPaigeCloudClient } from "./client.mjs";
@@ -125,6 +127,39 @@ test("validates exact paths, response identity and version, and keeps network er
     fetch: async () => { throw new Error(sampleCredential); } });
   await assert.rejects(failure.readServiceCatalog(scope), error => error.code === "service_unavailable" &&
     !error.message.includes(sampleCredential) && !error.cause);
+});
+
+
+test("SDK, CLI and Console reject malformed and duplicate service rows", async () => {
+  const service = {
+    id: "cloud.workspace", family: "build-deploy", name: "Engineering workspaces",
+    entitlement: { state: "unknown" }, operationalAvailability: { state: "unverified" },
+    recordEvidence: { state: "unknown" }
+  };
+  const browserSource = readFileSync(new URL("../site/account.js", import.meta.url), "utf8");
+  const browserGuard = browserSource.match(/^function validCatalogServices\(services\) \{[\s\S]*?^\}/m);
+  assert.ok(browserGuard, "Console service catalog validator");
+  const acceptsConsoleServices = runInNewContext("(" + browserGuard[0] + ")");
+
+  assert.equal(acceptsConsoleServices([service]), true);
+  assert.equal(acceptsConsoleServices([]), true);
+  for (const services of [
+    [null],
+    [{ ...service, name: " " }],
+    [{ ...service, entitlement: null }],
+    [{ ...service, operationalAvailability: {} }],
+    [{ ...service, recordEvidence: { state: "recorded", source: "repository.binding.read", recordedAt: "invalid" } }],
+    [service, { ...service }]
+  ]) {
+    const fetch = async () => Response.json({ ...catalog, services });
+    const client = createPaigeCloudClient({ engineeringAgentCredential: sampleCredential, fetch });
+    await assert.rejects(client.readServiceCatalog(scope), { code: "invalid_response" });
+    const cli = fakeCli([sampleCredential], fetch);
+    assert.equal(await runPaigeCloudCli(["services", "list", ...scopeArgs], cli.io), 1);
+    assert.equal(cli.output().out, "");
+    assert.match(cli.output().err, /unverified service catalog evidence/);
+    assert.equal(acceptsConsoleServices(services), false);
+  }
 });
 
 test("CLI entry point runs, and invalid inputs never reach the service", async () => {

@@ -2510,6 +2510,18 @@ if (catalogReady) {
   });
 }
 
+function validCatalogServices(services) {
+  if (!Array.isArray(services)) return false;
+  const hasText = value => typeof value === "string" && value.trim().length > 0;
+  const validRows = services.every(service => hasText(service?.id) && hasText(service.family) &&
+    hasText(service.name) && hasText(service.entitlement?.state) &&
+    hasText(service.operationalAvailability?.state) && hasText(service.recordEvidence?.state) &&
+    (service.recordEvidence.state !== "recorded" ||
+      (hasText(service.recordEvidence.source) && typeof service.recordEvidence.recordedAt === "string" &&
+        Number.isFinite(Date.parse(service.recordEvidence.recordedAt)))));
+  return validRows && new Set(services.map(service => service.id)).size === services.length;
+}
+
 function renderDeveloperCatalog(result) {
   const item = commandElement("li", "developer-catalog");
   const operations = commandElement("label", "developer-select", "Operation");
@@ -2553,7 +2565,7 @@ function renderDeveloperCatalog(result) {
         waiting: "Reading this environment…", signIn: "Sign in again to read the catalog.",
         retry: "Could not read the catalog. Try again.",
         render(status, catalog) {
-          if (catalog.catalogVersion !== 1 || !Array.isArray(catalog.services)) {
+          if (catalog.catalogVersion !== 1 || !validCatalogServices(catalog.services)) {
             throw new Error("Unexpected service catalog");
           }
           const count = catalog.services.length;
