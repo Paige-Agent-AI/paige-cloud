@@ -7,7 +7,7 @@ const profile = find('[data-account-form="profile"]');
 const workspace = find("[data-workspace]");
 const links = find("[data-account-links]");
 const publicReturn = new URLSearchParams(location.search).get("from");
-const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-sign-in"]);
+const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-sign-in", "integrations"]);
 const entrySource = publicEntryControls.has(publicReturn) ? publicReturn : "";
 const accountRoute = path => entrySource ? path + "?from=" + entrySource : path;
 const homeLink = find("[data-account-home]");
@@ -210,7 +210,7 @@ credentials?.addEventListener("submit", event => {
         advance("/sign-in", values.email, "Password reset. Sign in with your new password.");
         break;
       case "/sign-in":
-        location.replace("/mission-control");
+        location.replace(entrySource === "integrations" ? "/mission-control#developer" : "/mission-control");
         break;
     }
   }, isCurrent);
@@ -561,7 +561,7 @@ function addEngineeringGrantControls(section, scope) {
   status.setAttribute("role", "status");
   issue.hidden = true;
   actions.append(refresh, issue);
-  section.append(commandElement("p", "", "Authorize a one-hour, read-only connection to this environment’s service catalog."),
+  section.append(commandElement("p", "", "View and manage Agent access for this environment."),
     actions, status, handoff, records);
 
   function forgetCredential() {
@@ -677,7 +677,15 @@ function addEngineeringGrantControls(section, scope) {
     if (shownGrant && !grants.some(grant => grant.id === shownGrant && grant.revokedAt === null)) forgetCredential();
     const pending = pendingEngineeringGrants.get(grantsPath);
     const recorded = grants.find(grant => grant.id === pending);
-    ready = true;
+    const canIssue = result.canIssue !== false;
+    ready = canIssue;
+    issue.hidden = !canIssue;
+    refresh.textContent = "Refresh access";
+    if (!canIssue) {
+      pendingEngineeringGrants.delete(grantsPath);
+      if (status.textContent === "Checking Agent access…") status.textContent = "New Agent connections require qualified admission.";
+      return;
+    }
     if (pending && !recorded) {
       status.textContent = "The previous request is unconfirmed. Connect to retry the same request.";
     } else if (recorded?.revokedAt === null && Date.parse(recorded.expiresAt) > Date.now()) {
@@ -686,8 +694,6 @@ function addEngineeringGrantControls(section, scope) {
     } else if (recorded) {
       pendingEngineeringGrants.delete(grantsPath);
     }
-    issue.hidden = false;
-    refresh.textContent = "Refresh access";
   }
 
   async function changeAccess(action, retry) {
@@ -707,7 +713,9 @@ function addEngineeringGrantControls(section, scope) {
       ready = false;
       records.replaceChildren();
       if ([401, 403, 404].includes(error.status)) forgetCredential();
+      if (error.code === "agent_admission_required") issue.hidden = true;
       status.textContent = error.status === 401 ? "Sign in again to manage Agent access."
+        : error.code === "agent_admission_required" ? "New Agent connections require qualified admission."
         : [403, 404].includes(error.status) ? "Agent access is unavailable in this environment."
         : error.status === 429 ? "Too many connection requests. Wait, then refresh access."
         : completed ? "Refresh access to update the grant list." : retry;

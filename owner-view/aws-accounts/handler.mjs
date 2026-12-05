@@ -373,12 +373,13 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (method === "GET") {
       const agents = await records.listEngineeringAgents(actor, scope);
       if (agents === null) throw new RequestError(404, "not_found");
-      return reply(200, { agents });
+      return reply(200, { agents, canIssue: !publicAccounts });
     }
     if (method === "DELETE") {
       if (!await records.revokeEngineeringAgent(actor, scope, grantId)) throw new RequestError(404, "not_found");
       return reply(204);
     }
+    if (publicAccounts) throw new RequestError(403, "agent_admission_required");
     const { id } = readJson(event, ["id"], 256);
     if (typeof id !== "string" || !engineeringAgentId.test(id) || id === actor) throw new RequestError(400, "invalid_grant");
     const { token, digest } = engineeringAgentAccess.issue(id);
@@ -446,7 +447,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (path === developerCapabilitiesPath) {
       if (method !== "GET") throw new RequestError(404, "not_found");
       await requireAccount(event);
-      return reply(200, developerCapabilities(workloadObservation, Boolean(privatePreviewRelease), Boolean(engineeringAgentAccess)));
+      return reply(200, developerCapabilities(workloadObservation, Boolean(privatePreviewRelease),
+        Boolean(engineeringAgentAccess), Boolean(engineeringAgentAccess) && !publicAccounts));
     }
     if (method === "GET" && path === "/mission-control" && consoleHtml) {
       try {
