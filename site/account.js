@@ -350,7 +350,7 @@ const commercialFamilies = new Map([
   ["service-operations", ["Operations", "Reliability, recovery and cost evidence.", ["observability", "recovery", "backups", "usage"]]]
 ]);
 const commercialDestinations = new Map(missionCatalog.flat().map(row => [row[0], row]));
-const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability"]);
+const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", "storage"]);
 let commercial;
 let commercialAccount;
 
@@ -480,7 +480,7 @@ function showCommercialNavigation(view, scope) {
   else commercial.headquarters.removeAttribute("aria-current");
   for (const { route, routes, menu } of commercial.families) menu.open = current === route || routes.includes(current);
 }
-function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, signIn, retry, render}) {
+function addScopedWorkbenchCheck(item, scope, {label, path, method = "GET", schema, waiting, signIn, retry, render}) {
   const base = "/api/cloud/v1/organizations/" + encodeURIComponent(scope.organization) +
     "/projects/" + encodeURIComponent(scope.project) + "/applications/" + encodeURIComponent(scope.application) +
     "/environments/" + encodeURIComponent(scope.environment);
@@ -495,7 +495,7 @@ function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, sig
     button.setAttribute("aria-disabled", "true");
     status.textContent = waiting;
     try {
-      const result = await requestJson(base + path, "GET");
+      const result = await requestJson(base + path, method);
       if (!current()) return;
       if (result?.schema !== schema || !Object.entries(scope).every(([key, value]) => result.scope?.[key] === value)) {
         throw new Error("Unexpected service scope");
@@ -504,8 +504,9 @@ function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, sig
     } catch (error) {
       if (!current()) return;
       status.textContent = error.status === 401 ? signIn
-        : error.status === 404 ? "Service evidence is unavailable in this environment."
+        : [403, 404].includes(error.status) ? "Service evidence is unavailable in this environment."
         : error.status === 409 ? "The serving release changed. Check again."
+        : error.status === 429 ? "Request limit reached. Try again later."
         : retry;
     } finally {
       if (current()) button.removeAttribute("aria-disabled");
@@ -519,6 +520,29 @@ function workbenchCheckTime(value) {
   const time = commandElement("time", "", new Date(value).toLocaleString());
   time.dateTime = value;
   return time;
+}
+
+function addStorageDependencyCheck(section, scope) {
+  addScopedWorkbenchCheck(section, scope, {
+    label: "Check workload storage", path: "/inspection", method: "POST", schema: "paige.cloud.workload.inspect.v1",
+    waiting: "Checking the serving workload…", signIn: "Sign in again to check workload storage.",
+    retry: "Could not verify workload storage. Try again.",
+    render(status, observation) {
+      const time = workbenchCheckTime(observation.observedAt);
+      if (!time || observation.compute?.dependency !== "versioned_object" ||
+          observation.evidence?.source !== "runtime_backend_read" ||
+          typeof observation.evidence.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(observation.evidence.sha256)) {
+        throw new Error("Unexpected workload storage evidence");
+      }
+      if (observation.state === "healthy") {
+        status.replaceChildren("The running workload read its registered object version at ", time, ".");
+      } else if (observation.state === "unavailable") {
+        status.replaceChildren("The running workload could not verify its registered object at ", time, ".");
+      } else {
+        throw new Error("Unexpected workload storage state");
+      }
+    }
+  });
 }
 
 function addScopedServiceRecordCheck(item, serviceId, scope) {
@@ -1093,7 +1117,7 @@ function readCompanyRoute(hash) {
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
-const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "overview", ...commercialFamilies.keys()];
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "storage", "overview", ...commercialFamilies.keys()];
 
 function companyReturn(hash, allowDeveloper = false) {
   const scope = typeof hash === "string" && readCompanyRoute(hash);
@@ -1121,7 +1145,7 @@ function projectWorkspaceRoute() {
     ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
     : ["repositories", "deployments", "infrastructure"];
   if (configurationWorkbenchReady) scopedSections.push("configuration");
-  if (serviceWorkbenchReady) scopedSections.push("observability");
+  if (serviceWorkbenchReady) scopedSections.push("observability", "storage");
   if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
   if (commercialReady) scopedSections.push("overview", ...commercialFamilies.keys());
   if (!recognized || (registeredTarget && (!scopedSections.includes(section) ||
@@ -2600,7 +2624,9 @@ function showServiceView(route, organization, project, selection) {
   const unavailable = unavailablePages.get(route);
   panel.hidden = !unavailable && !family;
   const companySecurity = serviceWorkbenchReady && route === "security" && project;
-  message.textContent = companySecurity ? "Application and environment access management is unavailable in this workspace." : unavailable ?? "";
+  const companyStorage = serviceWorkbenchReady && commercialReady && route === "storage" && project;
+  message.textContent = companyStorage ? "Inspect storage evidence for a registered workload."
+    : companySecurity ? "Application and environment access management is unavailable in this workspace." : unavailable ?? "";
   if (!serviceWorkbenchReady) return;
   const heading = panel.querySelector("h2");
   const description = panel.querySelector(".service-workbench");
@@ -2616,6 +2642,10 @@ function showServiceView(route, organization, project, selection) {
     scope.append(commandElement("dt", "", project ? "Company workspace" : "Organization"),
       commandElement("dd", "", project?.name ?? organization.name),
       commandElement("dt", "", "Your access"), commandElement("dd", "", project?.role ?? organization.role));
+    if (companyStorage && selection?.environment) {
+      scope.append(commandElement("dt", "", "Environment"),
+        commandElement("dd", "", `${selection.application.name} / ${selection.environment}`));
+    }
     body.append(scope);
   }
   const grid = commandElement("div", "access-workbench-grid");
@@ -2623,6 +2653,21 @@ function showServiceView(route, organization, project, selection) {
     const section = commandElement("section", "access-workbench-panel");
     section.append(commandElement("h3", "", title), commandElement("p", "", detail));
     grid.append(section);
+  }
+  if (companyStorage) {
+    const evidence = commandElement("section", "access-workbench-panel");
+    evidence.append(commandElement("h3", "", "Running workload storage"));
+    if (selection?.environment && selection.application.inspectionEnvironment === selection.environment) {
+      addStorageDependencyCheck(evidence, { organization: organization.id, project: project.id,
+        application: selection.application.id, environment: selection.environment });
+    } else if (selection?.environment) {
+      evidence.append(commandElement("p", "", "No workload storage check is bound to this environment."));
+    } else {
+      const environments = commandElement("a", "mission-link", "Choose a registered environment");
+      environments.href = projectWorkspaceHash(organization.id, project.id, "environments");
+      evidence.append(environments);
+    }
+    grid.prepend(evidence);
   }
   const [destination, text] = companySecurity ? ["organization", "Open organization access"] : design.destination;
   const link = commandElement("a", "mission-link service-next", text);
@@ -4636,6 +4681,9 @@ function registryWorkbenchItem(records, project, scope, renderApplication, prefe
       if (environmentEditor) toolbar.append(openEditor("Add environment", environmentEditor));
       operational.append(record);
       inspectorBody.append(operational);
+      if (serviceWorkbenchReady && commercialReady && environment && selected.inspectionEnvironment === environment) {
+        inspectorBody.append(link("Open object storage", "storage", selected, environment));
+      }
     }
   };
 
@@ -5052,7 +5100,8 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         rememberCommercialRoute(focused);
         settleCommercialRestore(true);
       }
-      if (commercialReady && commercialFamilies.has(focused.section)) {
+      if (commercialReady && (commercialFamilies.has(focused.section) ||
+          (serviceWorkbenchReady && focused.section === "storage"))) {
         let selection;
         if (focused.registeredTarget) {
           const apps = await readRegistryList(path + "/" + encodeURIComponent(project.id) + "/applications");
