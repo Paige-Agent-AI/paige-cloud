@@ -46,7 +46,7 @@ Both clients call the same registered environment's HTTPS `GET /services` operat
 
 From the reviewed checkout, install the locked dependencies with `npm --prefix developer-platform/mcp ci --omit=dev --ignore-scripts`. Configure the MCP host to launch Node.js with the absolute path to `developer-platform/mcp/stdio.mjs`.
 
-Supply the four scope variables used above and `PAIGE_CLOUD_AGENT_CREDENTIAL` through the host's protected environment injection. Use a distinct process per authorized environment. The host can call `read_service_catalog` with empty arguments. The tool uses the same SDK and Accounts operation, rechecks current authority on every call, and returns the catalog with its original availability and entitlement fields.
+Supply the four scope variables used above. For a renewable connection, configure `PAIGE_CLOUD_CONNECTION_ID` and `PAIGE_CLOUD_KEY_FILE` after the environment owner approves the descriptor and Cloud admits the connection. The host renews independently with the same key after expiry or restart. For an existing temporary grant, supply `PAIGE_CLOUD_AGENT_CREDENTIAL` alone through the host's protected environment injection. Use a distinct process per authorized environment. The host can call `read_service_catalog` with empty arguments. The tool uses the same SDK and Accounts operation, rechecks current authority on every call, and returns the catalog with its original availability and entitlement fields.
 
 Run this transport in a supported customer-controlled process or CI host. It runs on standard input and output. Hosted HTTP MCP and its client authentication require separate qualification.
 
