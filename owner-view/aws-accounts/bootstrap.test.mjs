@@ -51,7 +51,9 @@ test("renewal installs only with the reviewed grant baseline and verifies both p
   const directoryChecksum = createHash("sha256").update(directory).digest("hex");
   const scopedAdmission = "BEGIN; SELECT 4; COMMIT;\n";
   const scopedChecksum = createHash("sha256").update(scopedAdmission).digest("hex");
-  const checksums = { "016": renewalChecksum, "017": directoryChecksum, "018": scopedChecksum };
+  const admissionReceipt = "BEGIN; SELECT 5; COMMIT;\n";
+  const receiptChecksum = createHash("sha256").update(admissionReceipt).digest("hex");
+  const checksums = { "016": renewalChecksum, "017": directoryChecksum, "018": scopedChecksum, "019": receiptChecksum };
   const ledger = new Map();
   let writes = 0;
   let correctPrivileges = true;
@@ -62,7 +64,7 @@ test("renewal installs only with the reviewed grant baseline and verifies both p
       return ledger.get(params.version);
     }
     if (sql.startsWith("DO $cloud_ddl$ BEGIN")) {
-      assert.match(sql, /SELECT [234];/);
+      assert.match(sql, /SELECT [2345];/);
       writes++;
       return;
     }
@@ -79,22 +81,23 @@ test("renewal installs only with the reviewed grant baseline and verifies both p
     assert.match(sql, /list_engineering_agent_connections\(/);
     assert.match(sql, /project_engineering_agent_admission\(/);
     assert.match(sql, /project_scoped_engineering_agent_admission\(/);
+    assert.match(sql, /has_engineering_agent_admission_receipt\(/);
     assert.match(sql, /IS DISTINCT FROM true/);
     assert.match(sql, /IS DISTINCT FROM false/);
     return String(correctPrivileges);
   };
-  assert.equal(await applyAgentRenewalMigration(migration, renewal, directory, scopedAdmission, execute), true);
-  assert.equal(await applyAgentRenewalMigration(migration, renewal, directory, scopedAdmission, execute), false);
+  assert.equal(await applyAgentRenewalMigration(migration, renewal, directory, scopedAdmission, admissionReceipt, execute), true);
+  assert.equal(await applyAgentRenewalMigration(migration, renewal, directory, scopedAdmission, admissionReceipt, execute), false);
   correctPrivileges = false;
-  await assert.rejects(applyAgentRenewalMigration(migration, renewal, directory, scopedAdmission, execute), /privileges differ/);
-  ledger.set("018", "unreviewed");
-  await assert.rejects(applyAgentRenewalMigration(migration, renewal, directory, scopedAdmission, execute), /migration differs/);
-  assert.equal(writes, 3);
+  await assert.rejects(applyAgentRenewalMigration(migration, renewal, directory, scopedAdmission, admissionReceipt, execute), /privileges differ/);
+  ledger.set("019", "unreviewed");
+  await assert.rejects(applyAgentRenewalMigration(migration, renewal, directory, scopedAdmission, admissionReceipt, execute), /migration differs/);
+  assert.equal(writes, 4);
 });
 
 test("renewal refuses to install or query new objects without the exact 014 receipt", async () => {
   for (const receipt of [undefined, "unreviewed"]) {
-    await assert.rejects(applyAgentRenewalMigration(migration, migration, migration, migration, async (sql) => {
+    await assert.rejects(applyAgentRenewalMigration(migration, migration, migration, migration, migration, async (sql) => {
       assert.match(sql, /applied WHERE version = '014'$/);
       return receipt;
     }), /grants baseline differs/);

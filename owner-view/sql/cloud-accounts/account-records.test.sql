@@ -20,6 +20,7 @@ DECLARE
   internal_agent_doctrine regprocedure := 'cloud_accounts.project_engineering_agent_doctrine(bigint, text)'::regprocedure;
   internal_agent_admission regprocedure := 'cloud_accounts.project_engineering_agent_admission(uuid, bigint, bigint, text, uuid, timestamptz)'::regprocedure;
   internal_agent_scoped_admission regprocedure := 'cloud_accounts.project_scoped_engineering_agent_admission(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)'::regprocedure;
+  internal_agent_admission_receipt regprocedure := 'cloud_accounts.has_engineering_agent_admission_receipt(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)'::regprocedure;
 BEGIN
   IF EXISTS (
     SELECT 1
@@ -31,7 +32,8 @@ BEGIN
            OR has_function_privilege('untrusted_account_test', proc.oid, 'EXECUTE')
            OR has_function_privilege('paige_cloud_account_runtime', proc.oid, 'EXECUTE') <>
              (proc.oid NOT IN (internal_configuration, operator_binding, internal_agent_sponsor, internal_agent_revocation,
-                               internal_agent_doctrine, internal_agent_admission, internal_agent_scoped_admission)))
+                               internal_agent_doctrine, internal_agent_admission, internal_agent_scoped_admission,
+                               internal_agent_admission_receipt)))
   ) THEN
     RAISE EXCEPTION 'unexpected execution authority or function search path';
   END IF;

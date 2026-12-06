@@ -6,6 +6,9 @@ GRANT USAGE ON SCHEMA cloud_accounts TO paige_cloud_projection_fixture;
 GRANT EXECUTE ON FUNCTION cloud_accounts.project_scoped_engineering_agent_admission(
   uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz
 ) TO paige_cloud_projection_fixture;
+GRANT EXECUTE ON FUNCTION cloud_accounts.has_engineering_agent_admission_receipt(
+  uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz
+) TO paige_cloud_projection_fixture;
 
 SELECT set_config('paige.publisher.owner', cloud_accounts.record_verified_identity(
   'publisher-test', 'owner', 'publisher-owner@example.test')::text, true);
@@ -38,6 +41,35 @@ BEGIN
     RAISE EXCEPTION 'Restricted publisher can bypass scoped projection';
   END IF;
 
+  IF cloud_accounts.has_engineering_agent_admission_receipt(
+    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), evidence, expiry
+  ) THEN RAISE EXCEPTION 'An unpublished payload returned a receipt'; END IF;
+
+  IF NOT cloud_accounts.project_scoped_engineering_agent_admission(
+    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), evidence, expiry
+  ) OR NOT cloud_accounts.project_scoped_engineering_agent_admission(
+    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), evidence, expiry
+  ) OR cloud_accounts.project_scoped_engineering_agent_admission(
+    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), evidence, expiry + interval '1 second'
+  ) THEN RAISE EXCEPTION 'Exact admission replay or conflict behavior changed'; END IF;
+
+  IF NOT cloud_accounts.has_engineering_agent_admission_receipt(
+    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), evidence, expiry
+  ) OR cloud_accounts.has_engineering_agent_admission_receipt(
+    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), evidence, NULL
+  ) OR cloud_accounts.has_engineering_agent_admission_receipt(
+    connection, org, 'workspace', 'app', 'development', actor, key, 2, 1, repeat('1', 64), evidence, expiry
+  ) OR cloud_accounts.has_engineering_agent_admission_receipt(
+    connection, org, 'workspace', 'app', 'development', actor, key, 1, 2, repeat('1', 64), evidence, expiry
+  ) OR cloud_accounts.has_engineering_agent_admission_receipt(
+    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('2', 64), evidence, expiry
+  ) OR cloud_accounts.has_engineering_agent_admission_receipt(
+    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), gen_random_uuid(), expiry
+  ) THEN RAISE EXCEPTION 'Admission receipt was not bound to the exact decision payload'; END IF;
+
+  PERFORM set_config('paige.publisher.evidence', evidence::text, true);
+  PERFORM set_config('paige.publisher.expiry', expiry::text, true);
+
   FOR target IN SELECT * FROM (VALUES
     (gen_random_uuid(), 'workspace', 'app', 'development', actor, key),
     (org, 'foreign', 'app', 'development', actor, key),
@@ -51,16 +83,11 @@ BEGIN
     IF cloud_accounts.project_scoped_engineering_agent_admission(
       connection, target.org, target.project, target.app, target.environment, target.actor, target.key,
       1, 1, repeat('1', 64), evidence, expiry
-    ) IS DISTINCT FROM false THEN RAISE EXCEPTION 'Wrong connection binding reached the projection'; END IF;
+    ) IS DISTINCT FROM false OR cloud_accounts.has_engineering_agent_admission_receipt(
+      connection, target.org, target.project, target.app, target.environment, target.actor, target.key,
+      1, 1, repeat('1', 64), evidence, expiry
+    ) IS DISTINCT FROM false THEN RAISE EXCEPTION 'Wrong connection binding reached the projection or receipt'; END IF;
   END LOOP;
-
-  IF NOT cloud_accounts.project_scoped_engineering_agent_admission(
-    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), evidence, expiry
-  ) OR NOT cloud_accounts.project_scoped_engineering_agent_admission(
-    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), evidence, expiry
-  ) OR cloud_accounts.project_scoped_engineering_agent_admission(
-    connection, org, 'workspace', 'app', 'development', actor, key, 1, 1, repeat('1', 64), evidence, expiry + interval '1 second'
-  ) THEN RAISE EXCEPTION 'Exact admission replay or conflict behavior changed'; END IF;
 END
 $$;
 
@@ -72,7 +99,9 @@ DECLARE
 BEGIN
   IF has_function_privilege(current_user,
     'cloud_accounts.project_scoped_engineering_agent_admission(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)',
-    'EXECUTE') THEN RAISE EXCEPTION 'Accounts runtime can write its own scoped decision'; END IF;
+    'EXECUTE') OR has_function_privilege(current_user,
+    'cloud_accounts.has_engineering_agent_admission_receipt(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)',
+    'EXECUTE') THEN RAISE EXCEPTION 'Accounts runtime can access restricted decision publication'; END IF;
 
   IF cloud_accounts.renew_engineering_agent(org, 'workspace', 'app', 'development',
     '90000000-0000-4000-8000-000000000301', repeat('A', 43), gen_random_uuid(),
@@ -95,6 +124,13 @@ BEGIN
   ) OR NOT cloud_accounts.project_scoped_engineering_agent_admission(
     connection, org, 'workspace', 'app', 'development', actor, repeat('A', 43), 2, 1, repeat('1', 64), evidence, NULL
   ) THEN RAISE EXCEPTION 'Scoped withdrawal was accepted for the wrong target or denied for the correct target'; END IF;
+
+  IF NOT cloud_accounts.has_engineering_agent_admission_receipt(
+    connection, org, 'workspace', 'app', 'development', actor, repeat('A', 43), 2, 1, repeat('1', 64), evidence, NULL
+  ) OR NOT cloud_accounts.has_engineering_agent_admission_receipt(
+    connection, org, 'workspace', 'app', 'development', actor, repeat('A', 43), 1, 1, repeat('1', 64),
+    current_setting('paige.publisher.evidence')::uuid, current_setting('paige.publisher.expiry')::timestamptz
+  ) THEN RAISE EXCEPTION 'Historical receipts must survive a later withdrawal'; END IF;
 END
 $$;
 
