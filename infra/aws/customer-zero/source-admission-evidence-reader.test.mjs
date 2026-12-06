@@ -144,7 +144,10 @@ test("an approval withdrawn during provider collection cannot issue an observati
 });
 
 test("a ruleset observation requires a real provider revision and holds when it changes", async () => {
-  for (const updated_at of [undefined, null, "", "2026-12-01", "2026-13-01T13:03:23Z"]) {
+  for (const updated_at of [
+    undefined, null, "", "2026-12-01", "2026-13-01T13:03:23Z",
+    "2026-02-30T13:03:23Z", "2026-02-29T13:03:23Z", "2026-04-31T13:03:23Z", "2026-12-01T24:00:00Z",
+  ]) {
     await assert.rejects(fixture({ governed: (_, value) => ({ ...value, updated_at }) }).observe(event),
       /ruleset revision is unavailable/);
   }
@@ -153,4 +156,6 @@ test("a ruleset observation requires a real provider revision and holds when it 
       { ...value, updated_at },
     }).observe(event), /Protected rules changed/);
   }
+  const leapDay = fixture({ governed: (_, value) => ({ ...value, updated_at: "2024-02-29T13:03:23.874-05:00" }) });
+  assert.equal((await leapDay.observe(event)).requestSha256, evidenceDigest(request));
 });
