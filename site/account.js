@@ -486,7 +486,7 @@ function scopedEnvironmentPath(scope) {
     "/environments/" + encodeURIComponent(scope.environment);
 }
 
-function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, signIn, retry, render}) {
+function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, signIn, retry, render, onRead}) {
   const base = scopedEnvironmentPath(scope);
   const button = commandElement("button", "plain-button", label);
   button.type = "button";
@@ -499,6 +499,7 @@ function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, sig
     button.setAttribute("aria-disabled", "true");
     status.textContent = waiting;
     try {
+      onRead?.();
       const result = await requestJson(base + path, "GET");
       if (!current()) return;
       if (schema && (result?.schema !== schema || !Object.entries(scope).every(([key, value]) => result.scope?.[key] === value))) {
@@ -2673,6 +2674,49 @@ function validCatalogServices(services) {
   return validRows && new Set(services.map(service => service.id)).size === services.length;
 }
 
+function renderScopedServiceInventory(services) {
+  const destinations = new Map([
+    ["build-deploy", "service-build"], ["backend-services", "service-backend"],
+    ["edge-network", "service-edge"], ["infrastructure", "service-infrastructure"],
+    ["intelligence-automation", "service-intelligence"], ["security-governance", "service-governance"],
+    ["operations", "service-operations"]
+  ]);
+  const families = new Map();
+  for (const service of services) {
+    if (!families.has(service.family)) families.set(service.family, []);
+    families.get(service.family).push(service);
+  }
+  const inventory = commandElement("div", "developer-service-inventory");
+  for (const [family, records] of families) {
+    const group = commandElement("details");
+    const list = commandElement("ul");
+    list.setAttribute("role", "list");
+    const label = commercialFamilies.get(destinations.get(family))?.[0] ?? family;
+    group.append(commandElement("summary", "", label + " (" + records.length + ")"), list);
+    for (const service of records) {
+      const row = commandElement("li");
+      const states = commandElement("dl");
+      const evidence = service.recordEvidence;
+      states.append(
+        commandElement("dt", "", "Entitlement"), commandElement("dd", "", service.entitlement.state === "unknown" ? "Unknown" : service.entitlement.state),
+        commandElement("dt", "", "Availability"), commandElement("dd", "", service.operationalAvailability.state === "unverified" ? "Unverified" : service.operationalAvailability.state),
+        commandElement("dt", "", "Environment evidence")
+      );
+      const detail = commandElement("dd", "", evidence.state === "recorded" ? "Recorded" :
+        evidence.state === "not_recorded" ? "No record" : "Unknown");
+      if (evidence.state === "recorded") {
+        const time = workbenchCheckTime(evidence.recordedAt);
+        if (time) detail.append(" · ", time);
+      }
+      states.append(detail);
+      row.append(commandElement("strong", "", service.name), states);
+      list.append(row);
+    }
+    inventory.append(group);
+  }
+  return inventory;
+}
+
 function renderDeveloperCatalog(result) {
   const item = commandElement("li", "developer-catalog");
   const operations = commandElement("label", "developer-select", "Operation");
@@ -2688,6 +2732,7 @@ function renderDeveloperCatalog(result) {
   const endpoint = commandElement("div", "developer-endpoint");
   const authority = commandElement("p");
   const readback = commandElement("div");
+  const inventory = commandElement("div");
   const project = projectWorkspaceRoute();
   const selection = developerSourceRoute(project)?.registeredTarget;
   const application = selection?.get("application");
@@ -2708,6 +2753,7 @@ function renderDeveloperCatalog(result) {
     route.textContent = operation.path;
     authority.textContent = operation.access;
     readback.replaceChildren();
+    inventory.replaceChildren();
     if (operation.id === "services.catalog.read" && operation.method === "GET" && application && environment) {
       const check = commandElement("div");
       check.append(commandElement("p", "", `${application} / ${environment}`));
@@ -2715,11 +2761,13 @@ function renderDeveloperCatalog(result) {
         label: "Read this environment’s catalog", path: "/services", schema: "paige.cloud.environment-service-catalog.v1",
         waiting: "Reading this environment…", signIn: "Sign in again to read the catalog.",
         retry: "Could not read the catalog. Try again.",
+        onRead: () => inventory.replaceChildren(),
         render(status, catalog) {
           if (catalog.catalogVersion !== 1 || !validCatalogServices(catalog.services)) {
             throw new Error("Unexpected service catalog");
           }
           const count = catalog.services.length;
+          if (count) inventory.replaceChildren(renderScopedServiceInventory(catalog.services));
           status.textContent = `${count} ${count === 1 ? "service" : "services"} listed. Entitlements and availability vary by service.`;
         }
       });
@@ -2729,7 +2777,7 @@ function renderDeveloperCatalog(result) {
   select.addEventListener("change", show);
   show();
   grid.append(contract, identity);
-  item.append(commandElement("h3", "", "Private operation catalog"), operations, grid);
+  item.append(commandElement("h3", "", "Private operation catalog"), operations, grid, inventory);
   return item;
 }
 
