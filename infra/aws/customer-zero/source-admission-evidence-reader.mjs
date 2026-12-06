@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { evidenceContract, evidenceDigest } from "./source-admission-worker.mjs";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -35,6 +36,37 @@ function validRef(ref, approved) {
     ref.object.sha === approved.workflowCommit;
 }
 
+function selectionSnapshot(selection) {
+  if (!selection?.approved) return null;
+  return structuredClone({
+    bindingId: selection.bindingId,
+    repository: selection.repository,
+    approved: Object.fromEntries(approvalKeys.map(key => [key, selection.approved[key]])),
+  });
+}
+
+function sameRules(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right) || !left.length || left.length !== right.length) return false;
+  const remaining = [...right];
+  return left.every(rule => {
+    const index = remaining.findIndex(other => typeof rule?.type === "string" && rule.type === other?.type &&
+      isDeepStrictEqual(rule.parameters ?? null, other.parameters ?? null));
+    if (index < 0) return false;
+    remaining.splice(index, 1);
+    return true;
+  });
+}
+
+function governedRules(effective, ruleset, rulesetId) {
+  const pinned = Array.isArray(effective) ? effective.filter(rule => id(rule?.ruleset_id) === id(rulesetId)) : [];
+  if (id(ruleset?.id) !== id(rulesetId) || ruleset.target !== "branch" || ruleset.enforcement !== "active" ||
+      !Array.isArray(ruleset.bypass_actors) || ruleset.bypass_actors.length !== 0 ||
+      !sameRules(pinned, ruleset.rules)) {
+    throw new Error("Current GitHub rule evidence differs from the governed ruleset");
+  }
+  return structuredClone(pinned);
+}
+
 // The private host supplies the independently governed selection and ruleset
 // observation. The worker and its callers never receive either credential.
 export function createProtectedSourceEvidenceReader({ readApprovedSource, readGitHub, readRuleset }) {
@@ -53,10 +85,12 @@ export function createProtectedSourceEvidenceReader({ readApprovedSource, readGi
       throw new Error("Invalid protected source observation request");
     }
 
-    const selection = await readApprovedSource(Object.freeze({ ...request }));
+    const scopedRequest = Object.freeze({ ...request });
+    const selection = selectionSnapshot(await readApprovedSource(scopedRequest));
     const approved = selection?.approved;
     const repository = selection?.repository;
     if (selection?.bindingId !== request.bindingId || !match(repositoryName, repository) ||
+        [".", ".."].includes(repository.split("/")[1]) ||
         !approved || id(approved.repositoryId) !== request.repositoryId || approved.ref !== request.ref ||
         approved.workflowPath !== request.workflowPath || approved.sourceCommit !== request.sourceCommit ||
         !match(sha, approved.workflowCommit) ||
@@ -75,27 +109,34 @@ export function createProtectedSourceEvidenceReader({ readApprovedSource, readGi
     const [repo, rules, ruleset, run] = await Promise.all([
       readGitHub(repoPath), readGitHub(rulesPath), readRuleset(rulesetPath), readGitHub(runPath),
     ]);
-    const pinnedRules = Array.isArray(rules)
-      ? rules.filter(rule => id(rule?.ruleset_id) === id(approved.rulesetId)) : [];
+    const pinnedRules = governedRules(rules, ruleset, approved.rulesetId);
+    const rulesetUpdatedAt = ruleset.updated_at;
     if (id(repo?.id) !== request.repositoryId || repo.full_name !== repository ||
-        !pinnedRules.length || id(ruleset?.id) !== id(approved.rulesetId) || ruleset.target !== "branch" ||
-        ruleset.enforcement !== "active" || !Array.isArray(ruleset.bypass_actors) || ruleset.bypass_actors.length !== 0 ||
         id(run?.id) !== id(approved.workflowRunId) || id(run.run_attempt) !== id(approved.runAttempt) ||
         run.head_sha !== approved.workflowCommit || id(run.repository?.id) !== request.repositoryId ||
         id(run.head_repository?.id) !== request.repositoryId) {
       throw new Error("Current GitHub evidence differs from the approved source");
     }
 
-    const end = await readGitHub(refPath);
+    const [end, currentRules, currentRuleset] = await Promise.all([
+      readGitHub(refPath), readGitHub(rulesPath), readRuleset(rulesetPath),
+    ]);
     if (!validRef(end, approved)) throw new Error("Protected ref changed during observation");
+    const currentPinnedRules = governedRules(currentRules, currentRuleset, approved.rulesetId);
+    if (!sameRules(pinnedRules, currentPinnedRules) || rulesetUpdatedAt !== currentRuleset.updated_at) {
+      throw new Error("Protected rules changed during observation");
+    }
+    if (!isDeepStrictEqual(selection, selectionSnapshot(await readApprovedSource(scopedRequest)))) {
+      throw new Error("Approved source changed during observation");
+    }
 
     return {
       contract: evidenceContract,
       requestSha256: evidenceDigest(request),
       evidence: {
-        approved: Object.fromEntries(approvalKeys.map(key => [key, approved[key]])),
-        branch: { repositoryId: request.repositoryId, ref: end.ref, head: end.object.sha, rules: pinnedRules },
-        ruleset: { id: ruleset.id, target: ruleset.target, enforcement: ruleset.enforcement, bypass_actors: [] },
+        approved,
+        branch: { repositoryId: request.repositoryId, ref: end.ref, head: end.object.sha, rules: currentPinnedRules },
+        ruleset: { id: currentRuleset.id, target: currentRuleset.target, enforcement: currentRuleset.enforcement, bypass_actors: [] },
         run: {
           id: run.id, run_attempt: run.run_attempt, head_sha: run.head_sha, head_branch: run.head_branch,
           path: run.path, event: run.event, status: run.status, conclusion: run.conclusion,

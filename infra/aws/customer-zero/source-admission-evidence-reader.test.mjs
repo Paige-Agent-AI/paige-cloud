@@ -30,16 +30,17 @@ const ref = { ref: approved.ref, object: { type: "commit", sha: approved.workflo
 function fixture(overrides = {}) {
   const reads = [];
   const scopes = [];
+  const rules = [
+    ...["pull_request", "non_fast_forward", "deletion"].map(type => ({ ruleset_id: 7, type })),
+    { ruleset_id: 7, type: "required_status_checks", parameters: {
+      strict_required_status_checks_policy: true, required_status_checks: [
+        { context: "validate-owner-view", integration_id: 19 },
+      ],
+    } },
+  ];
   const base = {
     [path]: { id: 117, full_name: repository },
-    [rulesPath]: [
-      ...["pull_request", "non_fast_forward", "deletion"].map(type => ({ ruleset_id: 7, type })),
-      { ruleset_id: 7, type: "required_status_checks", parameters: {
-        strict_required_status_checks_policy: true, required_status_checks: [
-          { context: "validate-owner-view", integration_id: 19 },
-        ],
-      } },
-    ],
+    [rulesPath]: rules,
     [attemptPath]: {
       id: 23, run_attempt: 2, head_sha: approved.workflowCommit, head_branch: "cloud-proof/source-delivery",
       path: approved.workflowPath, event: "push", status: "completed", conclusion: "success",
@@ -53,12 +54,15 @@ function fixture(overrides = {}) {
     readGitHub: async route => {
       reads.push(route);
       assert.notEqual(route, rulesetPath);
+      if (route === rulesPath && overrides.effective) return overrides.effective(reads, rules);
       return route === refPath ? (overrides.ref?.(reads) ?? ref) : (overrides.responses?.[route] ?? base[route]);
     },
     readRuleset: async route => {
       scopes.push(route);
       assert.equal(route, rulesetPath);
-      return overrides.ruleset ?? { id: 7, target: "branch", enforcement: "active", bypass_actors: [] };
+      const current = { id: 7, target: "branch", enforcement: "active", bypass_actors: [],
+        rules: rules.map(({ type, parameters }) => ({ type, ...(parameters && { parameters }) })).reverse() };
+      return overrides.governed?.(scopes, current) ?? overrides.ruleset ?? current;
     },
   });
   return { observe, reads, scopes };
@@ -71,8 +75,8 @@ test("the existing worker verifies a pinned GitHub observation and separate vers
   assert.equal(envelope.requestSha256, evidenceDigest(request));
   assert.equal(envelope.evidence.run.privateDetail, undefined);
   assert.equal(envelope.evidence.approved.privateDetail, undefined);
-  assert.deepEqual(reads, [refPath, path, rulesPath, attemptPath, refPath]);
-  assert.deepEqual(scopes, [rulesetPath]);
+  assert.deepEqual(reads, [refPath, path, rulesPath, attemptPath, refPath, rulesPath]);
+  assert.deepEqual(scopes, [rulesetPath, rulesetPath]);
   const result = verifyProtectedSource({
     ...envelope.evidence,
     archive: { bucket: approved.bucket, key: approved.key, head: {
@@ -116,4 +120,24 @@ test("unsanctioned caller fields or a mismatched protected binding never query t
   const two = fixture({ selection: async () => ({ bindingId: request.observationId, approved, repository }) });
   await assert.rejects(two.observe(event), /unavailable/);
   assert.deepEqual(two.reads, []);
+});
+
+test("unchanged branch head cannot conceal rules removed between GitHub reads", async () => {
+  await assert.rejects(fixture({ governed: (_, value) => ({
+    ...value, rules: value.rules.filter(rule => rule.type !== "required_status_checks"),
+  }) }).observe(event), /rule evidence differs/);
+  await assert.rejects(fixture({
+    effective: (reads, rules) => reads.filter(route => route === rulesPath).length === 1 ? rules : rules.slice(1),
+    governed: (reads, actual) => reads.length === 1 ? actual : {
+      ...actual, rules: actual.rules.filter(rule => rule.type !== "pull_request"),
+    },
+  }).observe(event), /rules changed/);
+});
+
+test("an approval withdrawn during provider collection cannot issue an observation", async () => {
+  let reads = 0;
+  await assert.rejects(fixture({ selection: async () => ++reads === 1 ? {
+    bindingId: request.bindingId, approved, repository,
+  } : null }).observe(event), /Approved source changed/);
+  assert.equal(reads, 2);
 });
