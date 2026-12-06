@@ -61,6 +61,7 @@ function fixture(overrides = {}) {
       scopes.push(route);
       assert.equal(route, rulesetPath);
       const current = { id: 7, target: "branch", enforcement: "active", bypass_actors: [],
+        updated_at: "2026-12-01T13:03:23.874-05:00",
         rules: rules.map(({ type, parameters }) => ({ type, ...(parameters && { parameters }) })).reverse() };
       return overrides.governed?.(scopes, current) ?? overrides.ruleset ?? current;
     },
@@ -140,4 +141,16 @@ test("an approval withdrawn during provider collection cannot issue an observati
     bindingId: request.bindingId, approved, repository,
   } : null }).observe(event), /Approved source changed/);
   assert.equal(reads, 2);
+});
+
+test("a ruleset observation requires a real provider revision and holds when it changes", async () => {
+  for (const updated_at of [undefined, null, "", "2026-12-01", "2026-13-01T13:03:23Z"]) {
+    await assert.rejects(fixture({ governed: (_, value) => ({ ...value, updated_at }) }).observe(event),
+      /ruleset revision is unavailable/);
+  }
+  for (const updated_at of [undefined, "2026-12-01T13:03:23.875-05:00"]) {
+    await assert.rejects(fixture({ governed: (reads, value) => reads.length === 1 ? value :
+      { ...value, updated_at },
+    }).observe(event), /Protected rules changed/);
+  }
 });

@@ -6,6 +6,7 @@ const sha = /^[a-f0-9]{40}$/;
 const providerId = /^[1-9][0-9]{0,19}$/;
 const repositoryName = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/;
 const workflowPath = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
+const providerTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const requestKeys = ["bindingId", "repositoryId", "ref", "workflowPath", "sourceCommit", "observationId"];
 const approvalKeys = [
   "repositoryId", "workflowRunId", "rulesetId", "checkIntegrationId", "runAttempt",
@@ -111,6 +112,9 @@ export function createProtectedSourceEvidenceReader({ readApprovedSource, readGi
     ]);
     const pinnedRules = governedRules(rules, ruleset, approved.rulesetId);
     const rulesetUpdatedAt = ruleset.updated_at;
+    if (!match(providerTimestamp, rulesetUpdatedAt) || !Number.isFinite(Date.parse(rulesetUpdatedAt))) {
+      throw new Error("GitHub ruleset revision is unavailable");
+    }
     if (id(repo?.id) !== request.repositoryId || repo.full_name !== repository ||
         id(run?.id) !== id(approved.workflowRunId) || id(run.run_attempt) !== id(approved.runAttempt) ||
         run.head_sha !== approved.workflowCommit || id(run.repository?.id) !== request.repositoryId ||
