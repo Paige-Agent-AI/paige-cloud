@@ -2,7 +2,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { createSourceAdmissionPreparationWorker } from "../../../owner-view/aws-accounts/source-admission-preparation-client.mjs";
 import { createSourceAdmissionPreparation } from "./source-admission-preparation.mjs";
 
-const evidenceContract = "paige.cloud.protected-source-observation.v1";
+export const evidenceContract = "paige.cloud.protected-source-observation.v1";
 const numericVersion = /^arn:aws(?:-[a-z0-9-]+)?:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]{1,64}:([1-9][0-9]*)$/;
 const validId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const bindingFields = ["id", "repositoryId", "ref", "deliveryMethod", "workflowPath"];
@@ -19,7 +19,7 @@ function match(pattern, value) {
   return typeof value === "string" && pattern.test(value);
 }
 
-function evidenceDigest(request) {
+export function evidenceDigest(request) {
   const { bindingId, repositoryId, ref, workflowPath, sourceCommit, observationId } = request;
   return createHash("sha256").update(JSON.stringify([
     evidenceContract, bindingId, repositoryId, ref, workflowPath, sourceCommit, observationId,
