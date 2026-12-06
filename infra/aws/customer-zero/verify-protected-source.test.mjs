@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createAccountHandler } from "../../../owner-view/aws-accounts/handler.mjs";
+import { createSourceAdmissionPreparationClient, createSourceAdmissionPreparationWorker }
+  from "../../../owner-view/aws-accounts/source-admission-preparation-client.mjs";
 import { prepareSourceAdmissionIntent, prepareSourceAdmissionRail, sourceAdmissionIntentSha256,
   verifyProtectedSource, verifySourceAdmissionRail } from "./verify-protected-source.mjs";
 import { createSourceAdmissionPreparation } from "./source-admission-preparation.mjs";
@@ -220,12 +222,19 @@ test("the ordinary Accounts pathway reaches the protected-source verifier withou
   const scope = { organization: request.organization, project: request.project,
     application: request.application, environment: request.environment };
   let reads = 0;
-  const sourceAdmissionPreparation = createSourceAdmissionPreparation({
+  const worker = createSourceAdmissionPreparationWorker(createSourceAdmissionPreparation({
     async readOwnedBinding(actor, target) {
       return actor === request.requester && target.organization === scope.organization && target.project === scope.project &&
         target.application === scope.application && target.environment === scope.environment ? binding : null;
     },
     async readProtectedSource() { reads += 1; return provider; }
+  }));
+  const workerArn = "arn:aws:lambda:us-east-2:123456789012:function:source-preparation:7";
+  const sourceAdmissionPreparation = createSourceAdmissionPreparationClient({ functionArn: workerArn,
+    async invoke({ functionArn, event }) {
+      assert.equal(functionArn, workerArn);
+      return { StatusCode: 200, ExecutedVersion: "7", Payload: new TextEncoder().encode(JSON.stringify(await worker(event))) };
+    }
   });
   const handler = createAccountHandler({
     origin, edgeKey, enrollmentMode: "public", sourceAdmissionPreparation,
