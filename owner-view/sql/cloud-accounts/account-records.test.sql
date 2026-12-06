@@ -25,6 +25,7 @@ DECLARE
   internal_agent_admission regprocedure := 'cloud_accounts.project_engineering_agent_admission(uuid, bigint, bigint, text, uuid, timestamptz)'::regprocedure;
   internal_agent_scoped_admission regprocedure := 'cloud_accounts.project_scoped_engineering_agent_admission(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)'::regprocedure;
   preparation_binding regprocedure := 'cloud_accounts.read_source_admission_binding_v1(uuid, uuid, text, text, text)'::regprocedure;
+  internal_agent_admission_receipt regprocedure := 'cloud_accounts.has_engineering_agent_admission_receipt(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)'::regprocedure;
 BEGIN
   IF EXISTS (
     SELECT 1
@@ -37,7 +38,8 @@ BEGIN
            OR has_function_privilege('paige_cloud_account_runtime', proc.oid, 'EXECUTE') <>
              (proc.oid <> ALL(operator_functions)
                AND proc.oid NOT IN (internal_configuration, internal_agent_sponsor, internal_agent_revocation,
-                               internal_agent_doctrine, internal_agent_admission, internal_agent_scoped_admission, preparation_binding))
+                               internal_agent_doctrine, internal_agent_admission, internal_agent_scoped_admission,
+                               internal_agent_admission_receipt, preparation_binding))
            OR has_function_privilege('paige_cloud_source_preparation_reader', proc.oid, 'EXECUTE') <> (proc.oid = preparation_binding))
   ) THEN
     RAISE EXCEPTION 'unexpected execution authority or function search path';
