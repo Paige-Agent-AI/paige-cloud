@@ -188,6 +188,19 @@ test("does not read producer evidence for a missing scope, and detects revocatio
     assert.deepEqual(await gate.prepare(options), { status: expected });
     assert.equal(read, reads);
   }
+  for (const [current, expected] of [
+    [null, 404],
+    [{ ...original, workflowPath: ".github/workflows/replaced.yml" }, 409],
+    [original, 503]
+  ]) {
+    let bindingReads = 0;
+    const gate = createSourceAdmissionPreparation({
+      async readOwnedBinding() { return bindingReads++ ? current : original; },
+      async readProtectedSource() { throw new Error("Protected source unavailable"); }
+    });
+    assert.deepEqual(await gate.prepare(options), { status: expected });
+    assert.equal(bindingReads, 2);
+  }
   const current = createSourceAdmissionPreparation({
     async readOwnedBinding() { return original; },
     async readProtectedSource() { return provider; }

@@ -21,7 +21,7 @@ export function createSourceAdmissionPreparation({ readOwnedBinding, readProtect
       try {
         provider = await readProtectedSource({ binding, sourceCommit });
       } catch {
-        return { status: 503 };
+        provider = null;
       }
       const current = await readOwnedBinding(actor, scope);
       if (current == null) return { status: 404 };

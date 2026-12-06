@@ -38,6 +38,8 @@ verify_db < "$dir/013-repository-source-admission.sql"
 verify_db < "$dir/014-engineering-agent-grants.sql"
 verify_db < "$dir/015-source-admission-binding-read.sql"
 verify_db < "$dir/016-engineering-agent-connections.sql"
+verify_db < "$dir/017-engineering-agent-connection-directory.sql"
+verify_db < "$dir/018-scoped-engineering-agent-admission.sql"
 verify_db < "$dir/account-records.test.sql"
 verify_db < "$dir/registry.test.sql"
 verify_db < "$dir/private-preview-setup.test.sql"
@@ -48,6 +50,8 @@ verify_db < "$dir/account-email-admission.test.sql"
 verify_db < "$dir/account-email-provider-window.test.sql"
 verify_db < "$dir/engineering-agent-grants.test.sql"
 verify_db < "$dir/engineering-agent-connections.test.sql"
+verify_db < "$dir/engineering-agent-connection-directory.test.sql"
+verify_db < "$dir/scoped-engineering-agent-admission.test.sql"
 
 # Production has Private Preview but does not have the independent 011 writer.
 verify_db -c 'CREATE DATABASE agent_production_baseline'
@@ -56,7 +60,11 @@ for migration in "$dir"/00[1-9]-*.sql "$dir"/010-*.sql "$dir"/012-*.sql "$dir"/0
 done
 verify_db -d agent_production_baseline < "$dir/engineering-agent-grants.test.sql"
 verify_db -d agent_production_baseline < "$dir/016-engineering-agent-connections.sql"
+verify_db -d agent_production_baseline < "$dir/017-engineering-agent-connection-directory.sql"
+verify_db -d agent_production_baseline < "$dir/018-scoped-engineering-agent-admission.sql"
 verify_db -d agent_production_baseline < "$dir/engineering-agent-connections.test.sql"
+verify_db -d agent_production_baseline < "$dir/engineering-agent-connection-directory.test.sql"
+verify_db -d agent_production_baseline < "$dir/scoped-engineering-agent-admission.test.sql"
 test "$(verify_db -d agent_production_baseline -Atq -c "
   SELECT to_regclass('cloud_accounts.repository_binding_operations') IS NULL
     AND to_regprocedure('cloud_accounts.record_repository_binding_operation(uuid,uuid,uuid,text,text,text,uuid,uuid,text,text,text,text,text,text)') IS NULL

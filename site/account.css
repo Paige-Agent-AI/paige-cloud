@@ -1413,6 +1413,15 @@
 }
 .developer-method { flex: none; color: var(--orb-gold); font-weight: 700; }
 .developer-catalog code { min-inline-size: 0; overflow-wrap: anywhere; }
+.developer-service-inventory { display: grid; gap: 0.45rem; margin-block-start: 0.65rem; }
+.developer-service-inventory details { min-inline-size: 0; border: 1px solid var(--line); border-radius: 0.48rem; background: var(--white); }
+.developer-service-inventory summary { padding: 0.6rem 0.7rem; cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
+.developer-service-inventory summary:focus-visible { outline-offset: -0.22rem; }
+.developer-service-inventory ul { margin: 0; padding: 0 0.7rem; list-style: none; }
+.developer-operations .developer-service-inventory li { display: block; padding: 0.55rem 0; border-block-start: 1px solid var(--line); overflow-wrap: anywhere; }
+.developer-service-inventory dl { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); gap: 0.15rem 0.6rem; margin: 0.35rem 0 0; font-size: 0.83rem; }
+.developer-service-inventory dt, .developer-service-inventory dd { margin: 0; }
+
 .intelligent-command .project-list li.delivery-workbench {
   display: block;
   min-width: 0;

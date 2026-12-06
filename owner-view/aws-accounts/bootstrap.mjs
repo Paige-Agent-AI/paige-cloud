@@ -54,6 +54,12 @@ async function applyAdditiveMigration(version, raw, execute) {
   return true;
 }
 
+export async function applySourceAdmissionMigrations({ admission, bindingRead }, execute) {
+  const admissionApplied = await applyAdditiveMigration("013", admission, execute);
+  const bindingReadApplied = await applyAdditiveMigration("015", bindingRead, execute);
+  return admissionApplied || bindingReadApplied;
+}
+
 const bindingTransitionTable = "cloud_accounts.repository_binding_operations";
 const bindingTransitionWriter = "cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)";
 const bindingTransitionAbsent = `to_regclass('${bindingTransitionTable}') IS NULL
@@ -81,9 +87,57 @@ export async function verifyAgentBindingTransitionBaseline(raw, execute) {
   return checksum !== undefined;
 }
 
+const renewalPrivileges = `
+      AND NOT EXISTS (
+        SELECT 1 FROM unnest(ARRAY[
+          'cloud_accounts.engineering_agent_connections', 'cloud_accounts.engineering_agent_doctrine',
+          'cloud_accounts.engineering_agent_admissions', 'cloud_accounts.engineering_agent_assertions'
+        ]) AS protected_relation(name)
+        WHERE has_table_privilege(current_user, to_regclass(protected_relation.name),
+          'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') IS DISTINCT FROM false
+          OR has_any_column_privilege(current_user, to_regclass(protected_relation.name),
+            'SELECT, INSERT, UPDATE, REFERENCES') IS DISTINCT FROM false
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM unnest(ARRAY[
+          'cloud_accounts.list_engineering_agent_connections(uuid, uuid, text, text, text, uuid)',
+          'cloud_accounts.accept_engineering_agent_connection(uuid, uuid, text, text, text, uuid, text)',
+          'cloud_accounts.revoke_engineering_agent_connection(uuid, uuid, text, text, text, uuid)',
+          'cloud_accounts.read_engineering_agent_connection_key(uuid, text, text, text, uuid)',
+          'cloud_accounts.renew_engineering_agent(uuid, text, text, text, uuid, text, uuid, timestamptz, uuid, text)'
+        ]) AS runtime_function(signature)
+        WHERE has_function_privilege(current_user, to_regprocedure(runtime_function.signature), 'EXECUTE')
+          IS DISTINCT FROM true
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM unnest(ARRAY[
+          'cloud_accounts.project_engineering_agent_doctrine(bigint, text)',
+          'cloud_accounts.project_engineering_agent_admission(uuid, bigint, bigint, text, uuid, timestamptz)',
+          'cloud_accounts.project_scoped_engineering_agent_admission(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)'
+        ]) AS evidence_function(signature)
+        WHERE has_function_privilege(current_user, to_regprocedure(evidence_function.signature), 'EXECUTE')
+          IS DISTINCT FROM false
+      )`;
+
+export async function applyAgentRenewalMigration(grants, renewal, directory, scopedAdmission, execute) {
+  const grantsChecksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = '014'");
+  if (grantsChecksum !== migrationParts(grants).hash) {
+    throw new Error("Engineering Agent grants baseline differs from reviewed source");
+  }
+  const applied = await applyAdditiveMigration("016", renewal, execute);
+  const directoryApplied = await applyAdditiveMigration("017", directory, execute);
+  const scopedAdmissionApplied = await applyAdditiveMigration("018", scopedAdmission, execute);
+  const privilegeCheck = renewalPrivileges.replaceAll("current_user", "'paige_cloud_app'::name");
+  const matches = await execute(`SELECT (true ${privilegeCheck})::text`);
+  if (matches !== "true") throw new Error("Engineering Agent renewal privileges differ from reviewed source");
+  return applied || directoryApplied || scopedAdmissionApplied;
+}
+
 async function bootstrap(mode) {
   const previewOnly = mode === "--private-preview-only";
   const engineeringAgentOnly = mode === "--engineering-agent-only";
+  const renewalOnly = mode === "--engineering-agent-renewal-only";
+  const verifiesAgentGrants = engineeringAgentOnly || renewalOnly;
   const {
     CLOUD_DB_CLUSTER_ARN: resourceArn, CLOUD_DB_ADMIN_SECRET_ARN: secretArn,
     CLOUD_DB_RUNTIME_SECRET_ARN: runtimeSecretArn
@@ -103,12 +157,22 @@ async function bootstrap(mode) {
   const repositoryBinding = await readFile(new URL("../sql/cloud-accounts/010-repository-binding.sql", import.meta.url), "utf8");
   const repositoryBindingTransitions = await readFile(new URL("../sql/cloud-accounts/011-repository-binding-transitions.sql", import.meta.url), "utf8");
   const privatePreviewSetup = await readFile(new URL("../sql/cloud-accounts/012-private-preview-setup.sql", import.meta.url), "utf8");
-  const engineeringAgentGrants = engineeringAgentOnly
+  const engineeringAgentGrants = verifiesAgentGrants
     ? await readFile(new URL("../sql/cloud-accounts/014-engineering-agent-grants.sql", import.meta.url), "utf8")
     : null;
-  const sourceAdmission = mode !== undefined ? null : await readFile(
-    new URL("../sql/cloud-accounts/013-repository-source-admission.sql", import.meta.url), "utf8"
-  );
+  const renewal = renewalOnly
+    ? await readFile(new URL("../sql/cloud-accounts/016-engineering-agent-connections.sql", import.meta.url), "utf8")
+    : null;
+  const directory = renewalOnly
+    ? await readFile(new URL("../sql/cloud-accounts/017-engineering-agent-connection-directory.sql", import.meta.url), "utf8")
+    : null;
+  const scopedAdmission = renewalOnly
+    ? await readFile(new URL("../sql/cloud-accounts/018-scoped-engineering-agent-admission.sql", import.meta.url), "utf8")
+    : null;
+  const sourceAdmission = mode !== undefined ? null : {
+    admission: await readFile(new URL("../sql/cloud-accounts/013-repository-source-admission.sql", import.meta.url), "utf8"),
+    bindingRead: await readFile(new URL("../sql/cloud-accounts/015-source-admission-binding-read.sql", import.meta.url), "utf8")
+  };
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
     ["006", configurationHistory], ["007", accountEmailAdmission], ["008", accountEmailCapacity],
@@ -131,14 +195,14 @@ async function bootstrap(mode) {
   let applied;
   let bindingTransitionApplied = !previewOnly;
   try {
-    if (previewOnly || engineeringAgentOnly) {
+    if (previewOnly || verifiesAgentGrants) {
       await execute("DO $cloud_lock$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('paige-cloud-account-migration', 0)); END $cloud_lock$");
-      const required = engineeringAgentOnly ? [...baseline, ["012", privatePreviewSetup]] : baseline;
+      const required = verifiesAgentGrants ? [...baseline, ["012", privatePreviewSetup]] : baseline;
       for (const [version, source] of required) {
         const checksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = :version", { version });
         if (checksum !== migrationParts(source).hash) throw new Error("Accounts baseline differs from reviewed source");
       }
-      if (engineeringAgentOnly) {
+      if (verifiesAgentGrants) {
         bindingTransitionApplied = await verifyAgentBindingTransitionBaseline(repositoryBindingTransitions, execute);
       }
     } else {
@@ -152,10 +216,14 @@ async function bootstrap(mode) {
         applied = (await applyAdditiveMigration(version, source, execute)) || applied;
       }
     }
-    applied = (engineeringAgentOnly
-      ? await applyAdditiveMigration("014", engineeringAgentGrants, execute)
-      : await applyAdditiveMigration("012", privatePreviewSetup, execute)) || applied;
-    if (sourceAdmission) applied = (await applyAdditiveMigration("013", sourceAdmission, execute)) || applied;
+    if (renewalOnly) {
+      applied = await applyAgentRenewalMigration(engineeringAgentGrants, renewal, directory, scopedAdmission, execute);
+    } else {
+      applied = (engineeringAgentOnly
+        ? await applyAdditiveMigration("014", engineeringAgentGrants, execute)
+        : await applyAdditiveMigration("012", privatePreviewSetup, execute)) || applied;
+    }
+    if (sourceAdmission) applied = (await applySourceAdmissionMigrations(sourceAdmission, execute)) || applied;
     await data.send(new CommitTransactionCommand(transaction));
   } catch (error) {
     try {
@@ -189,15 +257,17 @@ async function bootstrap(mode) {
       AND NOT has_table_privilege(current_user, 'cloud_accounts.account_email_admission', 'SELECT, INSERT, UPDATE, DELETE')
       AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_bindings', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       ${bindingTransitionApplied ? `AND ${bindingTransitionPresent} AND ${bindingTransitionDenied("current_user")}` : ""}
-      ${engineeringAgentOnly && !bindingTransitionApplied ? `AND ${bindingTransitionAbsent}` : ""}
+      ${verifiesAgentGrants && !bindingTransitionApplied ? `AND ${bindingTransitionAbsent}` : ""}
       ${sourceAdmission ? `AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_binding_operation_v2(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text, text, text)', 'EXECUTE')
+      AND has_function_privilege(current_user, 'cloud_accounts.read_source_admission_binding_v1(uuid, uuid, text, text, text)', 'EXECUTE')
       AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_source_admissions', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_source_admission_v1(uuid, uuid, uuid, text, text, text, uuid, uuid, text, jsonb)', 'EXECUTE')` : ""}
-      ${engineeringAgentOnly ? `AND NOT has_table_privilege(current_user, 'cloud_accounts.engineering_agent_grants', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+      ${verifiesAgentGrants ? `AND NOT has_table_privilege(current_user, 'cloud_accounts.engineering_agent_grants', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       AND has_function_privilege(current_user, 'cloud_accounts.issue_engineering_agent(uuid, uuid, text, text, text, uuid, text)', 'EXECUTE')
       AND has_function_privilege(current_user, 'cloud_accounts.list_engineering_agents(uuid, uuid, text, text, text)', 'EXECUTE')
       AND has_function_privilege(current_user, 'cloud_accounts.revoke_engineering_agent(uuid, uuid, text, text, text, uuid)', 'EXECUTE')
       AND has_function_privilege(current_user, 'cloud_accounts.read_engineering_agent_authority(uuid, text, text, text, uuid, text)', 'EXECUTE')` : ""}
+      ${renewalOnly ? renewalPrivileges : ""}
       AND NOT has_table_privilege(current_user, 'cloud_accounts.workload_configuration_revisions', 'SELECT, INSERT, UPDATE, DELETE')`
   }));
   if (check.records?.[0]?.[0]?.booleanValue !== true) throw new Error("Application database login was not confirmed");
@@ -207,7 +277,7 @@ async function bootstrap(mode) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const allowed = args.length === 0 ||
-    (args.length === 1 && ["--private-preview-only", "--engineering-agent-only"].includes(args[0]));
+    (args.length === 1 && ["--private-preview-only", "--engineering-agent-only", "--engineering-agent-renewal-only"].includes(args[0]));
   const run = allowed ? bootstrap(args[0]) : Promise.reject(new Error("Unknown migration option"));
   run.catch(() => {
     console.error("Cloud account database readiness was not confirmed. Check the migration ledger and application credential.");

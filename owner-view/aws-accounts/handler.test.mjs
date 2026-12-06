@@ -615,6 +615,7 @@ test("only a signed-in customer can prepare exact repository source for review",
   assert.equal((await request({ body: { ...body, sourceCommit: "main" } })).statusCode, 400);
   assert.equal((await request({}, {}, "GET")).statusCode, 404);
   assert.equal((await request({}, {}, "POST", route + "/revisions/1")).statusCode, 404);
+  assert.equal((await request({}, {}, "POST", route + "/" + ids[1])).statusCode, 404);
   assert.equal(received.length, 0);
   const response = await request();
   assert.equal(response.statusCode, 200);
