@@ -6,6 +6,7 @@ const sha = /^[a-f0-9]{40}$/;
 const providerId = /^[1-9][0-9]{0,19}$/;
 const repositoryName = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/;
 const workflowPath = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
+const providerTimestamp = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 const requestKeys = ["bindingId", "repositoryId", "ref", "workflowPath", "sourceCommit", "observationId"];
 const approvalKeys = [
   "repositoryId", "workflowRunId", "rulesetId", "checkIntegrationId", "runAttempt",
@@ -16,6 +17,13 @@ const approvalKeys = [
 const id = value => typeof value === "string" ? value :
   Number.isSafeInteger(value) ? String(value) : "";
 const match = (re, value) => typeof value === "string" && re.test(value);
+
+function validProviderRevision(value) {
+  if (!match(providerTimestamp, value)) return false;
+  const day = value.slice(0, 10);
+  const utcDay = new Date(day + "T00:00:00Z");
+  return Number.isFinite(utcDay.getTime()) && utcDay.toISOString().slice(0, 10) === day;
+}
 
 function exactKeys(value, keys) {
   return value && typeof value === "object" && !Array.isArray(value) &&
@@ -111,6 +119,9 @@ export function createProtectedSourceEvidenceReader({ readApprovedSource, readGi
     ]);
     const pinnedRules = governedRules(rules, ruleset, approved.rulesetId);
     const rulesetUpdatedAt = ruleset.updated_at;
+    if (!validProviderRevision(rulesetUpdatedAt)) {
+      throw new Error("GitHub ruleset revision is unavailable");
+    }
     if (id(repo?.id) !== request.repositoryId || repo.full_name !== repository ||
         id(run?.id) !== id(approved.workflowRunId) || id(run.run_attempt) !== id(approved.runAttempt) ||
         run.head_sha !== approved.workflowCommit || id(run.repository?.id) !== request.repositoryId ||
