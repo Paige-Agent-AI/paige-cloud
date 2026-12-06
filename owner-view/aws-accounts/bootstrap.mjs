@@ -106,23 +106,25 @@ const renewalPrivileges = `
       AND NOT EXISTS (
         SELECT 1 FROM unnest(ARRAY[
           'cloud_accounts.project_engineering_agent_doctrine(bigint, text)',
-          'cloud_accounts.project_engineering_agent_admission(uuid, bigint, bigint, text, uuid, timestamptz)'
+          'cloud_accounts.project_engineering_agent_admission(uuid, bigint, bigint, text, uuid, timestamptz)',
+          'cloud_accounts.project_scoped_engineering_agent_admission(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)'
         ]) AS evidence_function(signature)
         WHERE has_function_privilege(current_user, to_regprocedure(evidence_function.signature), 'EXECUTE')
           IS DISTINCT FROM false
       )`;
 
-export async function applyAgentRenewalMigration(grants, renewal, directory, execute) {
+export async function applyAgentRenewalMigration(grants, renewal, directory, scopedAdmission, execute) {
   const grantsChecksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = '014'");
   if (grantsChecksum !== migrationParts(grants).hash) {
     throw new Error("Engineering Agent grants baseline differs from reviewed source");
   }
   const applied = await applyAdditiveMigration("016", renewal, execute);
   const directoryApplied = await applyAdditiveMigration("017", directory, execute);
+  const scopedAdmissionApplied = await applyAdditiveMigration("018", scopedAdmission, execute);
   const privilegeCheck = renewalPrivileges.replaceAll("current_user", "'paige_cloud_app'::name");
   const matches = await execute(`SELECT (true ${privilegeCheck})::text`);
   if (matches !== "true") throw new Error("Engineering Agent renewal privileges differ from reviewed source");
-  return applied || directoryApplied;
+  return applied || directoryApplied || scopedAdmissionApplied;
 }
 
 async function bootstrap(mode) {
@@ -157,6 +159,9 @@ async function bootstrap(mode) {
     : null;
   const directory = renewalOnly
     ? await readFile(new URL("../sql/cloud-accounts/017-engineering-agent-connection-directory.sql", import.meta.url), "utf8")
+    : null;
+  const scopedAdmission = renewalOnly
+    ? await readFile(new URL("../sql/cloud-accounts/018-scoped-engineering-agent-admission.sql", import.meta.url), "utf8")
     : null;
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
@@ -202,7 +207,7 @@ async function bootstrap(mode) {
       }
     }
     if (renewalOnly) {
-      applied = await applyAgentRenewalMigration(engineeringAgentGrants, renewal, directory, execute);
+      applied = await applyAgentRenewalMigration(engineeringAgentGrants, renewal, directory, scopedAdmission, execute);
     } else {
       applied = (engineeringAgentOnly
         ? await applyAdditiveMigration("014", engineeringAgentGrants, execute)
