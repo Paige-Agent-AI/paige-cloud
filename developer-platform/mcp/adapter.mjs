@@ -1,10 +1,15 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { checkedEnvironment, createPaigeCloudClient, PaigeCloudError } from "../client.mjs";
+import { createRenewablePaigeCloudClient } from "../renewable-connection.mjs";
 
-export function createPaigeCloudMcpFactory({ scope, engineeringAgentCredential, fetch }) {
+export function createPaigeCloudMcpFactory({ scope, engineeringAgentCredential, renewableConnection, fetch }) {
   const environment = Object.freeze(checkedEnvironment(scope));
-  const cloud = createPaigeCloudClient({ engineeringAgentCredential, fetch });
+  if (renewableConnection && engineeringAgentCredential !== undefined) throw new TypeError("Configure one Agent identity.");
+  const cloud = renewableConnection
+    ? createRenewablePaigeCloudClient({ environment, connectionId: renewableConnection.connectionId,
+      privateKey: renewableConnection.privateKey, fetch })
+    : createPaigeCloudClient({ engineeringAgentCredential, fetch });
   return () => {
     const server = new McpServer({ name: "paige-cloud", version: "0.1.0" });
     server.registerTool("read_service_catalog", {
