@@ -11,7 +11,7 @@ import { isEngineeringAgentPublicKey } from "./engineering-agent-renewal.mjs";
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
-const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|services|engineering-agents)(?:\/revisions\/([1-9][0-9]{0,9})|\/([a-f0-9-]{36}))?$/;
+const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|source-admission\/prepare|services|engineering-agents)(?:\/revisions\/([1-9][0-9]{0,9})|\/([a-f0-9-]{36}))?$/;
 const engineeringAgentConnectionPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/engineering-agent-connections(?:\/([a-f0-9-]{36})(\/token)?)?$/;
 const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content|check)|\/review\/([a-f0-9-]{36}))?$/;
 const maxConfigurationRevision = 2147483647;
@@ -21,6 +21,8 @@ const cookieName = "__Host-paige_cloud_session";
 const cookieAttributes = "Path=/; Secure; HttpOnly; SameSite=Lax";
 const clearSessionCookies = [cookieName + "=; " + cookieAttributes + "; Max-Age=0"];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const gitCommit = /^[a-f0-9]{40}$/;
+const sha256 = /^[a-f0-9]{64}$/;
 const jwt = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const noCodeRecipient = new Set(["NotAuthorizedException", "UserNotFoundException", "InvalidParameterException"]);
 const providerErrors = new Map([
@@ -125,7 +127,7 @@ function requireResourceId(value) {
 
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
   privatePreviewRelease, privatePreviewAgent, engineeringAgentAccess, engineeringAgentConnectionsEnabled = false, engineeringAgentRenewal,
-  enrollmentMode = "evaluator-only" }) {
+  sourceAdmissionPreparation, enrollmentMode = "evaluator-only" }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
   if (typeof edgeKey !== "string" || Buffer.byteLength(edgeKey) < 32) throw new Error("A private edge key is required");
@@ -412,6 +414,38 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, result);
   }
 
+  async function handleSourceAdmissionPreparation(event, method, [, organization, project, application, environment]) {
+    if (!sourceAdmissionPreparation || method !== "POST" || !uuid.test(organization)) throw new RequestError(404, "not_found");
+    if (event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    if (event.headers?.[engineeringAgentHeader] !== undefined || event.headers?.[previewAgentHeader] !== undefined) {
+      throw new RequestError(401, "sign_in_required");
+    }
+    const actor = await requireAccount(event);
+    const { operationId, sourceCommit } = readJson(event, ["operationId", "sourceCommit"], 512);
+    if (typeof operationId !== "string" || !uuid.test(operationId) ||
+        typeof sourceCommit !== "string" || !gitCommit.test(sourceCommit)) {
+      throw new RequestError(400, "invalid_source_intent");
+    }
+    const result = await sourceAdmissionPreparation.prepare({
+      actor, scope: Object.freeze({ organization, project, application, environment }),
+      operationId: operationId.toLowerCase(), sourceCommit
+    });
+    if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
+    if (result?.status === 404) throw new RequestError(404, "not_found");
+    if (result?.status === 409) throw new RequestError(409, "source_evidence_conflict");
+    const prepared = result?.result;
+    if (result?.status !== 200 || prepared?.state !== "source_intent_prepared" ||
+        prepared.operationId !== operationId.toLowerCase() || prepared.sourceCommit !== sourceCommit ||
+        typeof prepared.artifactSha256 !== "string" || !sha256.test(prepared.artifactSha256) ||
+        typeof prepared.intentSha256 !== "string" || !sha256.test(prepared.intentSha256)) {
+      throw new RequestError(503, "source_evidence_unavailable");
+    }
+    return reply(200, {
+      state: prepared.state, operationId: prepared.operationId, sourceCommit: prepared.sourceCommit,
+      artifactSha256: prepared.artifactSha256, intentSha256: prepared.intentSha256
+    });
+  }
+
   async function handlePrivatePreview(event, method, [, organization, project, application, environment, content, submissionId]) {
     if (!privatePreviewRelease || !uuid.test(organization) ||
         (submissionId && !uuid.test(submissionId)) ||
@@ -461,7 +495,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       await requireAccount(event);
       return reply(200, developerCapabilities(workloadObservation, Boolean(privatePreviewRelease),
         Boolean(engineeringAgentAccess), Boolean(engineeringAgentAccess) && !publicAccounts,
-        engineeringAgentConnectionsEnabled && Boolean(engineeringAgentAccess), Boolean(engineeringAgentRenewal)));
+        engineeringAgentConnectionsEnabled && Boolean(engineeringAgentAccess), Boolean(engineeringAgentRenewal),
+        Boolean(sourceAdmissionPreparation)));
     }
     if (method === "GET" && path === "/mission-control" && consoleHtml) {
       try {
@@ -485,6 +520,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (workload?.[5] === "inspection" && !workload[6]) return handleObservation(event, method, workload);
     if (workload?.[5] === "published-releases" && !workload[6]) return handleReleaseInventory(event, method, workload);
     if (workload?.[5] === "repository-binding" && !workload[6]) return handleRepositoryBinding(event, method, workload);
+    if (workload?.[5] === "source-admission/prepare" && !workload[6]) return handleSourceAdmissionPreparation(event, method, workload);
     if (workload?.[5] === "services" && !workload[6]) return handleServiceCatalog(event, method, workload);
     const preview = typeof path === "string" && path.match(previewReleasePath);
     if (preview) return handlePrivatePreview(event, method, preview);

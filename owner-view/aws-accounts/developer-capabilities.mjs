@@ -5,7 +5,8 @@ const applications = projects + "/{project}/applications";
 const environment = applications + "/{application}/environments/{environment}";
 
 export function developerCapabilities(observation, privatePreviewAvailable, engineeringAgentsAvailable = false,
-  legacyIssuanceAvailable = engineeringAgentsAvailable, connectionManagementAvailable = false, renewableAgentsAvailable = false) {
+  legacyIssuanceAvailable = engineeringAgentsAvailable, connectionManagementAvailable = false, renewableAgentsAvailable = false,
+  sourcePreparationAvailable = false) {
   const operations = [
     { id: "registry.projects.list", name: "List projects", method: "GET", path: projects,
       access: "Active organization membership and project grants" },
@@ -61,6 +62,13 @@ export function developerCapabilities(observation, privatePreviewAvailable, engi
           detail: "Send a single-use signed assertion without an account session or Origin header." }
       ] : [])
     );
+  }
+  if (sourcePreparationAvailable) {
+    operations.push({
+      id: "source-admission.prepare", name: "Prepare an exact source revision for approval", method: "POST",
+      path: environment + "/source-admission/prepare", access: "Current Cloud account session and active project owner",
+      detail: "Supply an operation UUID and exact commit. The response is an intent digest for review. Admission and build remain separate."
+    });
   }
   const byId = new Map(operations.map(operation => [operation.id, operation]));
   const verification = ["workload.preview.observation.read", "workload.releases.read"].filter(id => byId.has(id));

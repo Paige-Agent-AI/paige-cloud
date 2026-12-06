@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { applyAgentRenewalMigration, verifyAgentBindingTransitionBaseline } from "./bootstrap.mjs";
+import { applyAgentRenewalMigration, applySourceAdmissionMigrations, verifyAgentBindingTransitionBaseline } from "./bootstrap.mjs";
 
 const migration = "BEGIN; SELECT 1; COMMIT;\n";
 const exactChecksum = createHash("sha256").update(migration).digest("hex");
@@ -99,4 +99,24 @@ test("renewal refuses to install or query new objects without the exact 014 rece
       return receipt;
     }), /grants baseline differs/);
   }
+});
+
+test("source bootstrap applies the existing writer schema before its scoped binding reader", async () => {
+  const source = { admission: "BEGIN; SELECT 13; COMMIT;", bindingRead: "BEGIN; SELECT 15; COMMIT;", preparationReader: "BEGIN; SELECT 20; COMMIT;" };
+  const ledger = new Map();
+  const changes = [];
+  async function execute(sql, parameters) {
+    if (sql.includes("SELECT checksum")) return ledger.get(parameters.version);
+    if (sql.includes("INSERT INTO cloud_account_migrations.applied")) {
+      changes.push(parameters.version);
+      ledger.set(parameters.version, parameters.checksum);
+    }
+  }
+  assert.equal(await applySourceAdmissionMigrations(source, execute), true);
+  assert.deepEqual(changes, ["013", "015", "020"]);
+  assert.equal(await applySourceAdmissionMigrations(source, execute), false);
+  assert.deepEqual(changes, ["013", "015", "020"]);
+  await assert.rejects(applySourceAdmissionMigrations({ ...source, bindingRead: migration }, execute),
+    /Applied migration differs/);
+  assert.deepEqual(changes, ["013", "015", "020"]);
 });

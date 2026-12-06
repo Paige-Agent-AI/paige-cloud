@@ -293,6 +293,19 @@ test("developer discovery uses the protected account origin in route-governed mo
   assert.equal(request(handler("marketing-public"), externalIps[0], path, "GET", "a.b.c").statusCode, 403);
 });
 
+test("source admission preparation admits only the exact signed-in preparation route", () => {
+  const route = registry + "/platform/applications/independent/environments/development/source-admission/prepare";
+  const governed = handler("route-governed");
+  const ip = externalIps[0];
+  assert.equal(request(governed, ip, route, "POST").statusCode, 401);
+  assert.equal(request(governed, ip, route, "POST", "a.b.c").uri, route);
+  assert.equal(request(governed, ip, route, "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(governed, ip, route + "/revisions/1", "POST", "a.b.c").statusCode, 404);
+  const headers = { "x-paige-engineering-agent": { value: "read-only-fixture" } };
+  assert.equal(request(governed, ip, route, "POST", null, "paigecloud.tech", {}, headers).statusCode, 401);
+  assert.equal(request(handler("marketing-public"), ip, route, "POST", "a.b.c").statusCode, 403);
+});
+
 test("environment service catalog stays behind account ingress", () => {
   const route = registry + "/platform/applications/independent/environments/development/services";
   const governed = handler("route-governed");
