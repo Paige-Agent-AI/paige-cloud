@@ -73,6 +73,11 @@ Parameters:
     Default: 'false'
     AllowedValues: ['true', 'false']
     Description: Enable renewal only after the durable connection schema and authoritative admission qualify.
+  SourcePreparationWorkerVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-9][0-9]*)'
+    Description: Published version of the separately qualified source preparation worker.
   ReleaseInventoryEnabled:
     Type: String
     Default: 'false'
@@ -134,6 +139,7 @@ Conditions:
   EnableAuthenticatorMfa: !Equals [!Ref AuthenticatorMfaMode, OPTIONAL]
   PublishEvaluatorRoutes: !Equals [!Ref EvaluatorApiEnabled, 'true']
   EnableInspection: !Not [!Equals [!Ref InspectionAliasArn, '']]
+  EnableSourcePreparation: !Not [!Equals [!Ref SourcePreparationWorkerVersion, '']]
   EnableReleaseInventory: !And [!Condition EnableInspection, !Equals [!Ref ReleaseInventoryEnabled, 'true']]
 
 Resources:
@@ -296,6 +302,10 @@ Resources:
           CLOUD_ENGINEERING_AGENTS_ENABLED: !Ref EngineeringAgentsEnabled
           CLOUD_ENGINEERING_AGENT_CONNECTIONS_ENABLED: !Ref EngineeringAgentConnectionsEnabled
           CLOUD_ENGINEERING_AGENT_RENEWAL_ENABLED: !Ref EngineeringAgentRenewalEnabled
+          CLOUD_SOURCE_PREPARATION_FUNCTION_ARN: !If
+            - EnableSourcePreparation
+            - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-source-preparation:${SourcePreparationWorkerVersion}'
+            - !Ref AWS::NoValue
           CLOUD_INSPECTION_SCOPE: !Ref InspectionScope
           CLOUD_INSPECTION_ALIAS: !Ref InspectionAliasArn
           CLOUD_INSPECTION_RECOVERY_POINT: !Ref InspectionRecoveryPoint
@@ -366,6 +376,12 @@ Resources:
                 - Effect: Allow
                   Action: lambda:InvokeFunction
                   Resource: !Ref InspectionAliasArn
+                - !Ref AWS::NoValue
+              - !If
+                - EnableSourcePreparation
+                - Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-source-preparation:${SourcePreparationWorkerVersion}'
                 - !Ref AWS::NoValue
               - !If
                 - EnableReleaseInventory

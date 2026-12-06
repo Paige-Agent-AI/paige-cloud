@@ -28,6 +28,7 @@ import { createPreviewAgentAuthentication } from "./private-preview-agent.mjs";
 import { privatePreviewStorage } from "./private-preview-storage.mjs";
 import { createEngineeringAgentAccess } from "./engineering-agent.mjs";
 import { createEngineeringAgentRenewal } from "./engineering-agent-renewal.mjs";
+import { createSourceAdmissionPreparationClient } from "./source-admission-preparation-client.mjs";
 
 function createCognitoIdentity({ userPoolId, clientId }) {
   const cognito = new CognitoIdentityProviderClient({});
@@ -304,6 +305,21 @@ if (process.env.CLOUD_ENGINEERING_AGENTS_ENABLED === "true") {
 const engineeringAgentRenewal = engineeringAgentAccess && renewableEnabled
   ? createEngineeringAgentRenewal({ records, grantIssuer: engineeringAgentAccess, issuer: CLOUD_SITE_ORIGIN })
   : undefined;
+let sourceAdmissionPreparation;
+if (process.env.CLOUD_SOURCE_PREPARATION_FUNCTION_ARN) {
+  const { InvokeCommand, LambdaClient } = await import("@aws-sdk/client-lambda");
+  const lambda = new LambdaClient({ maxAttempts: 1 });
+  try {
+    sourceAdmissionPreparation = createSourceAdmissionPreparationClient({
+      functionArn: process.env.CLOUD_SOURCE_PREPARATION_FUNCTION_ARN,
+      invoke: ({ functionArn, event }) => lambda.send(new InvokeCommand({
+        FunctionName: functionArn, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(event))
+      }), { abortSignal: AbortSignal.timeout(5500) })
+    });
+  } catch {
+    console.error("Protected source preparation is disabled because its configuration could not be validated");
+  }
+}
 if (CLOUD_INSPECTION_ALIAS) {
   const scope = parseInspectionScope(CLOUD_INSPECTION_SCOPE);
   const { decideGovernedExecution } = await import("./canonical-spine/governedExecution.mjs");
@@ -387,5 +403,6 @@ export const handler = createAccountHandler({
   privatePreviewAgent,
   engineeringAgentAccess,
   engineeringAgentConnectionsEnabled,
-  engineeringAgentRenewal
+  engineeringAgentRenewal,
+  sourceAdmissionPreparation
 });

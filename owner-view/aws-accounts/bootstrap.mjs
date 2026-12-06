@@ -54,6 +54,13 @@ async function applyAdditiveMigration(version, raw, execute) {
   return true;
 }
 
+export async function applySourceAdmissionMigrations({ admission, bindingRead, preparationReader }, execute) {
+  const admissionApplied = await applyAdditiveMigration("013", admission, execute);
+  const bindingReadApplied = await applyAdditiveMigration("015", bindingRead, execute);
+  const preparationReaderApplied = await applyAdditiveMigration("020", preparationReader, execute);
+  return admissionApplied || bindingReadApplied || preparationReaderApplied;
+}
+
 const bindingTransitionTable = "cloud_accounts.repository_binding_operations";
 const bindingTransitionWriter = "cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)";
 const bindingTransitionAbsent = `to_regclass('${bindingTransitionTable}') IS NULL
@@ -168,6 +175,11 @@ async function bootstrap(mode) {
   const admissionReceipt = renewalOnly
     ? await readFile(new URL("../sql/cloud-accounts/019-engineering-agent-admission-receipt.sql", import.meta.url), "utf8")
     : null;
+  const sourceAdmission = mode !== undefined ? null : {
+    admission: await readFile(new URL("../sql/cloud-accounts/013-repository-source-admission.sql", import.meta.url), "utf8"),
+    bindingRead: await readFile(new URL("../sql/cloud-accounts/015-source-admission-binding-read.sql", import.meta.url), "utf8"),
+    preparationReader: await readFile(new URL("../sql/cloud-accounts/020-source-preparation-reader.sql", import.meta.url), "utf8")
+  };
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
     ["006", configurationHistory], ["007", accountEmailAdmission], ["008", accountEmailCapacity],
@@ -218,6 +230,7 @@ async function bootstrap(mode) {
         ? await applyAdditiveMigration("014", engineeringAgentGrants, execute)
         : await applyAdditiveMigration("012", privatePreviewSetup, execute)) || applied;
     }
+    if (sourceAdmission) applied = (await applySourceAdmissionMigrations(sourceAdmission, execute)) || applied;
     await data.send(new CommitTransactionCommand(transaction));
   } catch (error) {
     try {
@@ -252,6 +265,11 @@ async function bootstrap(mode) {
       AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_bindings', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       ${bindingTransitionApplied ? `AND ${bindingTransitionPresent} AND ${bindingTransitionDenied("current_user")}` : ""}
       ${verifiesAgentGrants && !bindingTransitionApplied ? `AND ${bindingTransitionAbsent}` : ""}
+      ${sourceAdmission ? `AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_binding_operation_v2(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text, text, text)', 'EXECUTE')
+      AND NOT has_function_privilege(current_user, 'cloud_accounts.read_source_admission_binding_v1(uuid, uuid, text, text, text)', 'EXECUTE')
+      AND has_function_privilege('paige_cloud_source_preparation_reader', 'cloud_accounts.read_source_admission_binding_v1(uuid, uuid, text, text, text)', 'EXECUTE')
+      AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_source_admissions', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+      AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_source_admission_v1(uuid, uuid, uuid, text, text, text, uuid, uuid, text, jsonb)', 'EXECUTE')` : ""}
       ${verifiesAgentGrants ? `AND NOT has_table_privilege(current_user, 'cloud_accounts.engineering_agent_grants', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       AND has_function_privilege(current_user, 'cloud_accounts.issue_engineering_agent(uuid, uuid, text, text, text, uuid, text)', 'EXECUTE')
       AND has_function_privilege(current_user, 'cloud_accounts.list_engineering_agents(uuid, uuid, text, text, text)', 'EXECUTE')
