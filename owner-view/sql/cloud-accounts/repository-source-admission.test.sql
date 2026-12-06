@@ -39,6 +39,19 @@ $$;
 SET LOCAL ROLE paige_cloud_account_runtime;
 DO $$
 BEGIN
+  IF has_function_privilege(current_user,
+    'cloud_accounts.read_source_admission_binding_v1(uuid, uuid, text, text, text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'account runtime can call the source preparation reader';
+  END IF;
+  IF NOT has_function_privilege('paige_cloud_source_preparation_reader',
+    'cloud_accounts.read_source_admission_binding_v1(uuid, uuid, text, text, text)', 'EXECUTE')
+    OR has_function_privilege('paige_cloud_source_preparation_reader',
+      'cloud_accounts.account_details(uuid)', 'EXECUTE')
+    OR has_table_privilege('paige_cloud_source_preparation_reader', 'cloud_accounts.repository_bindings', 'SELECT, INSERT, UPDATE, DELETE')
+    OR has_function_privilege('paige_cloud_source_preparation_reader',
+      'cloud_accounts.record_repository_source_admission_v1(uuid, uuid, uuid, text, text, text, uuid, uuid, text, jsonb)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'source preparation reader exceeds its function-only boundary';
+  END IF;
   IF has_table_privilege(current_user, 'cloud_accounts.repository_source_admissions', 'SELECT, INSERT, UPDATE, DELETE') THEN
     RAISE EXCEPTION 'account runtime can access admission table';
   END IF;
@@ -98,7 +111,7 @@ BEGIN
       'Example/Source', 'refs/heads/main', connection, repeat('b', 40))->>'bindingId' IS DISTINCT FROM legacy_binding::text
   THEN RAISE EXCEPTION 'OIDC replacement failed or changed legacy replay'; END IF;
 
-  SET LOCAL ROLE paige_cloud_account_runtime;
+  SET LOCAL ROLE paige_cloud_source_preparation_reader;
   IF cloud_accounts.read_source_admission_binding_v1(actor, org, 'workspace', 'application', 'development')
        IS DISTINCT FROM jsonb_build_object('id', binding, 'repositoryId', '123', 'ref', 'refs/heads/main',
          'deliveryMethod', 'github-actions-oidc.v1', 'workflowPath', workflow)
@@ -150,7 +163,7 @@ BEGIN
     OR pg_temp.admit_source(operation, receipt, binding, proof)->>'replayed' IS DISTINCT FROM 'true'
     OR cloud_accounts.read_repository_binding(actor, org, 'workspace', 'application', 'development') IS DISTINCT FROM '{"binding":null}'::jsonb
   THEN RAISE EXCEPTION 'revoked denial, historical reconciliation, or scoped readback failed'; END IF;
-  SET LOCAL ROLE paige_cloud_account_runtime;
+  SET LOCAL ROLE paige_cloud_source_preparation_reader;
   IF cloud_accounts.read_source_admission_binding_v1(actor, org, 'workspace', 'application', 'development') IS NOT NULL
   THEN RAISE EXCEPTION 'source preparation returned a revoked binding'; END IF;
   RESET ROLE;

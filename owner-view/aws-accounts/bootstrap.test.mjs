@@ -102,7 +102,7 @@ test("renewal refuses to install or query new objects without the exact 014 rece
 });
 
 test("source bootstrap applies the existing writer schema before its scoped binding reader", async () => {
-  const source = { admission: "BEGIN; SELECT 13; COMMIT;", bindingRead: "BEGIN; SELECT 15; COMMIT;" };
+  const source = { admission: "BEGIN; SELECT 13; COMMIT;", bindingRead: "BEGIN; SELECT 15; COMMIT;", preparationReader: "BEGIN; SELECT 20; COMMIT;" };
   const ledger = new Map();
   const changes = [];
   async function execute(sql, parameters) {
@@ -113,10 +113,10 @@ test("source bootstrap applies the existing writer schema before its scoped bind
     }
   }
   assert.equal(await applySourceAdmissionMigrations(source, execute), true);
-  assert.deepEqual(changes, ["013", "015"]);
+  assert.deepEqual(changes, ["013", "015", "020"]);
   assert.equal(await applySourceAdmissionMigrations(source, execute), false);
-  assert.deepEqual(changes, ["013", "015"]);
+  assert.deepEqual(changes, ["013", "015", "020"]);
   await assert.rejects(applySourceAdmissionMigrations({ ...source, bindingRead: migration }, execute),
     /Applied migration differs/);
-  assert.deepEqual(changes, ["013", "015"]);
+  assert.deepEqual(changes, ["013", "015", "020"]);
 });
