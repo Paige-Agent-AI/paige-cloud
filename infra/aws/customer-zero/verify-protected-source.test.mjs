@@ -3,8 +3,8 @@ import test from "node:test";
 import { createAccountHandler } from "../../../owner-view/aws-accounts/handler.mjs";
 import { createSourceAdmissionPreparationClient, createSourceAdmissionPreparationWorker }
   from "../../../owner-view/aws-accounts/source-admission-preparation-client.mjs";
-import { prepareSourceAdmissionIntent, prepareSourceAdmissionRail, sourceAdmissionIntentSha256,
-  verifyProtectedSource, verifySourceAdmissionRail } from "./verify-protected-source.mjs";
+import { prepareSourceAdmissionIntent, prepareSourceAdmissionRail, prepareSourceAdmissionWork, sourceAdmissionIntentSha256,
+  verifyProtectedSource, verifySourceAdmissionRail, verifySourceAdmissionWorkRail } from "./verify-protected-source.mjs";
 import { createSourceAdmissionPreparation } from "./source-admission-preparation.mjs";
 
 function fixture() {
@@ -305,4 +305,91 @@ test("rejects absent, conflicting, failed and unrelated original receipts", () =
       ...input, rail: { state: "recorded", receipt: { ...input.rail.receipt, ...changed } },
     }), /Original Rail/);
   }
+});
+
+function workRailFixture() {
+  const { request, provider } = railFixture();
+  const { authorityContext } = prepareSourceAdmissionWork(request, provider);
+  const work = { id: "10000000-0000-4000-8000-000000000009", version: "3", attempt: 1 };
+  const jobAttemptId = work.id + ":" + work.attempt;
+  const binding = {
+    contract: "paige.cloud.repository-source-admission.v2",
+    ...authorityContext.cloudSourceAdmissionV2,
+    work,
+    bindingSha256: "f".repeat(64),
+  };
+  return {
+    request, provider, workRead: { state: "binding_observed", binding, jobAttemptId },
+    rail: { state: "recorded", receipt: {
+      id: "10000000-0000-4000-8000-000000000008",
+      tenant_id: request.railTenantId, actor_id: request.railActorId,
+      source_kind: "capability_run", source_id: request.operationId, source_revision: 0,
+      capability_key: "cloud_source_admission", outcome: "capability_succeeded",
+      job_attempt_id: jobAttemptId, detail: structuredClone(binding),
+    } },
+  };
+}
+
+test("prepares Work context from the exact approved source intent for the original resolver", () => {
+  const { request, provider } = railFixture();
+  const { authorityContext, sourceProof } = prepareSourceAdmissionWork(request, provider);
+  assert.deepEqual(sourceProof, verifyProtectedSource(provider).sourceProof);
+  assert.deepEqual(Object.keys(authorityContext), ["cloudSourceAdmissionV2"]);
+  const context = authorityContext.cloudSourceAdmissionV2;
+  assert.match(context.evidenceSha256, /^[a-f0-9]{64}$/);
+  assert.notEqual(context.evidenceSha256, prepareSourceAdmissionRail(request, provider).detail.evidenceSha256);
+  assert.deepEqual(context, {
+    approvalDecisionId: request.authorityDecisionId,
+    sourceIntentSha256: request.claimedIntentSha256,
+    evidenceSha256: context.evidenceSha256,
+    destination: {
+      organization: request.organization, project: request.project, application: request.application,
+      environment: request.environment, bindingId: request.bindingId,
+    },
+  });
+  assert.throws(() => prepareSourceAdmissionWork({ ...request, environment: "production" }, provider),
+    /redeemed Trust approval/);
+});
+
+test("verifies the native Work attempt and opaque binding against an independent current Rail receipt", () => {
+  const input = workRailFixture();
+  const { request, provider, workRead, rail } = input;
+  const { sourceProof, authorityContext } = prepareSourceAdmissionWork(request, provider);
+  assert.deepEqual(verifySourceAdmissionWorkRail(input), {
+    state: "rail_evidence_verified", railReceiptId: rail.receipt.id,
+    evidenceSha256: authorityContext.cloudSourceAdmissionV2.evidenceSha256, sourceProof,
+  });
+  assert.throws(() => verifySourceAdmissionRail(input), /Original Rail/);
+  assert.throws(() => verifySourceAdmissionWorkRail({ ...input, rail: railFixture().rail }), /Original Rail/);
+  assert.equal(workRead.binding.bindingSha256, "f".repeat(64));
+});
+
+test("holds prior, historical, foreign and uncertain receipts at the admission boundary", () => {
+  const input = workRailFixture();
+  for (const state of ["historical", "not_succeeded", "binding_observed", "unavailable", "conflict"]) {
+    assert.throws(() => verifySourceAdmissionWorkRail({ ...input, rail: { ...input.rail, state } }), /Original Rail/);
+  }
+  const { receipt } = input.rail;
+  const { detail } = receipt;
+  for (const patch of [
+    { job_attempt_id: detail.work.id + ":2" }, { source_revision: 1 }, { source_id: input.request.bindingId },
+    { actor_id: input.request.requester }, { tenant_id: input.request.organization },
+    { outcome: "capability_outcome_unknown" },
+    { detail: { ...detail, work: { ...detail.work, version: "4" } } },
+    { detail: { ...detail, approvalDecisionId: input.request.bindingId } },
+    { detail: { ...detail, bindingSha256: "d".repeat(64) } },
+    { detail: { ...detail, sourceIntentSha256: "d".repeat(64) } },
+    { detail: { ...detail, evidenceSha256: "d".repeat(64) } },
+    { detail: { ...detail, destination: { ...detail.destination, environment: "production" } } },
+  ]) {
+    assert.throws(() => verifySourceAdmissionWorkRail({ ...input, rail: {
+      state: "recorded", receipt: { ...receipt, ...patch },
+    } }), /Original Rail/);
+  }
+  for (const work of [{ ...detail.work, attempt: 2 }, { ...detail.work, version: "4" }]) {
+    assert.throws(() => verifySourceAdmissionWorkRail({ ...input, workRead: {
+      state: "binding_observed", binding: { ...detail, work }, jobAttemptId: work.id + ":" + work.attempt,
+    } }), /Original Rail/);
+  }
+  assert.throws(() => verifySourceAdmissionWorkRail({ ...input, workRead: undefined }), /Original Rail/);
 });

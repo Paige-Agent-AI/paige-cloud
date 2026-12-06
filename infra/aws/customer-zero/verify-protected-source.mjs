@@ -79,6 +79,7 @@ export function verifyProtectedSource({ approved, branch, ruleset, run, archive 
 }
 
 const railContract = "paige.cloud.repository-source-admission.v1";
+const workRailContract = "paige.cloud.repository-source-admission.v2";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const slug = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
@@ -102,7 +103,7 @@ export function sourceAdmissionIntentSha256(intent) {
 // The operator pins the Accounts intent, a current original authority decision
 // and the independently resolved original Rail identity. Keep the encoding
 // stable: this digest is filed as redacted detail through the original writer.
-export function prepareSourceAdmissionRail(request, provider) {
+function prepareSourceAdmissionEvidence(request, provider, contract) {
   const { authorityDecisionId, railTenantId, railActorId, claimedIntentSha256 } = request ?? {};
   if (![authorityDecisionId, railTenantId, railActorId].every(value => matches(uuid, value))) {
     throw new Error("Exact Cloud intent, authority decision and original Rail identity are required");
@@ -116,12 +117,26 @@ export function prepareSourceAdmissionRail(request, provider) {
     railTenantId, railActorId];
   const scope = [project, application, environment];
   const evidenceSha256 = createHash("sha256").update(JSON.stringify([
-    railContract, ...identifiers, ...scope, sourceProof,
+    contract, ...identifiers, ...scope, sourceProof,
   ])).digest("hex");
+  return { intent, evidenceSha256 };
+}
+
+export function prepareSourceAdmissionRail(request, provider) {
+  const { intent, evidenceSha256 } = prepareSourceAdmissionEvidence(request, provider, railContract);
   return {
-    sourceProof,
+    sourceProof: intent.sourceProof,
     detail: { contract: railContract, evidenceSha256 },
   };
+}
+
+function matchesSourceAdmissionReceipt(rail, request) {
+  const row = rail?.receipt;
+  return rail?.state === "recorded" && matches(uuid, row?.id) &&
+    row.tenant_id === request.railTenantId && row.actor_id === request.railActorId &&
+    row.source_kind === "capability_run" && row.source_id === request.operationId &&
+    row.source_revision === 0 && row.capability_key === "cloud_source_admission" &&
+    row.outcome === "capability_succeeded";
 }
 
 // Read the outcome independently through the original Rail reader. The cloud
@@ -129,11 +144,7 @@ export function prepareSourceAdmissionRail(request, provider) {
 export function verifySourceAdmissionRail({ request, provider, rail }) {
   const { sourceProof, detail } = prepareSourceAdmissionRail(request, provider);
   const row = rail?.receipt;
-  if (rail?.state !== "recorded" || !matches(uuid, row?.id) ||
-      row.tenant_id !== request.railTenantId || row.actor_id !== request.railActorId ||
-      row.source_kind !== "capability_run" || row.source_id !== request.operationId ||
-      row.source_revision !== 0 || row.capability_key !== "cloud_source_admission" ||
-      row.outcome !== "capability_succeeded" || row.detail?.contract !== detail.contract ||
+  if (!matchesSourceAdmissionReceipt(rail, request) || row.detail?.contract !== detail.contract ||
       row.detail?.evidenceSha256 !== detail.evidenceSha256 || Object.keys(row.detail).length !== 2) {
     throw new Error("Original Rail did not return an exact successful source admission receipt");
   }
@@ -145,17 +156,89 @@ export function verifySourceAdmissionRail({ request, provider, rail }) {
   };
 }
 
+// The original dispatch owner writes this projection into Work's immutable
+// authority_context. Work assigns the current attempt and opaque binding digest.
+export function prepareSourceAdmissionWork(request, provider) {
+  const { intent, evidenceSha256 } = prepareSourceAdmissionEvidence(request, provider, workRailContract);
+  const { organization, project, application, environment, bindingId, sourceProof } = intent;
+  return {
+    sourceProof,
+    authorityContext: {
+      cloudSourceAdmissionV2: {
+        approvalDecisionId: request.authorityDecisionId,
+        sourceIntentSha256: request.claimedIntentSha256,
+        evidenceSha256,
+        destination: { organization, project, application, environment, bindingId },
+      },
+    },
+  };
+}
+
+function exactKeys(value, keys) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function sameFields(value, expected) {
+  const keys = Object.keys(expected);
+  return exactKeys(value, keys) && keys.every(key => value[key] === expected[key]);
+}
+
+function matchesWorkDetail(detail, context, work, bindingSha256) {
+  return exactKeys(detail, [
+    "contract", "approvalDecisionId", "sourceIntentSha256", "evidenceSha256",
+    "destination", "work", "bindingSha256",
+  ]) && detail.contract === workRailContract &&
+    detail.approvalDecisionId === context.approvalDecisionId &&
+    detail.sourceIntentSha256 === context.sourceIntentSha256 &&
+    detail.evidenceSha256 === context.evidenceSha256 &&
+    sameFields(detail.destination, context.destination) &&
+    sameFields(detail.work, { id: work.id, version: work.version, attempt: work.attempt }) &&
+    detail.bindingSha256 === bindingSha256;
+}
+
+// workRead is the original scoped binding observation retained before the Rail
+// write. rail is the separate fresh current read, never the writer result.
+export function verifySourceAdmissionWorkRail({ request, provider, workRead, rail }) {
+  const { sourceProof, authorityContext } = prepareSourceAdmissionWork(request, provider);
+  const context = authorityContext.cloudSourceAdmissionV2;
+  const binding = workRead?.binding;
+  const work = binding?.work;
+  const row = rail?.receipt;
+  if (!exactKeys(workRead, ["state", "binding", "jobAttemptId"]) || workRead.state !== "binding_observed" ||
+      !matches(uuid, work?.id) || !matches(/^[1-9][0-9]{0,18}$/, work.version) ||
+      !Number.isInteger(work.attempt) || work.attempt < 1 || work.attempt > 2147483647 ||
+      !matches(sha256, binding.bindingSha256) ||
+      !matchesWorkDetail(binding, context, work, binding.bindingSha256) ||
+      workRead.jobAttemptId !== work.id + ":" + work.attempt ||
+      !exactKeys(rail, ["state", "receipt"]) || !matchesSourceAdmissionReceipt(rail, request) ||
+      row.job_attempt_id !== workRead.jobAttemptId ||
+      !matchesWorkDetail(row.detail, context, work, binding.bindingSha256)) {
+    throw new Error("Original Rail did not return an exact successful receipt for the current Work attempt");
+  }
+  return {
+    state: "rail_evidence_verified",
+    railReceiptId: row.id,
+    evidenceSha256: context.evidenceSha256,
+    sourceProof,
+  };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const [option, path] = process.argv.slice(2);
-    if (!(process.argv.length === 3 ||
-      (process.argv.length === 4 && ["--prepare-rail", "--verify-rail"].includes(option)))) {
-      throw new Error("Provide one private JSON file, optionally preceded by --prepare-rail or --verify-rail");
+    const modes = new Map([
+      ["--prepare-rail", ({ request, provider }) => prepareSourceAdmissionRail(request, provider)],
+      ["--verify-rail", verifySourceAdmissionRail],
+      ["--prepare-work", ({ request, provider }) => prepareSourceAdmissionWork(request, provider)],
+      ["--verify-work-rail", verifySourceAdmissionWorkRail],
+    ]);
+    if (!(process.argv.length === 3 || (process.argv.length === 4 && modes.has(option)))) {
+      throw new Error("Provide one private JSON file with an optional Rail or Work mode");
     }
     const input = JSON.parse(readFileSync(path ?? option, "utf8"));
-    const result = option === "--prepare-rail"
-      ? prepareSourceAdmissionRail(input.request, input.provider)
-      : option === "--verify-rail" ? verifySourceAdmissionRail(input) : verifyProtectedSource(input);
+    const verify = path === undefined ? verifyProtectedSource : modes.get(option);
+    const result = verify(input);
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error(`Protected source rejected: ${error instanceof SyntaxError ? "invalid JSON" : error.message}`);
