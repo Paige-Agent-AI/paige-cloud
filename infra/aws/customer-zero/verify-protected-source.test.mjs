@@ -3,7 +3,8 @@ import test from "node:test";
 import { createAccountHandler } from "../../../owner-view/aws-accounts/handler.mjs";
 import { createSourceAdmissionPreparationClient, createSourceAdmissionPreparationWorker }
   from "../../../owner-view/aws-accounts/source-admission-preparation-client.mjs";
-import { prepareSourceAdmissionIntent, prepareSourceAdmissionRail, prepareSourceAdmissionWork, sourceAdmissionIntentSha256,
+import { prepareSourceAdmissionIntent, prepareSourceAdmissionRail, prepareSourceAdmissionWork,
+  prepareSourceAdmissionWorkProposal, sourceAdmissionIntentSha256,
   verifyProtectedSource, verifySourceAdmissionRail, verifySourceAdmissionWorkRail } from "./verify-protected-source.mjs";
 import { createSourceAdmissionPreparation } from "./source-admission-preparation.mjs";
 
@@ -392,4 +393,28 @@ test("holds prior, historical, foreign and uncertain receipts at the admission b
     } }), /Original Rail/);
   }
   assert.throws(() => verifySourceAdmissionWorkRail({ ...input, workRead: undefined }), /Original Rail/);
+});
+
+test("prepares the original source-specific Work proposal from current server-resolved identities", () => {
+  const { request, provider } = railFixture();
+  const { authorityContext } = prepareSourceAdmissionWork(request, provider);
+  const proposal = prepareSourceAdmissionWorkProposal({
+    ...request, confirmationId: request.bindingId, claimRequestId: request.operationId, dispatch: true,
+  }, provider);
+  assert.deepEqual(proposal, {
+    toolName: "cloud_source_admission",
+    tenantId: request.railTenantId,
+    args: {
+      operation_id: request.operationId,
+      requester_id: request.railActorId,
+      cloudSourceAdmissionV2: authorityContext.cloudSourceAdmissionV2,
+    },
+  });
+  assert.notEqual(proposal.args.requester_id, request.requester);
+  assert.throws(() => prepareSourceAdmissionWorkProposal({
+    ...request, requester: request.railActorId,
+  }, provider), /redeemed Trust approval/);
+  assert.throws(() => prepareSourceAdmissionWorkProposal({
+    ...request, railActorId: "unmapped",
+  }, provider), /original Rail identity/);
 });

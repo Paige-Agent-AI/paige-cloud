@@ -174,6 +174,22 @@ export function prepareSourceAdmissionWork(request, provider) {
   };
 }
 
+// Construct the approved-argument shape for the source-specific native proposal.
+// The mapped original requester may differ from the Cloud Accounts actor.
+export function prepareSourceAdmissionWorkProposal(request, provider) {
+  const { authorityContext } = prepareSourceAdmissionWork(request, provider);
+  return {
+    toolName: "cloud_source_admission",
+    tenantId: request.railTenantId,
+    args: {
+      operation_id: request.operationId,
+      requester_id: request.railActorId,
+      cloudSourceAdmissionV2: authorityContext.cloudSourceAdmissionV2,
+    },
+  };
+}
+
+
 function exactKeys(value, keys) {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -231,6 +247,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       ["--prepare-rail", ({ request, provider }) => prepareSourceAdmissionRail(request, provider)],
       ["--verify-rail", verifySourceAdmissionRail],
       ["--prepare-work", ({ request, provider }) => prepareSourceAdmissionWork(request, provider)],
+      ["--prepare-work-proposal", ({ request, provider }) => prepareSourceAdmissionWorkProposal(request, provider)],
       ["--verify-work-rail", verifySourceAdmissionWorkRail],
     ]);
     if (!(process.argv.length === 3 || (process.argv.length === 4 && modes.has(option)))) {
