@@ -738,6 +738,41 @@ test("legacy in-flight entries without payloadHash conflict and never consult re
   assert.equal(recoverConsulted, false);
 });
 
+test("a throwing iterator factory answers sanitized 503 and releases the lease", async () => {
+  let releases = 0;
+  const throwingFeed = {};
+  Object.defineProperty(throwingFeed, Symbol.asyncIterator, {
+    get() { throw new Error("iterator factory fault"); },
+  });
+  const { host } = makeHost({
+    acquireLease: async () => ({ release: async () => { releases++; } }),
+    openWorkEvents: async () => throwingFeed,
+  });
+  const response = await host(eventsRequest({ context, cursor: null }));
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "work_unavailable" });
+  assert.equal(releases, 1);
+});
+
+test("signals with throwing aborted getters are treated as absent, never a rejection", async () => {
+  const hostile = {
+    get aborted() { throw new Error("unreadable aborted"); },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  let releases = 0;
+  const { host } = makeHost({
+    acquireLease: async () => ({ signal: hostile, release: async () => { releases++; } }),
+  });
+  const send = { context, action: { command: "ask_send", args: { chatId: null, message: "hi" } }, nonce: "hostile-signal" };
+  assert.equal((await host(commandRequest(send))).status, 202);
+  assert.equal(releases, 1);
+  const eventsResponse = await host(eventsRequest({ context, cursor: null }));
+  assert.equal(eventsResponse.status, 200);
+  await readStreamText(eventsResponse);
+  assert.equal(releases, 2);
+});
+
 test("unknown routes and query strings are refused without touching ports", async () => {
   const { host, calls } = makeHost();
   assert.equal((await host(new Request("https://work.example.test/nope"))).status, 404);

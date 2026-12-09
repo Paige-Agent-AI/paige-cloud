@@ -129,7 +129,10 @@ const scopeFields = ["organization", "project", "application", "environment"];
 const neverSignal = new AbortController().signal;
 
 function isAbortSignal(value) {
-  return !!value && typeof value === "object" && typeof value.aborted === "boolean" &&
+  if (!value || typeof value !== "object") return false;
+  let aborted;
+  try { aborted = value.aborted; } catch { return false; }
+  return typeof aborted === "boolean" &&
     typeof value.addEventListener === "function" && typeof value.removeEventListener === "function";
 }
 
@@ -533,12 +536,17 @@ export function createHostedWorkHost({
       await releaseLease(lease);
       return errorResponse(503, "work_unavailable");
     }
-    const iterator = events && typeof events === "object" &&
-      (Symbol.asyncIterator in Object(events) || Symbol.iterator in Object(events))
-      ? (typeof events[Symbol.asyncIterator] === "function"
-          ? events[Symbol.asyncIterator]()
-          : events[Symbol.iterator]())
-      : null;
+    let iterator = null;
+    try {
+      iterator = events && typeof events === "object" &&
+        (Symbol.asyncIterator in Object(events) || Symbol.iterator in Object(events))
+        ? (typeof events[Symbol.asyncIterator] === "function"
+            ? events[Symbol.asyncIterator]()
+            : events[Symbol.iterator]())
+        : null;
+    } catch {
+      iterator = null;
+    }
     if (!iterator || typeof iterator.next !== "function") {
       feedCombined.dispose();
       stopCombined.dispose();
