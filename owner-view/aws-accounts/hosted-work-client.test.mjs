@@ -56,6 +56,12 @@ test("golden vectors bind Work signatures to method, path, payload and timestamp
   await stream.cancel();
   assert.equal(calls[1].url, "https://work.example.test/events");
   assert.equal(calls[1].init.headers["last-event-id"], "evt-1");
+  // G1: the exact signed payload text rides in the payload header so the
+  // host can verify the HMAC and re-derive authority before subscribing.
+  assert.equal(
+    Buffer.from(calls[1].init.headers["x-paige-work-payload"], "base64url").toString("utf8"),
+    JSON.stringify({ context, cursor: "evt-1" }),
+  );
   assert.equal(calls[1].init.headers["x-paige-work-timestamp"], "1700000000");
   assert.equal(
     calls[1].init.headers["x-paige-work-signature"],

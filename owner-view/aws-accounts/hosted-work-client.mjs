@@ -7,8 +7,8 @@ import { createHmac } from "node:crypto";
 // (protected deployment configuration), and this client speaks one small
 // signed protocol to it:
 //
-//   POST <endpoint>/commands   {context, action, nonce}
-//   GET  <endpoint>/events     Last-Event-ID cursor header, SSE response
+//   POST <endpoint>/commands   {context, action, nonce}        (body)
+//   GET  <endpoint>/events     {context, cursor}               (signed payload header)
 //
 // Every request carries an HMAC assertion over the method, path, payload
 // (scoped context, action/cursor, nonce) and timestamp under the
@@ -18,6 +18,14 @@ import { createHmac } from "node:crypto";
 // its own protected records; it remains the only component allowed to
 // dispatch work, persist conversations, or open inference. Absence of a
 // binding fails closed: commands answer 503 and no stream is fabricated.
+//
+// GET /events has no body, so the exact signed payload text travels in
+// the x-paige-work-payload header (base64url). The host verifies the
+// HMAC over that exact text, then parses context and cursor from it —
+// without this, an initial subscribe (cursor null) is unauthenticatable
+// and the host cannot re-derive authority before opening the feed. The
+// cursor also arrives as the standard last-event-id header when present;
+// the host requires the two to agree.
 
 function unavailable() {
   return { status: 503, body: { error: "work_unavailable" } };
@@ -78,7 +86,10 @@ export function createHttpWorkPorts({ endpoint, secret, fetchImpl = fetch, clock
     let response;
     try {
       response = await fetchImpl(base.origin + "/events", {
-        headers: headersFor(`GET /events\0${payload}`, cursor ? { "last-event-id": cursor } : {}),
+        headers: headersFor(`GET /events\0${payload}`, {
+          "x-paige-work-payload": Buffer.from(payload, "utf8").toString("base64url"),
+          ...(cursor ? { "last-event-id": cursor } : {}),
+        }),
         signal,
       });
     } catch {
