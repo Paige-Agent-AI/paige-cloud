@@ -554,6 +554,190 @@ test("uncertain outcomes recover the recorded result by nonce+payloadHash withou
   assert.equal(dispatches, 1);
 });
 
+function duckSignal() {
+  const listeners = new Set();
+  return {
+    aborted: false,
+    addEventListener(type, fn) { if (type === "abort") listeners.add(fn); },
+    removeEventListener(type, fn) { if (type === "abort") listeners.delete(fn); },
+    abort() {
+      this.aborted = true;
+      for (const fn of [...listeners]) fn();
+      listeners.clear();
+    },
+  };
+}
+
+function signedFakeRequest(payloadObject, signal) {
+  const raw = JSON.stringify(payloadObject);
+  return {
+    url: "https://work.example.test/commands",
+    method: "POST",
+    headers: new Headers({
+      "x-paige-work-timestamp": String(nowSeconds),
+      "x-paige-work-signature": sign(`POST /commands\0${raw}`),
+    }),
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(raw));
+        controller.close();
+      },
+    }),
+    signal,
+  };
+}
+
+test("duck-typed lease and request signals combine without rejection and propagate withdrawal", async () => {
+  // Lease signal duck (POST): dispatch receives a real AbortSignal that
+  // mirrors the duck's abort.
+  const leaseDuck = duckSignal();
+  let dispatchSawRealSignal = false;
+  let abortedAfterDuckAbort = null;
+  const leaseHost = makeHost({
+    acquireLease: async () => ({ signal: leaseDuck, release: async () => {} }),
+    dispatchWork: async ({ signal }) => {
+      dispatchSawRealSignal = signal instanceof AbortSignal;
+      leaseDuck.abort();
+      abortedAfterDuckAbort = signal.aborted;
+      return { status: 202, body: { turnId: "turn-1" } };
+    },
+  });
+  const leaseSend = { context, action: { command: "ask_send", args: { chatId: null, message: "hi" } }, nonce: "duck-lease" };
+  assert.equal((await leaseHost.host(commandRequest(leaseSend))).status, 202);
+  assert.equal(dispatchSawRealSignal, true);
+  assert.equal(abortedAfterDuckAbort, true);
+
+  // Request signal duck (POST): pre-aborted duck answers opaque 404 before
+  // lease/dispatch, never a rejected handler.
+  const requestDuck = duckSignal();
+  requestDuck.aborted = true;
+  const { host, calls } = makeHost();
+  const statusBody = { context, action: { command: "ask_status", args: {} }, nonce: null };
+  assert.equal((await host(signedFakeRequest(statusBody, requestDuck))).status, 404);
+  assert.equal(calls.dispatch.length, 0);
+
+  // Request signal duck (GET /events): valid signed payload over a duck
+  // signal streams normally; aborting the duck ends the feed.
+  const eventsDuck = duckSignal();
+  const eventsHost = makeHost({
+    openWorkEvents: async ({ signal }) => (async function* () {
+      yield { id: "evt-1", event: "turn.accepted", data: {} };
+      await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      yield { id: "evt-2", event: "turn.done", data: {} };
+    })(),
+  });
+  const eventsReq = eventsRequest({ context, cursor: null });
+  const fakeEventsReq = {
+    url: eventsReq.url, method: "GET", headers: eventsReq.headers, body: null, signal: eventsDuck,
+  };
+  const response = await eventsHost.host(fakeEventsReq);
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  while (!text.includes("evt-1")) {
+    const part = await reader.read();
+    if (part.done) break;
+    text += decoder.decode(part.value, { stream: true });
+  }
+  assert.match(text, /evt-1/);
+  eventsDuck.abort();
+  while (true) {
+    const part = await reader.read();
+    if (part.done) break;
+    text += decoder.decode(part.value, { stream: true });
+  }
+  assert.doesNotMatch(text, /evt-2/);
+});
+
+test("serialization failure stops the iterator before releasing the lease", async () => {
+  const order = [];
+  const { host } = makeHost({
+    acquireLease: async () => ({ release: async () => { order.push("lease-released"); } }),
+    openWorkEvents: async () => (async function* () {
+      try {
+        yield { id: "evt-1", event: "turn.tick", data: { big: 10n } };
+      } finally {
+        order.push("iterator-stopped");
+      }
+    })(),
+  });
+  const response = await host(eventsRequest({ context, cursor: null }));
+  assert.equal(response.status, 200);
+  await readStreamText(response);
+  assert.deepEqual(order, ["iterator-stopped", "lease-released"]);
+});
+
+test("cancel while next() is pending returns the iterator exactly once, before lease release", async () => {
+  const order = [];
+  let returnCalls = 0;
+  let releaseNext;
+  const pending = new Promise(resolve => { releaseNext = resolve; });
+  const iterator = {
+    next: () => pending.then(() => ({ done: false, value: { id: "evt-9", event: "turn.tick", data: {} } })),
+    return: async () => {
+      returnCalls++;
+      order.push("iterator-return");
+      releaseNext();
+      return { done: true };
+    },
+  };
+  const { host } = makeHost({
+    acquireLease: async () => ({ release: async () => { order.push("lease-released"); } }),
+    openWorkEvents: async () => ({
+      [Symbol.asyncIterator]() { return iterator; },
+    }),
+  });
+  const response = await host(eventsRequest({ context, cursor: null }));
+  const reader = response.body.getReader();
+  const first = await reader.read(); // ready frame; next pull stays pending
+  assert.match(new TextDecoder().decode(first.value), /ready/);
+  const pendingRead = reader.read();
+  for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+  await reader.cancel();
+  const tail = await pendingRead;
+  assert.equal(tail.done, true);
+  assert.equal(returnCalls, 1);
+  assert.deepEqual(order, ["iterator-return", "lease-released"]);
+});
+
+test("no ready frame is emitted after a pre-aborted lease signal", async () => {
+  const aborted = new AbortController();
+  aborted.abort();
+  let releases = 0;
+  const { host } = makeHost({
+    acquireLease: async () => ({ signal: aborted.signal, release: async () => { releases++; } }),
+  });
+  const response = await host(eventsRequest({ context, cursor: null }));
+  assert.equal(response.status, 200);
+  const text = await readStreamText(response);
+  assert.equal(text, "");
+  assert.equal(releases, 1);
+});
+
+test("legacy in-flight entries without payloadHash conflict and never consult recoverOutcome", async () => {
+  let recoverConsulted = false;
+  const legacyStore = {
+    claim: async () => ({ state: "in_flight" }),
+    complete: async () => {},
+    release: async () => {},
+  };
+  const host = createHostedWorkHost({
+    secret,
+    clock,
+    acquireLease: async () => ({}),
+    dispatchWork: async () => ({ status: 202, body: { turnId: "turn-1" } }),
+    openWorkEvents: async () => [],
+    replayStore: legacyStore,
+    recoverOutcome: async () => { recoverConsulted = true; return { status: 202, body: { turnId: "foreign" } }; },
+  });
+  const send = { context, action: { command: "ask_send", args: { chatId: null, message: "hi" } }, nonce: "legacy-1" };
+  const response = await host(commandRequest(send));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "work_nonce_conflict" });
+  assert.equal(recoverConsulted, false);
+});
+
 test("unknown routes and query strings are refused without touching ports", async () => {
   const { host, calls } = makeHost();
   assert.equal((await host(new Request("https://work.example.test/nope"))).status, 404);

@@ -100,7 +100,10 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 //     The store keys/compared on every bound field above; a hash mismatch
 //     on an existing entry is "conflict", never a replay.
 //   replayStore.complete({scope, actorId, sessionId, command, nonce, payloadHash, ttlSeconds}, {status, body})
-//   replayStore.release({scope, actorId, sessionId, command, nonce})
+//   replayStore.release({scope, actorId, sessionId, command, nonce, payloadHash})
+//     Deletes a claimed entry for this payload; a completed entry whose
+//     stored payloadHash differs is corrupt and may be cleared, while a
+//     matching completed entry is a receipt and is never released.
 //     Production must back this with the original durable Work store; an
 //     in-memory store is qualification-only and must never be composed
 //     into a serving deployment.
@@ -132,6 +135,28 @@ function isAbortSignal(value) {
 
 function requestSignalOf(request) {
   return isAbortSignal(request?.signal) ? request.signal : neverSignal;
+}
+
+// AbortSignal.any brand-checks its inputs and THROWS on duck-typed
+// (cross-realm or hand-rolled) signals, so combination is done manually
+// through one real AbortController mirroring every input's aborted state
+// and abort event. dispose() detaches all listeners.
+function combineSignals(inputs) {
+  const controller = new AbortController();
+  const detach = [];
+  const mirror = () => { if (!controller.signal.aborted) controller.abort(); };
+  for (const input of inputs) {
+    if (!isAbortSignal(input)) continue;
+    if (input.aborted) { mirror(); continue; }
+    try {
+      input.addEventListener("abort", mirror, { once: true });
+      detach.push(() => { try { input.removeEventListener("abort", mirror); } catch { /* already detached */ } });
+    } catch { /* a signal refusing listeners cannot be mirrored; aborted state already checked */ }
+  }
+  return {
+    signal: controller.signal,
+    dispose: () => { for (const fn of detach) fn(); detach.length = 0; },
+  };
 }
 
 function actionPayloadHash(action) {
@@ -283,12 +308,13 @@ export function createHostedWorkHost({
     try {
       lease = await acquireLease(context, requestSignal);
     } catch {
-      return { fault: true };
+      return { fault: true, lease: null, signal: requestSignal, dispose: () => {} };
     }
-    if (!lease || typeof lease !== "object") return { fault: false, lease: null };
-    const signals = [requestSignal];
-    if (isAbortSignal(lease.signal)) signals.push(lease.signal);
-    return { fault: false, lease, signal: AbortSignal.any(signals) };
+    if (!lease || typeof lease !== "object") {
+      return { fault: false, lease: null, signal: requestSignal, dispose: () => {} };
+    }
+    const combined = combineSignals([requestSignal, lease.signal]);
+    return { fault: false, lease, signal: combined.signal, dispose: combined.dispose };
   }
 
   async function releaseLease(lease) {
@@ -324,8 +350,8 @@ export function createHostedWorkHost({
     if (requestSignal.aborted) return errorResponse(404, "not_found");
 
     const admitted = await admit(context, requestSignal);
-    if (admitted.fault) return errorResponse(503, "work_unavailable");
-    if (!admitted.lease) return errorResponse(404, "not_found");
+    if (admitted.fault) { admitted.dispose(); return errorResponse(503, "work_unavailable"); }
+    if (!admitted.lease) { admitted.dispose(); return errorResponse(404, "not_found"); }
     const { lease, signal } = admitted;
 
     const payloadHash = actionPayloadHash(action);
@@ -362,7 +388,10 @@ export function createHostedWorkHost({
         }
         if (claim.state === "conflict") return errorResponse(409, "work_nonce_conflict");
         if (claim.state === "in_flight") {
-          if (claim.payloadHash && claim.payloadHash !== payloadHash) {
+          // A legacy/foreign in-flight entry without a payload hash cannot
+          // prove payload identity: conflict, and recoverOutcome (keyed by
+          // the hash it cannot check) is never consulted.
+          if (!claim.payloadHash || claim.payloadHash !== payloadHash) {
             return errorResponse(409, "work_nonce_conflict");
           }
           // Same-payload retry against a retained claim: resolve the
@@ -434,6 +463,7 @@ export function createHostedWorkHost({
         : new Response(null, { status: result.status, headers: quietHeaders });
     } finally {
       await releaseLease(lease);
+      admitted.dispose();
     }
   }
 
@@ -473,25 +503,33 @@ export function createHostedWorkHost({
     if (requestSignal.aborted) return errorResponse(404, "not_found");
 
     // Consumer cancellation must also stop the upstream feed promptly;
-    // the combined signal carries it into the original feed port.
+    // the combined signal carries it into the original feed port. All
+    // combinations go through combineSignals (duck-safe, disposable).
     const stop = new AbortController();
     const onRequestAbort = () => stop.abort();
-    requestSignal.addEventListener("abort", onRequestAbort, { once: true });
+    try { requestSignal.addEventListener("abort", onRequestAbort, { once: true }); } catch { /* combined mirror below still tracks aborted state */ }
+    const detachRequestAbort = () => { try { requestSignal.removeEventListener("abort", onRequestAbort); } catch { /* already detached */ } };
 
-    const admitted = await admit(context, AbortSignal.any([requestSignal, stop.signal]));
+    const stopCombined = combineSignals([requestSignal, stop.signal]);
+    const admitted = await admit(context, stopCombined.signal);
     if (admitted.fault || !admitted.lease) {
-      requestSignal.removeEventListener("abort", onRequestAbort);
+      admitted.dispose();
+      stopCombined.dispose();
+      detachRequestAbort();
       return errorResponse(admitted.fault ? 503 : 404, admitted.fault ? "work_unavailable" : "not_found");
     }
     const { lease } = admitted;
-    const signal = AbortSignal.any([requestSignal, stop.signal,
-      ...(isAbortSignal(lease.signal) ? [lease.signal] : [])]);
+    const feedCombined = combineSignals([requestSignal, stop.signal, lease.signal]);
+    const signal = feedCombined.signal;
+    admitted.dispose();
 
     let events;
     try {
       events = await openWorkEvents({ context, lease, cursor, signal });
     } catch {
-      requestSignal.removeEventListener("abort", onRequestAbort);
+      feedCombined.dispose();
+      stopCombined.dispose();
+      detachRequestAbort();
       await releaseLease(lease);
       return errorResponse(503, "work_unavailable");
     }
@@ -502,7 +540,9 @@ export function createHostedWorkHost({
           : events[Symbol.iterator]())
       : null;
     if (!iterator || typeof iterator.next !== "function") {
-      requestSignal.removeEventListener("abort", onRequestAbort);
+      feedCombined.dispose();
+      stopCombined.dispose();
+      detachRequestAbort();
       await releaseLease(lease);
       return errorResponse(503, "work_unavailable");
     }
@@ -511,11 +551,33 @@ export function createHostedWorkHost({
     const releaseOnce = async () => {
       if (released) return;
       released = true;
-      requestSignal.removeEventListener("abort", onRequestAbort);
+      detachRequestAbort();
+      feedCombined.dispose();
+      stopCombined.dispose();
       await releaseLease(lease);
     };
     let readySent = false;
     let finished = false;
+    // Every termination path funnels through stopIteratorOnce()+releaseOnce
+    // in that order: the upstream iterator is stopped exactly once (its
+    // return() awaited) BEFORE the lease is released, including feed-throw,
+    // null-result and serialization-failure paths. Pulls/cancels racing an
+    // in-flight next() share the same single stop promise.
+    let stopPromise = null;
+    const stopIteratorOnce = () => {
+      if (!stopPromise) {
+        stopPromise = (async () => {
+          try { await iterator.return?.(); } catch { /* iterator fault on stop only ends the feed */ }
+        })();
+      }
+      return stopPromise;
+    };
+    const finishStream = async (controller) => {
+      finished = true;
+      await stopIteratorOnce();
+      if (controller) { try { controller.close(); } catch { /* already closed/cancelled */ } }
+      await releaseOnce();
+    };
     // Pull-based: records are produced only as the consumer demands them,
     // so a slow consumer or large replay burst cannot accumulate unbounded
     // ahead of demand. The lease is released only after the upstream
@@ -525,25 +587,17 @@ export function createHostedWorkHost({
         if (finished) return;
         try {
           if (!readySent) {
+            // No ready frame after withdrawal: an aborted lease ends the
+            // stream before anything is emitted.
+            if (signal.aborted) { await finishStream(controller); return; }
             readySent = true;
             controller.enqueue(encoder.encode("event: ready\ndata: {}\n\n"));
             return;
           }
-          if (signal.aborted) {
-            finished = true;
-            try { await iterator.return?.(); } catch { /* iterator fault on stop only ends the feed */ }
-            controller.close();
-            await releaseOnce();
-            return;
-          }
+          if (signal.aborted) { await finishStream(controller); return; }
           const next = await iterator.next();
-          if (next.done || signal.aborted) {
-            finished = true;
-            if (!next.done) { try { await iterator.return?.(); } catch { /* stop-only fault */ } }
-            controller.close();
-            await releaseOnce();
-            return;
-          }
+          if (finished) return; // cancelled while next() was pending; cancel() owns stop+release
+          if (!next || next.done || signal.aborted) { await finishStream(controller); return; }
           const record = next.value;
           const data = record && typeof record === "object" && typeof record.data !== "string"
             ? JSON.stringify(record.data) : record?.data;
@@ -553,23 +607,18 @@ export function createHostedWorkHost({
               typeof record.id !== "string" || !eventPattern.test(record.id) ||
               typeof record.event !== "string" || !eventPattern.test(record.event) ||
               typeof data !== "string" || /[\r\n]/.test(data)) {
-            finished = true;
-            try { await iterator.return?.(); } catch { /* stop-only fault */ }
-            controller.close();
-            await releaseOnce();
+            await finishStream(controller);
             return;
           }
           controller.enqueue(encoder.encode(`id: ${record.id}\nevent: ${record.event}\ndata: ${data}\n\n`));
         } catch {
-          finished = true;
-          try { controller.close(); } catch { /* already closed/cancelled */ }
-          await releaseOnce();
+          await finishStream(controller);
         }
       },
       async cancel() {
         stop.abort();
         finished = true;
-        try { await iterator.return?.(); } catch { /* iterator fault on stop only ends the feed */ }
+        await stopIteratorOnce();
         await releaseOnce();
       },
     });
