@@ -773,6 +773,31 @@ test("signals with throwing aborted getters are treated as absent, never a rejec
   assert.equal(releases, 2);
 });
 
+test("throwing next/addEventListener getters degrade to absent signals and sanitized 503", async () => {
+  const hostileGetterSignal = { aborted: false };
+  Object.defineProperty(hostileGetterSignal, "addEventListener", {
+    get() { throw new Error("unreadable addEventListener"); },
+  });
+  hostileGetterSignal.removeEventListener = () => {};
+  let releases = 0;
+  const { host } = makeHost({
+    acquireLease: async () => ({ signal: hostileGetterSignal, release: async () => { releases++; } }),
+    openWorkEvents: async () => {
+      const badIterator = {};
+      Object.defineProperty(badIterator, "next", {
+        get() { throw new Error("unreadable next"); },
+      });
+      return { [Symbol.asyncIterator]() { return badIterator; } };
+    },
+  });
+  const send = { context, action: { command: "ask_send", args: { chatId: null, message: "hi" } }, nonce: "hostile-getters" };
+  assert.equal((await host(commandRequest(send))).status, 202);
+  const eventsResponse = await host(eventsRequest({ context, cursor: null }));
+  assert.equal(eventsResponse.status, 503);
+  assert.deepEqual(await eventsResponse.json(), { error: "work_unavailable" });
+  assert.equal(releases, 2);
+});
+
 test("unknown routes and query strings are refused without touching ports", async () => {
   const { host, calls } = makeHost();
   assert.equal((await host(new Request("https://work.example.test/nope"))).status, 404);

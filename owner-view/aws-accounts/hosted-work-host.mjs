@@ -130,10 +130,12 @@ const neverSignal = new AbortController().signal;
 
 function isAbortSignal(value) {
   if (!value || typeof value !== "object") return false;
-  let aborted;
-  try { aborted = value.aborted; } catch { return false; }
-  return typeof aborted === "boolean" &&
-    typeof value.addEventListener === "function" && typeof value.removeEventListener === "function";
+  try {
+    return typeof value.aborted === "boolean" &&
+      typeof value.addEventListener === "function" && typeof value.removeEventListener === "function";
+  } catch {
+    return false;
+  }
 }
 
 function requestSignalOf(request) {
@@ -544,10 +546,11 @@ export function createHostedWorkHost({
             ? events[Symbol.asyncIterator]()
             : events[Symbol.iterator]())
         : null;
+      if (!iterator || typeof iterator.next !== "function") iterator = null;
     } catch {
       iterator = null;
     }
-    if (!iterator || typeof iterator.next !== "function") {
+    if (!iterator) {
       feedCombined.dispose();
       stopCombined.dispose();
       detachRequestAbort();
