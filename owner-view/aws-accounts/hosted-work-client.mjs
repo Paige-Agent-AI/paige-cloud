@@ -1,0 +1,90 @@
+import { createHmac } from "node:crypto";
+
+// HTTP binding to a deployment's original Work host.
+//
+// The hosted runtime stays free of any specific Work implementation: a
+// deployment binds its qualified Work host by endpoint and shared secret
+// (protected deployment configuration), and this client speaks one small
+// signed protocol to it:
+//
+//   POST <endpoint>/commands   {context, action, nonce}
+//   GET  <endpoint>/events     Last-Event-ID cursor header, SSE response
+//
+// Every request carries an HMAC assertion over the scoped context,
+// action, nonce and timestamp under the deployment secret. The Work host
+// verifies the assertion, re-derives authority from its own protected
+// records, and remains the only component allowed to dispatch work,
+// persist conversations, or open inference. Absence of a binding fails
+// closed: commands answer 503 and no event stream is fabricated.
+
+function unavailable() {
+  return { status: 503, body: { error: "work_unavailable" } };
+}
+
+export function createHttpWorkPorts({ endpoint, secret, fetchImpl = fetch, clock = () => new Date() }) {
+  if (typeof secret !== "string" || Buffer.byteLength(secret) < 32) {
+    throw new TypeError("Expected a Work binding secret of at least 32 bytes");
+  }
+  let base;
+  try {
+    base = new URL(endpoint);
+  } catch {
+    throw new TypeError("Expected an exact HTTPS Work endpoint");
+  }
+  if (base.protocol !== "https:" || base.origin !== endpoint || base.username || base.password) {
+    throw new TypeError("Expected an exact HTTPS Work endpoint");
+  }
+  const key = Buffer.from(secret);
+  const sign = payload => createHmac("sha256", key)
+    .update(payload).digest("hex");
+
+  function headersFor(payload, extra = {}) {
+    const timestamp = String(Math.floor(clock().getTime() / 1000));
+    const signature = sign(payload + "\0" + timestamp);
+    return {
+      "x-paige-work-timestamp": timestamp,
+      "x-paige-work-signature": signature,
+      ...extra,
+    };
+  }
+
+  async function invokeOriginal(context, action, nonce, signal) {
+    const payload = JSON.stringify({ context, action, nonce });
+    let response;
+    try {
+      response = await fetchImpl(base.origin + "/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headersFor(payload) },
+        body: payload,
+        signal,
+      });
+    } catch {
+      return unavailable();
+    }
+    const text = await response.text().catch(() => null);
+    if (text === null) return unavailable();
+    if (response.status === 204 || response.status === 205) return { status: response.status };
+    try {
+      return { status: response.status, body: JSON.parse(text) };
+    } catch {
+      return unavailable();
+    }
+  }
+
+  async function openOriginalEvents(context, cursor, signal) {
+    const payload = JSON.stringify({ context, cursor });
+    let response;
+    try {
+      response = await fetchImpl(base.origin + "/events", {
+        headers: headersFor(payload, cursor ? { "last-event-id": cursor } : {}),
+        signal,
+      });
+    } catch {
+      return null;
+    }
+    if (!response.ok || !(response.body instanceof ReadableStream)) return null;
+    return response.body;
+  }
+
+  return Object.freeze({ invokeOriginal, openOriginalEvents });
+}
