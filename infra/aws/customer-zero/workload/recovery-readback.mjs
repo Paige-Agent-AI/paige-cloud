@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readRuntimeWorkloadObservation } from "../../../../owner-view/aws-accounts/workload-observation.mjs";
+import { isWorkloadStoragePin } from "./storage-readback.mjs";
 
 // Cloud's provider evidence boundary. A matching target is independent evidence of
 // current health. It does not attribute an effect to an approved attempt or permit a retry.
@@ -12,11 +13,17 @@ const functionArn = /^arn:aws:lambda:[a-z0-9-]+:\d{12}:function:[a-zA-Z0-9_-]+$/
 const aliasName = /^(?![0-9]+$)[a-zA-Z0-9_-]{1,128}$/;
 const scopeFields = ["organization", "project", "application", "environment"];
 const unverified = reason => ({ state: "unverified", reason });
+export const recoveryReadbackSchema = "paige.cloud.workload.recovery-readback.v1";
+
+export function isRecoveryRegistration(target) {
+  return typeof target?.functionArn === "string" && functionArn.test(target.functionArn) &&
+    typeof target.alias === "string" && aliasName.test(target.alias) &&
+    isWorkloadStoragePin(target.storage);
+}
 
 export function verifyRecoveryTarget(input, now = Date.now()) {
   const { expected, startedAt, aliasBefore, invocation, configuration, aliasAfter } = input ?? {};
-  if (!expected || !functionArn.test(expected.functionArn) || typeof expected.alias !== "string" ||
-      !aliasName.test(expected.alias) || typeof expected.version !== "string" ||
+  if (!isRecoveryRegistration(expected) || typeof expected.version !== "string" ||
       !version.test(expected.version) || !commit.test(expected.commit) || !codeDigest.test(expected.codeSha256) ||
       !scopeFields.every(key => typeof expected.scope?.[key] === "string" && expected.scope[key])) {
     return unverified("invalid_target");
@@ -39,12 +46,13 @@ export function verifyRecoveryTarget(input, now = Date.now()) {
       configuration.CodeSha256 !== expected.codeSha256) {
     return unverified("immutable_version_mismatch");
   }
-  const objectVersion = configuration.Environment?.Variables?.CLOUD_WORKLOAD_VERSION;
-  if (configuration.Environment?.Error || typeof objectVersion !== "string" ||
-      !objectVersion.trim() || objectVersion === "null") {
+  const variables = configuration.Environment?.Variables;
+  const { bucket, dataVersion } = expected.storage;
+  if (configuration.Environment?.Error || variables?.CLOUD_WORKLOAD_BUCKET !== bucket ||
+      variables.CLOUD_WORKLOAD_VERSION !== dataVersion) {
     return unverified("immutable_dependency_unverified");
   }
-  const observation = readRuntimeWorkloadObservation(invocation, expected.scope, now, objectVersion);
+  const observation = readRuntimeWorkloadObservation(invocation, expected.scope, now, dataVersion);
   if (observation?.state !== "healthy" || Date.parse(observation.observedAt) < started - 3_000 ||
       observation.release.version !== expected.version || observation.release.commit !== expected.commit) {
     return unverified("runtime_observation_mismatch");
@@ -56,7 +64,9 @@ export function verifyRecoveryTarget(input, now = Date.now()) {
     return unverified("runtime_configuration_mismatch");
   }
   return {
+    schema: recoveryReadbackSchema,
     state: "target_verified",
+    scope: Object.fromEntries(scopeFields.map(key => [key, observation.scope[key]])),
     observedAt: observation.observedAt,
     release: { version: expected.version, commit: expected.commit, codeSha256: expected.codeSha256 },
     evidenceSha256: observation.evidence.sha256,

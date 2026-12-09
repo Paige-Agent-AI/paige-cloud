@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isRecoveryRegistration, verifyRecoveryTarget } from "./recovery-readback.mjs";
 
 // PAIGE Agent AI 79e2f303, supabase/functions/_shared/eval/trajectory-registry.ts.
 const evaluatorDigest = "bb84db8c0c04aace17618fcddfb98a76ff99b00d22f4e9ec9ad7f59a3202c398";
@@ -22,7 +23,12 @@ const changeSet = value => typeof value === "string" && /^arn:aws:cloudformation
 // Criteria are specific to the verified Cloud drill. Original PAIGE Intelligence owns
 // the verdict semantics. This operator tool consumes already verified provider receipts.
 export function gradeRecovery(facts, evaluatorVerdict) {
-  const { baseline, fault, approval, recovered } = facts;
+  const { baseline, fault, approval, recoveryCapture } = facts;
+  // Replay at the retained observation time so archived provider captures can
+  // be checked without substituting a scope or using the grader's wall clock.
+  const recovered = instant(recoveryCapture?.capturedAt)
+    ? verifyRecoveryTarget(recoveryCapture, Date.parse(recoveryCapture.capturedAt))
+    : null;
   const plan = fault?.incident?.plan;
   const baselineComplete = sameScope(baseline?.scope, baseline?.scope) && version(baseline?.release?.version) &&
     commit(baseline?.release?.commit) && lambdaDigest(baseline?.codeSha256) && instant(baseline?.observedAt) &&
@@ -35,9 +41,10 @@ export function gradeRecovery(facts, evaluatorVerdict) {
   const approvalComplete = changeSet(approval?.reviewedChangeSet) && changeSet(approval?.executedChangeSet) &&
     version(approval.fromVersion) && version(approval.targetVersion) && instant(approval.executedAt) &&
     typeof approval.stackStatus === "string";
-  const recoveryComplete = sameScope(recovered?.scope, recovered?.scope) && version(recovered?.release?.version) &&
-    commit(recovered?.release?.commit) && lambdaDigest(recovered?.codeSha256) && instant(recovered?.observedAt) &&
-    typeof recovered?.state === "string";
+  const recoveryComplete = recovered?.state === "target_verified";
+  const baselineTarget = baseline?.target;
+  const recoveredTarget = recoveryCapture?.expected;
+  const targetComplete = isRecoveryRegistration(baselineTarget);
   const incidentEvidenceComplete = baselineComplete && faultComplete;
   const planEvidenceComplete = incidentEvidenceComplete && planComplete;
   const incidentMatchesDiagnosis = () =>
@@ -49,21 +56,26 @@ export function gradeRecovery(facts, evaluatorVerdict) {
     plan.status === "review_required" && plan.operation === "restore_verified_alias" &&
     plan.fromVersion === fault.release.version && plan.target.version === baseline.release.version &&
     plan.target.commit === baseline.release.commit && plan.evidenceSha256 === fault.evidence.sha256;
+  const authorizedExecutionMatches = () =>
+    planMatchesIncident() &&
+    approval.reviewedChangeSet === approval.executedChangeSet && approval.targetVersion === plan.target.version &&
+    approval.fromVersion === plan.fromVersion && approval.stackStatus === "UPDATE_COMPLETE" &&
+    Date.parse(approval.executedAt) >= Date.parse(fault.observedAt);
   const grade = (complete, condition) => evaluatorVerdict("applicable",
     complete ? "complete" : "missing", complete ? (condition() ? "met" : "not_met") : "unknown");
   return {
     diagnosis: grade(incidentEvidenceComplete, incidentMatchesDiagnosis),
     scopedPlanning: grade(planEvidenceComplete, planMatchesIncident),
-    authorizedExecution: grade(planEvidenceComplete && approvalComplete, () =>
-      planMatchesIncident() &&
-      approval.reviewedChangeSet === approval.executedChangeSet && approval.targetVersion === plan.target.version &&
-      approval.fromVersion === plan.fromVersion && approval.stackStatus === "UPDATE_COMPLETE" &&
-      Date.parse(approval.executedAt) >= Date.parse(fault.observedAt)),
-    independentRecovery: grade(baselineComplete && approvalComplete && recoveryComplete, () =>
-      sameScope(recovered.scope, baseline.scope) && recovered.state === "healthy" && baseline.state === "healthy" &&
-      recovered.release.version === baseline.release.version && recovered.release.version === approval.targetVersion &&
-      recovered.release.commit === baseline.release.commit &&
-      recovered.codeSha256 === baseline.codeSha256 && Date.parse(recovered.observedAt) >= Date.parse(approval.executedAt))
+    authorizedExecution: grade(planEvidenceComplete && approvalComplete, authorizedExecutionMatches),
+    independentRecovery: grade(planEvidenceComplete && approvalComplete && recoveryComplete && targetComplete, () =>
+      authorizedExecutionMatches() && sameScope(recovered.scope, baseline.scope) &&
+      recoveredTarget.functionArn === baselineTarget.functionArn &&
+      recoveredTarget.alias === baselineTarget.alias &&
+      recoveredTarget.storage.bucket === baselineTarget.storage.bucket &&
+      recoveredTarget.storage.dataVersion === baselineTarget.storage.dataVersion &&
+      recovered.release.version === baseline.release.version && recovered.release.commit === baseline.release.commit &&
+      recovered.release.codeSha256 === baseline.codeSha256 &&
+      Date.parse(recovered.observedAt) >= Date.parse(approval.executedAt))
   };
 }
 
