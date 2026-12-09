@@ -10,12 +10,14 @@ import { createHmac } from "node:crypto";
 //   POST <endpoint>/commands   {context, action, nonce}
 //   GET  <endpoint>/events     Last-Event-ID cursor header, SSE response
 //
-// Every request carries an HMAC assertion over the scoped context,
-// action, nonce and timestamp under the deployment secret. The Work host
-// verifies the assertion, re-derives authority from its own protected
-// records, and remains the only component allowed to dispatch work,
-// persist conversations, or open inference. Absence of a binding fails
-// closed: commands answer 503 and no event stream is fabricated.
+// Every request carries an HMAC assertion over the method, path, payload
+// (scoped context, action/cursor, nonce) and timestamp under the
+// deployment secret, so a captured assertion cannot be replayed across
+// routes. The Work host must verify the assertion, enforce a short
+// timestamp window and single-use nonces, and re-derive authority from
+// its own protected records; it remains the only component allowed to
+// dispatch work, persist conversations, or open inference. Absence of a
+// binding fails closed: commands answer 503 and no stream is fabricated.
 
 function unavailable() {
   return { status: 503, body: { error: "work_unavailable" } };
@@ -38,9 +40,9 @@ export function createHttpWorkPorts({ endpoint, secret, fetchImpl = fetch, clock
   const sign = payload => createHmac("sha256", key)
     .update(payload).digest("hex");
 
-  function headersFor(payload, extra = {}) {
+  function headersFor(signedMaterial, extra = {}) {
     const timestamp = String(Math.floor(clock().getTime() / 1000));
-    const signature = sign(payload + "\0" + timestamp);
+    const signature = sign(signedMaterial + "\0" + timestamp);
     return {
       "x-paige-work-timestamp": timestamp,
       "x-paige-work-signature": signature,
@@ -54,7 +56,7 @@ export function createHttpWorkPorts({ endpoint, secret, fetchImpl = fetch, clock
     try {
       response = await fetchImpl(base.origin + "/commands", {
         method: "POST",
-        headers: { "content-type": "application/json", ...headersFor(payload) },
+        headers: { "content-type": "application/json", ...headersFor(`POST /commands\0${payload}`) },
         body: payload,
         signal,
       });
@@ -76,7 +78,7 @@ export function createHttpWorkPorts({ endpoint, secret, fetchImpl = fetch, clock
     let response;
     try {
       response = await fetchImpl(base.origin + "/events", {
-        headers: headersFor(payload, cursor ? { "last-event-id": cursor } : {}),
+        headers: headersFor(`GET /events\0${payload}`, cursor ? { "last-event-id": cursor } : {}),
         signal,
       });
     } catch {

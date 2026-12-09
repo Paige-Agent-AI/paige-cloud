@@ -18,6 +18,8 @@ import { hostedAppScopeMatches, parseHostedAppScope } from "./hosted-app-config.
 
 const checksum = body => createHash("sha256").update(body).digest("base64");
 const maxStateBytes = 64 * 1024;
+const maxManifestBytes = 1024 * 1024;
+const maxUndeclaredObjectBytes = 16 * 1024 * 1024;
 
 export function hostedReleasePrefix(scopeInput) {
   const scope = parseHostedAppScope(scopeInput);
@@ -93,6 +95,9 @@ export function createHostedReleaseStore(client, bucket) {
     try {
       const response = await get(prefix(scope) + `releases/${release.operationId}/manifest.json`);
       versionId(response);
+      // Bound before buffering the body: an oversized/corrupt manifest must
+      // withhold content (null), not exhaust memory loading first.
+      if (typeof response.ContentLength === "number" && response.ContentLength > maxManifestBytes) return null;
       return new Uint8Array(await response.Body.transformToByteArray());
     } catch (error) {
       if (error.name === "NoSuchKey") return null;
@@ -105,6 +110,11 @@ export function createHostedReleaseStore(client, bucket) {
     try {
       const response = await get(prefix(scope) + `releases/${release.operationId}/objects${entry.path}`, entry.version);
       if (versionId(response) !== entry.version) throw new Error("Stored object version differs");
+      const declared = Number.isInteger(entry?.bytes) && entry.bytes >= 0 ? entry.bytes : null;
+      if (typeof response.ContentLength === "number" &&
+          (declared !== null ? response.ContentLength !== declared : response.ContentLength > maxUndeclaredObjectBytes)) {
+        return null;
+      }
       return new Uint8Array(await response.Body.transformToByteArray());
     } catch (error) {
       if (error.name === "NoSuchKey") return null;
@@ -138,17 +148,47 @@ export function createHostedReleaseStore(client, bucket) {
   async function commitCurrentRelease(op) {
     const scope = parseHostedAppScope(op.scope);
     const recordKey = prefix(scope) + `releases/${op.operationId}/release.json`;
+    const pinKey = prefix(scope) + "serving.json";
+    // One equality predicate for sequential replay and the race-winner path.
+    const sameRecord = record => Boolean(record) && record.repositoryId === op.repositoryId &&
+      record.ref === op.ref && record.revision === op.revision &&
+      record.manifestDigest === op.manifestDigest && record.action === op.action &&
+      record.verifiedBuildRef === op.verifiedBuildRef;
+    const expectedMatches = current =>
+      (checkedPin(current?.value, scope)?.operationId ?? null) === (op.expectedOperation ?? null);
+    async function tryAdvancePin(current) {
+      const pin = {
+        scope, operationId: op.operationId, repositoryId: op.repositoryId,
+        revision: op.revision, manifestDigest: op.manifestDigest,
+      };
+      try {
+        await put(pinKey, Buffer.from(JSON.stringify(pin)), "application/json",
+          current?.tag ? { IfMatch: current.tag } : { IfNoneMatch: "*" });
+        return true;
+      } catch (error) {
+        if (conflict(error)) return false;
+        throw error;
+      }
+    }
+    // A committed record is only "replayed" successfully once the serving
+    // pin actually points at this operation. If a prior attempt committed
+    // the record but its pin CAS lost, an exact retry re-attempts the pin
+    // while the expected operation still matches; it must never fabricate
+    // serving success the pin does not reflect.
+    async function finishCommittedRecord() {
+      const serving = checkedPin((await readJson(pinKey))?.value, scope);
+      if (serving?.operationId === op.operationId) return { status: 200, replay: true };
+      const current = await readJson(pinKey);
+      if (!expectedMatches(current)) return { status: 409 };
+      return (await tryAdvancePin(current)) ? { status: 200, operationId: op.operationId } : { status: 409 };
+    }
     const existing = await readRelease(scope, op.operationId);
     if (existing) {
-      const same = existing.repositoryId === op.repositoryId && existing.ref === op.ref &&
-        existing.revision === op.revision && existing.manifestDigest === op.manifestDigest &&
-        existing.action === op.action && existing.verifiedBuildRef === op.verifiedBuildRef;
-      return same ? { status: 200, replay: true } : { status: 409 };
+      if (!sameRecord(existing)) return { status: 409 };
+      return finishCommittedRecord();
     }
-    const current = await readJson(prefix(scope) + "serving.json");
-    if ((checkedPin(current?.value, scope)?.operationId ?? null) !== (op.expectedOperation ?? null)) {
-      return { status: 409 };
-    }
+    const current = await readJson(pinKey);
+    if (!expectedMatches(current)) return { status: 409 };
     const record = {
       scope, operationId: op.operationId, repositoryId: op.repositoryId, ref: op.ref,
       revision: op.revision, manifestDigest: op.manifestDigest, action: op.action,
@@ -162,22 +202,10 @@ export function createHostedReleaseStore(client, bucket) {
     } catch (error) {
       if (!conflict(error)) throw error;
       const winner = await readRelease(scope, op.operationId);
-      const same = winner && winner.revision === op.revision &&
-        winner.manifestDigest === op.manifestDigest && winner.verifiedBuildRef === op.verifiedBuildRef;
-      return same ? { status: 200, replay: true } : { status: 409 };
+      if (!sameRecord(winner)) return { status: 409 };
+      return finishCommittedRecord();
     }
-    const pin = {
-      scope, operationId: op.operationId, repositoryId: op.repositoryId,
-      revision: op.revision, manifestDigest: op.manifestDigest,
-    };
-    try {
-      await put(prefix(scope) + "serving.json", Buffer.from(JSON.stringify(pin)), "application/json",
-        current?.tag ? { IfMatch: current.tag } : { IfNoneMatch: "*" });
-    } catch (error) {
-      if (conflict(error)) return { status: 409 };
-      throw error;
-    }
-    return { status: 200, operationId: op.operationId };
+    return (await tryAdvancePin(current)) ? { status: 200, operationId: op.operationId } : { status: 409 };
   }
 
   return {

@@ -61,8 +61,34 @@ test("foreign scope, stale version and malformed envelopes fail closed", async (
   assert.deepEqual(await notFound.execute(request), { status: 404 });
 });
 
+test("client GET read with no intent invokes the worker once and returns the scope-bound result", async () => {
+  let calls = 0;
+  const digest = createHash("sha256").update(JSON.stringify([
+    "paige.cloud.delivery-setup.invoke.v1", request.actor, scope, null,
+  ])).digest("hex");
+  const payload = Buffer.from(JSON.stringify({
+    contract: "paige.cloud.delivery-setup.invoke.v1", requestSha256: digest, result: setupResult,
+  }));
+  const client = createDeliverySetupClient({
+    functionArn,
+    invoke: async ({ event }) => {
+      calls += 1;
+      assert.equal(event.request.intent, null);
+      return { StatusCode: 200, ExecutedVersion: "3", Payload: payload };
+    },
+  });
+  const result = await client.execute({ actor: request.actor, scope, intent: undefined });
+  assert.equal(result.status, 200);
+  assert.equal(calls, 1);
+  await assert.rejects(
+    () => client.execute({ actor: request.actor, scope, intent: { action: "connect", operationId: "30000000-0000-4000-8000-000000000003", repositoryId: "9001", ref: "refs/heads/main", admin: true } }),
+    /Invalid delivery setup request/,
+  );
+  assert.equal(calls, 1, "invalid intent never reaches the worker");
+});
+
 test("worker wraps the protected service in the exact client envelope", async () => {
-  const worker = createDeliverySetupWorker({ execute: async () => setupResult });
+  const worker = createDeliverySetupWorker({ execute: async () => setupResult }, { revalidateEffect: async () => true });
   const envelope = await worker({
     contract: "paige.cloud.delivery-setup.invoke.v1", request,
   });
@@ -70,4 +96,17 @@ test("worker wraps the protected service in the exact client envelope", async ()
   assert.equal(envelope.result.status, 200);
   assert.match(envelope.requestSha256, /^[a-f0-9]{64}$/);
   await assert.rejects(() => worker({ contract: "wrong", request }), /Invalid delivery setup envelope/);
+});
+
+test("worker requires effect-time revalidation and delegates revalidate to it", async () => {
+  assert.throws(
+    () => createDeliverySetupWorker({ execute: async () => setupResult }),
+    /effect-time revalidation/,
+  );
+  const denied = createDeliverySetupWorker(
+    { execute: async ({ revalidate }) => ({ status: (await revalidate()) ? 200 : 404, setup: setupResult.setup }) },
+    { revalidateEffect: async () => false },
+  );
+  const envelope = await denied({ contract: "paige.cloud.delivery-setup.invoke.v1", request });
+  assert.equal(envelope.result.status, 404, "revoked effect-time authority denies inside the worker");
 });

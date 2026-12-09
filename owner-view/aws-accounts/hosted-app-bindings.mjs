@@ -28,13 +28,18 @@ export function createHostedAppBindings(env = process.env) {
   if (!COGNITO_USER_POOL_ID || !COGNITO_CLIENT_ID) throw new Error("Cognito binding is required");
   if (!CLOUD_EDGE_KEY) throw new Error("The Cloud edge key is required");
   if (!CLOUD_HOSTED_RELEASE_BUCKET) throw new Error("Hosted release bucket binding is required");
+  // Mirror handler.mjs: any mode outside the admitted set is a deployment
+  // error at startup, never a silent drop of the evaluator allowlist.
+  const enrollmentMode = CLOUD_ENROLLMENT_MODE ?? "evaluator-only";
+  if (!["evaluator-only", "members", "public"].includes(enrollmentMode)) {
+    throw new Error("Invalid account enrollment mode");
+  }
 
   const identity = createCognitoIdentity({ userPoolId: COGNITO_USER_POOL_ID, clientId: COGNITO_CLIENT_ID });
   const records = createAccountRecords({
     resourceArn: CLOUD_DB_CLUSTER_ARN, secretArn: CLOUD_DB_RUNTIME_SECRET_ARN, database: CLOUD_DB_NAME,
   });
 
-  const enrollmentMode = CLOUD_ENROLLMENT_MODE ?? "evaluator-only";
   const evaluators = new Set((CLOUD_EVALUATORS ?? "").split(",").map(value => value.trim().toLowerCase()).filter(Boolean));
   const isEligible = enrollmentMode === "evaluator-only"
     ? email => evaluators.has(email)

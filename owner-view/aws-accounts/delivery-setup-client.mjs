@@ -19,11 +19,25 @@ function exactKeys(value, keys) {
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
+const intentKeysByAction = {
+  authorize: ["action"],
+  connect: ["action", "operationId", "repositoryId", "ref"],
+  rollback: ["action", "operationId", "expectedOperation", "targetOperationId"],
+};
+
+function validIntent(intent) {
+  // null is the valid read (GET) case: no intent is sent.
+  if (intent === null) return true;
+  if (!intent || typeof intent !== "object" || Array.isArray(intent)) return false;
+  const keys = intentKeysByAction[intent.action];
+  return Boolean(keys) && exactKeys(intent, keys);
+}
+
 function requestDigest(request) {
   if (!exactKeys(request, ["actor", "scope", "intent"]) ||
       !exactKeys(request.scope, ["organization", "project", "application", "environment"]) ||
       typeof request.actor !== "string" || !request.actor ||
-      !exactKeys(request.intent, Object.keys(request.intent ?? {}))) {
+      !validIntent(request.intent)) {
     throw new Error("Invalid delivery setup request");
   }
   const { actor, scope, intent } = request;
@@ -73,15 +87,33 @@ export function createDeliverySetupClient({ functionArn, invoke }) {
   };
 }
 
-export function createDeliverySetupWorker(service) {
+// The worker wraps a protected service that owns project-administrator
+// authority. The deployment MUST inject revalidateEffect: a function that
+// re-derives that authority from protected records at effect time (called
+// by the service through the revalidate callback before any mutation).
+// There is deliberately no always-true fallback: a client/handler
+// re-check around the invoke can only gate the response, it cannot undo
+// an effect committed inside the worker, so effect-time re-derivation
+// inside the worker is a construction requirement, not an option.
+export function createDeliverySetupWorker(service, { revalidateEffect } = {}) {
   if (typeof service?.execute !== "function") throw new Error("The protected delivery setup service is required");
+  if (typeof revalidateEffect !== "function") {
+    throw new Error("The protected delivery setup worker requires effect-time revalidation");
+  }
   return async event => {
     if (!exactKeys(event, ["contract", "request"]) || event.contract !== contract) {
       throw new Error("Invalid delivery setup envelope");
     }
     const { request } = event;
     const requestSha256 = requestDigest(request);
-    const result = checkedResult(await service.execute({ ...request, revalidate: async () => true }), request);
+    const revalidate = async () => {
+      try {
+        return await revalidateEffect(request) === true;
+      } catch {
+        return false;
+      }
+    };
+    const result = checkedResult(await service.execute({ ...request, revalidate }), request);
     return { contract, requestSha256, result };
   };
 }

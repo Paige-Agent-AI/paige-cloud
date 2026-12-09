@@ -138,3 +138,28 @@ test("verified build evidence must match scope, repository, ref, revision and ma
   assert.equal(await readVerifiedBuild(actor, { ...selected, manifestDigest: "f".repeat(64) }), null);
   assert.equal(await readVerifiedBuild({ scope: scopeB }, selected), null);
 });
+
+test("pin CAS failure after record commit never fabricates replay success; exact retry re-advances the pin", async () => {
+  const inner = fakeClient();
+  let pinFailuresLeft = 1;
+  const flaky = {
+    objects: inner.objects,
+    async send(command) {
+      if (command instanceof PutObjectCommand && command.input.Key.endsWith("serving.json") && pinFailuresLeft > 0) {
+        pinFailuresLeft -= 1;
+        throw httpError(412, "PreconditionFailed");
+      }
+      return inner.send(command);
+    },
+  };
+  const store = createHostedReleaseStore(flaky, bucket);
+  const one = "30000000-0000-4000-8000-000000000003";
+  const first = await store.commitCurrentRelease(commitOp(scopeA, one, null, "a"));
+  assert.equal(first.status, 409, "first attempt reports the lost pin CAS, not success");
+  assert.equal(await store.readServingPin(scopeA), null, "pin was not advanced by the failed attempt");
+  const retry = await store.commitCurrentRelease(commitOp(scopeA, one, null, "a"));
+  assert.equal(retry.status, 200, "exact retry re-attempts the pin while expected still matches");
+  assert.equal((await store.readServingPin(scopeA))?.operationId, one, "retry actually advanced the serving pin");
+  const replay = await store.commitCurrentRelease(commitOp(scopeA, one, null, "a"));
+  assert.deepEqual(replay, { status: 200, replay: true }, "replay only after the pin points at this operation");
+});

@@ -18,10 +18,22 @@ export function createHostedAppServer(runtime) {
       }
       const method = req.method ?? "GET";
       const withBody = !["GET", "HEAD"].includes(method);
+      // The request signal is tied to client disconnect (res close abort),
+      // so a departed client cancels upstream event streams immediately.
+      // Non-event requests keep a bounded 120s lifetime; event streams are
+      // exempt from the fixed timeout and live until disconnect/completion.
+      const isEvents = (req.url ?? "/").split("?")[0] === "/api/ask/v1/events";
+      const controller = new AbortController();
+      const timer = isEvents ? null : setTimeout(() => controller.abort(), 120_000);
+      timer?.unref?.();
+      res.once("close", () => {
+        if (timer) clearTimeout(timer);
+        controller.abort();
+      });
       const request = new Request(`https://${host}${req.url ?? "/"}`, {
         method, headers,
         ...(withBody && { body: Readable.toWeb(req), duplex: "half" }),
-        signal: AbortSignal.timeout(120_000),
+        signal: controller.signal,
       });
       const response = await runtime(request);
       const responseHeaders = {};
