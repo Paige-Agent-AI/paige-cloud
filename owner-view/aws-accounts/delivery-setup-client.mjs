@@ -113,6 +113,12 @@ export function createDeliverySetupWorker(service, { revalidateEffect } = {}) {
         return false;
       }
     };
+    // The wrapper itself enforces effect-time authority before delegating:
+    // a service that ignores the revalidate callback still cannot mutate
+    // on a non-null (mutating) intent when re-derivation denies.
+    if (request.intent !== null && !await revalidate()) {
+      return { contract, requestSha256, result: { status: 404 } };
+    }
     const result = checkedResult(await service.execute({ ...request, revalidate }), request);
     return { contract, requestSha256, result };
   };

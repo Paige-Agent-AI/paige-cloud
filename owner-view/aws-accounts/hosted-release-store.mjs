@@ -96,8 +96,9 @@ export function createHostedReleaseStore(client, bucket) {
       const response = await get(prefix(scope) + `releases/${release.operationId}/manifest.json`);
       versionId(response);
       // Bound before buffering the body: an oversized/corrupt manifest must
-      // withhold content (null), not exhaust memory loading first.
-      if (typeof response.ContentLength === "number" && response.ContentLength > maxManifestBytes) return null;
+      // withhold content (null), not exhaust memory loading first. A missing
+      // ContentLength is itself a withhold signal, never a pass.
+      if (typeof response.ContentLength !== "number" || response.ContentLength > maxManifestBytes) return null;
       return new Uint8Array(await response.Body.transformToByteArray());
     } catch (error) {
       if (error.name === "NoSuchKey") return null;
@@ -110,8 +111,12 @@ export function createHostedReleaseStore(client, bucket) {
     try {
       const response = await get(prefix(scope) + `releases/${release.operationId}/objects${entry.path}`, entry.version);
       if (versionId(response) !== entry.version) throw new Error("Stored object version differs");
-      const declared = Number.isInteger(entry?.bytes) && entry.bytes >= 0 ? entry.bytes : null;
-      if (typeof response.ContentLength === "number" &&
+      // Preview entries carry the declared size as `length` (manifest field
+      // `bytes`); accept either spelling, but the bound always applies and
+      // a missing ContentLength withholds rather than passing.
+      const declaredRaw = entry?.length ?? entry?.bytes;
+      const declared = Number.isInteger(declaredRaw) && declaredRaw >= 0 ? declaredRaw : null;
+      if (typeof response.ContentLength !== "number" ||
           (declared !== null ? response.ContentLength !== declared : response.ContentLength > maxUndeclaredObjectBytes)) {
         return null;
       }

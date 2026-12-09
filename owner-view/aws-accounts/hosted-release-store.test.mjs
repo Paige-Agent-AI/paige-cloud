@@ -121,6 +121,70 @@ test("manifest and object reads resolve only inside the pinned release prefix", 
   assert.equal(await store.readManifest({ scope: scopeB, operationId: one }), null);
 });
 
+test("manifest and object bounds use preview-declared length and withhold without reading an unbounded body", async () => {
+  const inner = fakeClient();
+  const one = "30000000-0000-4000-8000-000000000003";
+  const manifestBytes = Buffer.from(JSON.stringify({ fixture: true }));
+  await inner.send(new PutObjectCommand({
+    Bucket: bucket, Key: hostedReleasePrefix(scopeA) + `releases/${one}/manifest.json`,
+    Body: manifestBytes, ContentType: "application/json",
+  }));
+  const objectBytes = Buffer.from("<title>fixture</title>");
+  const put = await inner.send(new PutObjectCommand({
+    Bucket: bucket, Key: hostedReleasePrefix(scopeA) + `releases/${one}/objects/index.html`,
+    Body: objectBytes, ContentType: "text/html",
+  }));
+
+  async function readWithContentLength(contentLength, read) {
+    let bodyReads = 0;
+    const client = {
+      objects: inner.objects,
+      async send(command) {
+        const response = await inner.send(command);
+        if (!(command instanceof GetObjectCommand)) return response;
+        return {
+          ...response,
+          ContentLength: contentLength,
+          Body: {
+            transformToString: response.Body.transformToString,
+            transformToByteArray: async () => {
+              bodyReads += 1;
+              return response.Body.transformToByteArray();
+            },
+          },
+        };
+      },
+    };
+    const store = createHostedReleaseStore(client, bucket);
+    const result = await read(store);
+    return { result, bodyReads };
+  }
+
+  const release = { scope: scopeA, operationId: one };
+  const exactEntry = { path: "/index.html", version: put.VersionId, length: objectBytes.length };
+  const exact = await readWithContentLength(objectBytes.length, store => store.readObject(release, exactEntry));
+  assert.deepEqual(Buffer.from(exact.result), objectBytes);
+  assert.equal(exact.bodyReads, 1);
+
+  const mismatched = await readWithContentLength(objectBytes.length, store => store.readObject(release, {
+    ...exactEntry, length: objectBytes.length + 1,
+  }));
+  assert.equal(mismatched.result, null, "preview-shaped declared length must match ContentLength exactly");
+  assert.equal(mismatched.bodyReads, 0);
+
+  const missingObjectLength = await readWithContentLength(undefined, store => store.readObject(release, exactEntry));
+  assert.equal(missingObjectLength.result, null);
+  assert.equal(missingObjectLength.bodyReads, 0);
+
+  const missingManifestLength = await readWithContentLength(undefined, store => store.readManifest(release));
+  assert.equal(missingManifestLength.result, null);
+  assert.equal(missingManifestLength.bodyReads, 0);
+
+  const oversizedManifest = await readWithContentLength(1024 * 1024 + 1, store => store.readManifest(release));
+  assert.equal(oversizedManifest.result, null);
+  assert.equal(oversizedManifest.bodyReads, 0);
+});
+
 test("verified build evidence must match scope, repository, ref, revision and manifest exactly", async () => {
   const client = fakeClient();
   const readVerifiedBuild = createHostedBuildEvidenceReader(client, bucket);

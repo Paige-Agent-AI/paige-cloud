@@ -110,3 +110,17 @@ test("worker requires effect-time revalidation and delegates revalidate to it", 
   const envelope = await denied({ contract: "paige.cloud.delivery-setup.invoke.v1", request });
   assert.equal(envelope.result.status, 404, "revoked effect-time authority denies inside the worker");
 });
+
+test("worker enforces effect-time authority itself for mutating intents even when the service ignores revalidate", async () => {
+  let mutated = false;
+  const service = { execute: async () => { mutated = true; return setupResult; } }; // never calls revalidate
+  const denied = createDeliverySetupWorker(service, { revalidateEffect: async () => false });
+  const envelope = await denied({ contract: "paige.cloud.delivery-setup.invoke.v1", request });
+  assert.equal(envelope.result.status, 404);
+  assert.equal(mutated, false, "wrapper blocked the mutation before delegation");
+
+  const allowed = createDeliverySetupWorker(service, { revalidateEffect: async () => true });
+  const granted = await allowed({ contract: "paige.cloud.delivery-setup.invoke.v1", request });
+  assert.equal(granted.result.status, 200);
+  assert.equal(mutated, true);
+});
