@@ -183,6 +183,18 @@ test("manifest and object bounds use preview-declared length and withhold withou
   const oversizedManifest = await readWithContentLength(1024 * 1024 + 1, store => store.readManifest(release));
   assert.equal(oversizedManifest.result, null);
   assert.equal(oversizedManifest.bodyReads, 0);
+
+  for (const invalidLength of [Number.NaN, -1, Number.POSITIVE_INFINITY]) {
+    const invalidManifest = await readWithContentLength(invalidLength, store => store.readManifest(release));
+    assert.equal(invalidManifest.result, null, `invalid manifest ContentLength ${invalidLength} withholds`);
+    assert.equal(invalidManifest.bodyReads, 0);
+
+    const invalidUndeclared = await readWithContentLength(invalidLength, store => store.readObject(release, {
+      path: "/index.html", version: put.VersionId,
+    }));
+    assert.equal(invalidUndeclared.result, null, `invalid undeclared object ContentLength ${invalidLength} withholds`);
+    assert.equal(invalidUndeclared.bodyReads, 0);
+  }
 });
 
 test("verified build evidence must match scope, repository, ref, revision and manifest exactly", async () => {
@@ -201,6 +213,28 @@ test("verified build evidence must match scope, repository, ref, revision and ma
   assert.deepEqual(await readVerifiedBuild(actor, selected), { scope: scopeA, ...selected, verifiedBuildRef: "build-ref-1" });
   assert.equal(await readVerifiedBuild(actor, { ...selected, manifestDigest: "f".repeat(64) }), null);
   assert.equal(await readVerifiedBuild({ scope: scopeB }, selected), null);
+
+  let evidenceBodyReads = 0;
+  const invalidLengthClient = {
+    objects: client.objects,
+    async send(command) {
+      const response = await client.send(command);
+      if (!(command instanceof GetObjectCommand)) return response;
+      return {
+        ...response,
+        ContentLength: Number.NaN,
+        Body: {
+          transformToString: async () => {
+            evidenceBodyReads += 1;
+            return response.Body.transformToString();
+          },
+          transformToByteArray: response.Body.transformToByteArray,
+        },
+      };
+    },
+  };
+  assert.equal(await createHostedBuildEvidenceReader(invalidLengthClient, bucket)(actor, selected), null);
+  assert.equal(evidenceBodyReads, 0, "NaN evidence ContentLength withholds before body read");
 });
 
 test("pin CAS failure after record commit never fabricates replay success; exact retry re-advances the pin", async () => {

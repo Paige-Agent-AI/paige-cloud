@@ -20,6 +20,10 @@ const checksum = body => createHash("sha256").update(body).digest("base64");
 const maxStateBytes = 64 * 1024;
 const maxManifestBytes = 1024 * 1024;
 const maxUndeclaredObjectBytes = 16 * 1024 * 1024;
+// ContentLength is untrusted routing metadata before any body is buffered:
+// NaN, infinities, fractions and negatives must withhold, never pass a cap
+// merely because numeric comparisons against them are false.
+const validContentLength = value => Number.isSafeInteger(value) && value >= 0;
 
 export function hostedReleasePrefix(scopeInput) {
   const scope = parseHostedAppScope(scopeInput);
@@ -57,7 +61,7 @@ export function createHostedReleaseStore(client, bucket) {
     try {
       const response = await get(Key);
       if (!response.VersionId || response.VersionId === "null" ||
-          typeof response.ContentLength !== "number" || response.ContentLength > maxStateBytes) {
+          !validContentLength(response.ContentLength) || response.ContentLength > maxStateBytes) {
         throw new Error("Invalid hosted release state");
       }
       return { value: JSON.parse(await response.Body.transformToString()), tag: response.ETag, versionId: response.VersionId };
@@ -98,7 +102,7 @@ export function createHostedReleaseStore(client, bucket) {
       // Bound before buffering the body: an oversized/corrupt manifest must
       // withhold content (null), not exhaust memory loading first. A missing
       // ContentLength is itself a withhold signal, never a pass.
-      if (typeof response.ContentLength !== "number" || response.ContentLength > maxManifestBytes) return null;
+      if (!validContentLength(response.ContentLength) || response.ContentLength > maxManifestBytes) return null;
       return new Uint8Array(await response.Body.transformToByteArray());
     } catch (error) {
       if (error.name === "NoSuchKey") return null;
@@ -116,7 +120,7 @@ export function createHostedReleaseStore(client, bucket) {
       // a missing ContentLength withholds rather than passing.
       const declaredRaw = entry?.length ?? entry?.bytes;
       const declared = Number.isInteger(declaredRaw) && declaredRaw >= 0 ? declaredRaw : null;
-      if (typeof response.ContentLength !== "number" ||
+      if (!validContentLength(response.ContentLength) ||
           (declared !== null ? response.ContentLength !== declared : response.ContentLength > maxUndeclaredObjectBytes)) {
         return null;
       }
@@ -237,7 +241,7 @@ export function createHostedBuildEvidenceReader(client, bucket) {
         Bucket: bucket, Key: hostedReleasePrefix(scope) + `builds/${selected.revision}/evidence.json`,
       }));
       versionId(response);
-      if (typeof response.ContentLength !== "number" || response.ContentLength > maxStateBytes) return null;
+      if (!validContentLength(response.ContentLength) || response.ContentLength > maxStateBytes) return null;
       evidence = JSON.parse(await response.Body.transformToString());
     } catch (error) {
       if (error.name === "NoSuchKey") return null;
