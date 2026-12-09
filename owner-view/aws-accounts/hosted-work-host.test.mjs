@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { test } from "node:test";
 import { createHostedWorkHost } from "./hosted-work-host.mjs";
 import { createHttpWorkPorts } from "./hosted-work-client.mjs";
@@ -29,26 +29,33 @@ function sign(material, timestamp = String(nowSeconds)) {
 // inject a store backed by the original durable Work store.
 function memoryReplayStore() {
   const entries = new Map();
-  const keyOf = ({ scope, actorId, command, nonce }) =>
-    [scope.organization, scope.project, scope.application, scope.environment, actorId, command, nonce].join("\0");
+  const keyOf = ({ scope, actorId, sessionId, command, nonce }) =>
+    [scope.organization, scope.project, scope.application, scope.environment, actorId, sessionId, command, nonce].join("\0");
   return {
     entries,
-    async claim({ ttlSeconds, ...claimInput }) {
+    async claim({ ttlSeconds, payloadHash, ...claimInput }) {
       const key = keyOf(claimInput);
       const existing = entries.get(key);
       if (existing && existing.expiresAt > nowSeconds) {
-        return existing.result ? { state: "completed", ...existing.result } : { state: "in_flight" };
+        if (existing.payloadHash !== payloadHash) return { state: "conflict" };
+        return existing.result
+          ? { state: "completed", ...existing.result, payloadHash: existing.payloadHash }
+          : { state: "in_flight", payloadHash: existing.payloadHash };
       }
-      entries.set(key, { expiresAt: nowSeconds + ttlSeconds, result: null });
+      entries.set(key, { expiresAt: nowSeconds + ttlSeconds, result: null, payloadHash });
       return { state: "claimed" };
     },
-    async complete({ ttlSeconds, ...claimInput }, result) {
-      entries.set(keyOf(claimInput), { expiresAt: nowSeconds + ttlSeconds, result });
+    async complete({ ttlSeconds, payloadHash, ...claimInput }, result) {
+      entries.set(keyOf(claimInput), { expiresAt: nowSeconds + ttlSeconds, result, payloadHash });
     },
-    async release(claimInput) {
+    async release({ payloadHash: _drop, ...claimInput }) {
       entries.delete(keyOf(claimInput));
     },
   };
+}
+
+function payloadHashOf(action) {
+  return createHash("sha256").update(JSON.stringify(action)).digest("hex");
 }
 
 function makeHost(overrides = {}) {
@@ -125,6 +132,8 @@ test("constructor fails closed without ports, replay store, or a coherent window
   assert.throws(() => createHostedWorkHost({ ...ports, secret, dispatchWork: null }), TypeError);
   assert.throws(() => createHostedWorkHost({ ...ports, secret, replayStore: null }), TypeError);
   assert.throws(() => createHostedWorkHost({ ...ports, secret, nonceTtlSeconds: 10 }), TypeError);
+  assert.throws(() => createHostedWorkHost({ ...ports, secret, nonceTtlSeconds: 90000 }), TypeError);
+  assert.throws(() => createHostedWorkHost({ ...ports, secret, clock: "now" }), TypeError);
 });
 
 test("POST authenticates over the raw body, leases, and dispatches ask_send once", async () => {
@@ -182,7 +191,7 @@ test("malformed envelopes, unknown commands, and unadmitted args are 400 before 
   assert.equal(calls.leases, 0);
 });
 
-test("lease denial is an opaque 404 and dispatch faults are sanitized 503s with claim release", async () => {
+test("lease denial is an opaque 404 and dispatch faults are uncertain outcomes retaining the claim", async () => {
   const denied = makeHost({ acquireLease: async () => null });
   const body = { context, action: { command: "chat_list", args: {} }, nonce: null };
   const deniedResponse = await denied.host(commandRequest(body));
@@ -200,10 +209,12 @@ test("lease denial is an opaque 404 and dispatch faults are sanitized 503s with 
   const send = { context, action: { command: "ask_send", args: { chatId: null, message: "hi" } }, nonce: "retry-1" };
   const first = await flaky.host(commandRequest(send));
   assert.equal(first.status, 503);
-  assert.deepEqual(await first.json(), { error: "work_unavailable" });
+  assert.deepEqual(await first.json(), { error: "work_outcome_uncertain" });
+  // The failed response must not permit a duplicate effect: the claim is
+  // retained, the retry sees in-flight, and dispatch is never re-entered.
   const retry = await flaky.host(commandRequest(send));
-  assert.equal(retry.status, 202);
-  assert.deepEqual(await retry.json(), { turnId: "turn-retry" });
+  assert.equal(retry.status, 409);
+  assert.equal(attempts, 1);
 });
 
 test("completed nonce replays its stored result; an in-flight duplicate is 409", async () => {
@@ -340,6 +351,207 @@ test("client and host interoperate end-to-end over commands and events", async (
   assert.match(text, /event: ready/);
   assert.match(text, /id: evt-2/);
   assert.equal(calls.events[0].cursor, "evt-0");
+});
+
+test("nonce reuse with different args conflicts instead of silently replaying", async () => {
+  const { host, calls } = makeHost();
+  const first = { context, action: { command: "ask_send", args: { chatId: "chat-1", message: "first" } }, nonce: "bind-1" };
+  assert.equal((await host(commandRequest(first))).status, 202);
+  const changed = { context, action: { command: "ask_send", args: { chatId: "chat-1", message: "different" } }, nonce: "bind-1" };
+  const conflict = await host(commandRequest(changed));
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), { error: "work_nonce_conflict" });
+  // A different session is a different claim namespace: its own dispatch
+  // runs instead of replaying the first session's result across sessions.
+  const otherSession = { ...first, context: { ...context, sessionId: "session-2" } };
+  assert.equal((await host(commandRequest(otherSession))).status, 202);
+  assert.equal(calls.dispatch.length, 2);
+});
+
+test("complete faults retry internally and never mask a succeeded dispatch", async () => {
+  const store = memoryReplayStore();
+  let completeAttempts = 0;
+  const flakyStore = {
+    claim: input => store.claim(input),
+    release: input => store.release(input),
+    complete: async (input, result) => {
+      completeAttempts++;
+      if (completeAttempts === 1) throw new Error("transient store fault");
+      return store.complete(input, result);
+    },
+  };
+  const { host, calls } = makeHost({ replayStore: flakyStore });
+  const send = { context, action: { command: "ask_send", args: { chatId: null, message: "hi" } }, nonce: "complete-1" };
+  const first = await host(commandRequest(send));
+  assert.equal(first.status, 202);
+  assert.deepEqual(await first.json(), { turnId: "turn-1" });
+  // Completion landed on internal retry: duplicate replays, no re-dispatch.
+  assert.equal((await host(commandRequest(send))).status, 202);
+  assert.equal(calls.dispatch.length, 1);
+
+  const deadStore = {
+    claim: input => store.claim(input),
+    release: input => store.release(input),
+    complete: async () => { throw new Error("store down"); },
+  };
+  const dead = makeHost({ replayStore: deadStore });
+  const send2 = { ...send, nonce: "complete-2" };
+  const survived = await dead.host(commandRequest(send2));
+  assert.equal(survived.status, 202);
+  assert.deepEqual(await survived.json(), { turnId: "turn-1" });
+  // Claim deliberately retained (never released after success): an
+  // immediate same-nonce retry sees in-flight until TTL, not a duplicate.
+  const retry = await dead.host(commandRequest(send2));
+  assert.equal(retry.status, 409);
+  assert.equal(dead.calls.dispatch.length, 1);
+});
+
+test("corrupt non-2xx completions are never replayed; unknown claim states are 503", async () => {
+  const store = memoryReplayStore();
+  const action = { command: "ask_send", args: { chatId: null, message: "hi" } };
+  const claimInput = {
+    scope: context.scope, actorId: context.actorId, sessionId: context.sessionId,
+    command: "ask_send", nonce: "corrupt-1", payloadHash: payloadHashOf(action),
+  };
+  await store.claim({ ...claimInput, ttlSeconds: 600 });
+  await store.complete({ ...claimInput, ttlSeconds: 600 }, { status: 500, body: { error: "stored_failure" } });
+  const { host, calls } = makeHost({ replayStore: store });
+  const send = { context, action, nonce: "corrupt-1" };
+  const replayed = await host(commandRequest(send));
+  assert.equal(replayed.status, 503);
+  assert.deepEqual(await replayed.json(), { error: "work_unavailable" });
+  assert.equal(calls.dispatch.length, 0);
+  // Corrupt entry was released: a fresh attempt dispatches normally.
+  assert.equal((await host(commandRequest(send))).status, 202);
+  assert.equal(calls.dispatch.length, 1);
+
+  const bogus = makeHost({
+    replayStore: {
+      claim: async () => ({ state: "bogus" }),
+      complete: async () => {},
+      release: async () => {},
+    },
+  });
+  assert.equal((await bogus.host(commandRequest(send))).status, 503);
+  assert.equal(bogus.calls.dispatch.length, 0);
+});
+
+test("release faults never mask a forwarded non-2xx result", async () => {
+  const store = memoryReplayStore();
+  const throwingReleaseStore = {
+    claim: input => store.claim(input),
+    complete: (input, result) => store.complete(input, result),
+    release: async () => { throw new Error("release fault"); },
+  };
+  const { host } = makeHost({
+    replayStore: throwingReleaseStore,
+    dispatchWork: async () => ({ status: 500, body: { error: "original_failure" } }),
+  });
+  const cancel = { context, action: { command: "ask_cancel", args: { turnId: "turn-1" } }, nonce: "rel-1" };
+  const response = await host(commandRequest(cancel));
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: "original_failure" });
+});
+
+test("a throwing clock answers 401 instead of escaping the handler", async () => {
+  const { host, calls } = makeHost({ options: { clock: () => { throw new Error("clock fault"); } } });
+  const body = { context, action: { command: "ask_status", args: {} }, nonce: null };
+  assert.equal((await host(commandRequest(body))).status, 401);
+  assert.equal(calls.dispatch.length, 0);
+});
+
+test("invalid UTF-8 bodies are 400, distinct from oversize 413", async () => {
+  const { host } = makeHost();
+  const invalid = new Request("https://work.example.test/commands", {
+    method: "POST",
+    headers: {
+      "x-paige-work-timestamp": String(nowSeconds),
+      "x-paige-work-signature": "0".repeat(64),
+    },
+    body: new Uint8Array([0xff, 0xfe, 0xfd]),
+  });
+  assert.equal((await host(invalid)).status, 400);
+});
+
+test("SSE production is pull-based: nothing is produced ahead of demand", async () => {
+  let produced = 0;
+  const { host } = makeHost({
+    openWorkEvents: async () => (async function* () {
+      for (let i = 1; i <= 50; i++) {
+        produced++;
+        yield { id: `evt-${i}`, event: "turn.tick", data: { i } };
+      }
+    })(),
+  });
+  const response = await host(eventsRequest({ context, cursor: null }));
+  assert.equal(response.status, 200);
+  for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(produced <= 1, `produced ${produced} records with no consumer demand`);
+  const text = await readStreamText(response);
+  assert.equal(produced, 50);
+  assert.match(text, /id: evt-50/);
+});
+
+test("consumer cancel stops the upstream iterator before releasing the lease", async () => {
+  const order = [];
+  let waiting = false;
+  const { host } = makeHost({
+    acquireLease: async () => ({ release: async () => { order.push("lease-released"); } }),
+    openWorkEvents: async ({ signal }) => (async function* () {
+      try {
+        yield { id: "evt-1", event: "turn.accepted", data: {} };
+        waiting = true;
+        await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      } finally {
+        order.push("iterator-stopped");
+      }
+    })(),
+  });
+  const response = await host(eventsRequest({ context, cursor: null }));
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  while (!text.includes("evt-1")) {
+    const part = await reader.read();
+    if (part.done) break;
+    text += decoder.decode(part.value, { stream: true });
+  }
+  for (let i = 0; i < 100 && !waiting; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(waiting);
+  await reader.cancel();
+  assert.deepEqual(order, ["iterator-stopped", "lease-released"]);
+});
+
+test("uncertain outcomes recover the recorded result by nonce+payloadHash without re-dispatching", async () => {
+  const recorded = new Map();
+  let dispatches = 0;
+  const host = createHostedWorkHost({
+    secret,
+    clock,
+    acquireLease: async () => ({}),
+    dispatchWork: async ({ nonce }) => {
+      dispatches++;
+      // The effect lands downstream, then the response is lost.
+      recorded.set(nonce, { status: 202, body: { turnId: "turn-recovered" } });
+      throw new Error("response lost after effect");
+    },
+    openWorkEvents: async () => [],
+    replayStore: memoryReplayStore(),
+    recoverOutcome: async ({ nonce, payloadHash }) =>
+      payloadHash ? (recorded.get(nonce) ?? null) : null,
+  });
+  const send = { context, action: { command: "ask_send", args: { chatId: null, message: "hi" } }, nonce: "uncertain-1" };
+  const first = await host(commandRequest(send));
+  assert.equal(first.status, 503);
+  assert.deepEqual(await first.json(), { error: "work_outcome_uncertain" });
+  // Same-payload retry resolves the recorded outcome; no second dispatch.
+  const retry = await host(commandRequest(send));
+  assert.equal(retry.status, 202);
+  assert.deepEqual(await retry.json(), { turnId: "turn-recovered" });
+  assert.equal(dispatches, 1);
+  // Recovery completed the claim: further retries replay without dispatch.
+  assert.equal((await host(commandRequest(send))).status, 202);
+  assert.equal(dispatches, 1);
 });
 
 test("unknown routes and query strings are refused without touching ports", async () => {

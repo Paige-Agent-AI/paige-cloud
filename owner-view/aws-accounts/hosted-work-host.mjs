@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 // Original Work host — HTTP edge (bounded source-first reconstruction).
 //
@@ -30,13 +30,36 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 //      can be re-derived before any event flows.
 //   G2 timestamp window: |now - ts| <= windowSeconds (default 300).
 //   G3 replay: a presented nonce is claimed single-use in the injected
-//      durable store before dispatch; a completed claim replays its
-//      stored result (idempotent retry), an in-flight claim answers 409,
-//      and a failed/non-2xx dispatch releases the claim so the caller may
-//      retry. GET /events carries no nonce: the short window, per-connect
-//      lease recheck, and signature binding of context+cursor bound replay.
-//      nonceTtlSeconds must be >= windowSeconds so no claim can expire
-//      while a captured assertion is still valid.
+//      durable store before dispatch. The claim is bound to scope, actor,
+//      session, command and a SHA-256 hash of the canonical action, so
+//      nonce reuse with different args (or another session) conflicts
+//      (409 work_nonce_conflict) instead of silently replaying. A
+//      completed 2xx claim replays its stored result (idempotent retry);
+//      a same-payload in-flight claim answers 409 work_nonce_in_flight;
+//      a definitive non-2xx result returned by dispatchWork releases the
+//      claim so the caller may retry, and a corrupt non-2xx completed
+//      entry is never replayed. Uncertain outcomes are distinct: if
+//      dispatchWork throws or returns an invalid result, the effect may
+//      already have happened downstream, so the claim is RETAINED
+//      (never released) and the caller gets 503 work_outcome_uncertain
+//      — a failed response can never license a duplicate effect. On a
+//      same-payload retry against a retained in-flight claim, the
+//      optional recoverOutcome port (when composed) resolves the
+//      original recorded outcome by (nonce, payloadHash) without
+//      re-dispatching; dispatchWork implementations MUST persist that
+//      idempotency key atomically with the effect in the original store
+//      as the durable backstop beyond claim TTL. A corrupt non-2xx
+//      completed entry is never replayed
+//      (503, claim released). If recording a successful dispatch's result
+//      faults, completion is retried internally and the successful result
+//      is still returned to the caller — a succeeded dispatch is never
+//      reported as failed, and its claim is never released (a retry then
+//      sees in-flight until TTL; the original result is recoverable via
+//      the receipts/status ports). GET /events carries no nonce: the
+//      short window, per-connect lease recheck, and signature binding of
+//      context+cursor bound replay. nonceTtlSeconds must be >=
+//      windowSeconds (and <= 86400) so no claim can expire while a
+//      captured assertion is still valid.
 //   G4 response vocabulary: owned by the original dispatch port (the
 //      browser in custody source is the real consumer). This edge only
 //      sanctions the envelope: 200 JSON for reads, 202 {turnId} expected
@@ -59,13 +82,25 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 //     lease.signal: optional AbortSignal (turn + withdrawal, original-owned)
 //     lease.release(): optional, called exactly once per admission
 //   dispatchWork({context, lease, action, nonce, signal}) -> {status, body?}
+//     MUST persist (nonce, payloadHash-of-action) atomically with any
+//     effect in the original store, and be safe to re-invoke with the
+//     same key (returning the original outcome). A throw or invalid
+//     return is treated by this edge as UNCERTAIN (claim retained).
+//   recoverOutcome({context, lease, action, nonce, payloadHash, signal}) [optional]
+//     -> {status, body} recorded 2xx outcome for this idempotency key,
+//        or null when none is recorded. Consulted only on same-payload
+//        in-flight retries; a hit completes the claim and returns the
+//        recorded outcome without re-dispatching.
 //   openWorkEvents({context, lease, cursor, signal}) -> AsyncIterable<{id,event,data}>
 //     Must resolve only after subscriptions are installed and must stop
 //     when signal aborts.
-//   replayStore.claim({scope, actorId, command, nonce, ttlSeconds})
-//     -> {state:"claimed"} | {state:"in_flight"} | {state:"completed", status, body}
-//   replayStore.complete({scope, actorId, command, nonce, ttlSeconds}, {status, body})
-//   replayStore.release({scope, actorId, command, nonce})
+//   replayStore.claim({scope, actorId, sessionId, command, nonce, payloadHash, ttlSeconds})
+//     -> {state:"claimed"} | {state:"in_flight", payloadHash}
+//      | {state:"conflict"} | {state:"completed", status, body, payloadHash}
+//     The store keys/compared on every bound field above; a hash mismatch
+//     on an existing entry is "conflict", never a replay.
+//   replayStore.complete({scope, actorId, sessionId, command, nonce, payloadHash, ttlSeconds}, {status, body})
+//   replayStore.release({scope, actorId, sessionId, command, nonce})
 //     Production must back this with the original durable Work store; an
 //     in-memory store is qualification-only and must never be composed
 //     into a serving deployment.
@@ -88,6 +123,20 @@ const commands = Object.freeze({
   ask_cancel: ["turnId"],
 });
 const scopeFields = ["organization", "project", "application", "environment"];
+const neverSignal = new AbortController().signal;
+
+function isAbortSignal(value) {
+  return !!value && typeof value === "object" && typeof value.aborted === "boolean" &&
+    typeof value.addEventListener === "function" && typeof value.removeEventListener === "function";
+}
+
+function requestSignalOf(request) {
+  return isAbortSignal(request?.signal) ? request.signal : neverSignal;
+}
+
+function actionPayloadHash(action) {
+  return createHash("sha256").update(JSON.stringify(action)).digest("hex");
+}
 
 function errorResponse(status, error) {
   return Response.json({ error }, { status, headers: quietHeaders });
@@ -128,7 +177,10 @@ function checkedAction(value) {
       return null;
     }
   }
-  return Object.freeze({ command, args: Object.freeze(Object.fromEntries(fields.map(key => [key, args[key]]))) });
+  // Canonical field order (declared schema order) so the payload hash in
+  // the replay claim is independent of the caller's JSON key order.
+  const canonicalArgs = commands[command].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]);
+  return Object.freeze({ command, args: Object.freeze(Object.fromEntries(canonicalArgs)) });
 }
 
 function isMutating({ command, args }) {
@@ -136,8 +188,10 @@ function isMutating({ command, args }) {
     (command === "chat_select" && !Object.hasOwn(args, "id")));
 }
 
+// Tagged outcomes: oversize (413) is distinct from unreadable/invalid
+// UTF-8 (400); neither leaks into the other.
 async function readRawBody(body) {
-  if (!body) return "";
+  if (!body) return { text: "" };
   const reader = body.getReader();
   const chunks = [];
   let bytes = 0;
@@ -146,11 +200,11 @@ async function readRawBody(body) {
       const part = await reader.read();
       if (part.done) break;
       bytes += part.value.byteLength;
-      if (bytes > requestLimit) return null;
+      if (bytes > requestLimit) return { tooLarge: true };
       chunks.push(part.value);
     }
   } catch {
-    return null;
+    return { invalid: true };
   } finally {
     void reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -159,9 +213,9 @@ async function readRawBody(body) {
   let offset = 0;
   for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.byteLength; }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(all);
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(all) };
   } catch {
-    return null;
+    return { invalid: true };
   }
 }
 
@@ -184,6 +238,7 @@ export function createHostedWorkHost({
   dispatchWork,
   openWorkEvents,
   replayStore,
+  recoverOutcome = null,
   clock = () => new Date(),
   windowSeconds = 300,
   nonceTtlSeconds = 600,
@@ -197,16 +252,27 @@ export function createHostedWorkHost({
   if (!replayStore || ![replayStore.claim, replayStore.complete, replayStore.release].every(port => typeof port === "function")) {
     throw new TypeError("Expected the durable replay store port (claim/complete/release)");
   }
+  if (typeof clock !== "function") {
+    throw new TypeError("Expected a clock function");
+  }
+  if (recoverOutcome !== null && typeof recoverOutcome !== "function") {
+    throw new TypeError("Expected recoverOutcome to be a function when provided");
+  }
   if (!Number.isInteger(windowSeconds) || windowSeconds < 1 || windowSeconds > 3600 ||
-      !Number.isInteger(nonceTtlSeconds) || nonceTtlSeconds < windowSeconds) {
-    throw new TypeError("Expected a positive timestamp window and nonce TTL at least as long");
+      !Number.isInteger(nonceTtlSeconds) || nonceTtlSeconds < windowSeconds || nonceTtlSeconds > 86400) {
+    throw new TypeError("Expected a positive timestamp window and nonce TTL at least as long (max 86400s)");
   }
   const key = Buffer.from(secret);
 
   function signatureValid(material, timestamp, signature) {
     if (typeof timestamp !== "string" || !timestampPattern.test(timestamp) ||
         typeof signature !== "string" || !signaturePattern.test(signature)) return false;
-    const now = Math.floor(clock().getTime() / 1000);
+    let now;
+    try {
+      now = Math.floor(clock().getTime() / 1000);
+    } catch {
+      return false;
+    }
     if (!Number.isFinite(now) || Math.abs(now - Number(timestamp)) > windowSeconds) return false;
     const expected = createHmac("sha256", key).update(material + "\0" + timestamp).digest();
     return timingSafeEqual(expected, Buffer.from(signature, "hex"));
@@ -221,7 +287,7 @@ export function createHostedWorkHost({
     }
     if (!lease || typeof lease !== "object") return { fault: false, lease: null };
     const signals = [requestSignal];
-    if (lease.signal instanceof AbortSignal) signals.push(lease.signal);
+    if (isAbortSignal(lease.signal)) signals.push(lease.signal);
     return { fault: false, lease, signal: AbortSignal.any(signals) };
   }
 
@@ -232,10 +298,13 @@ export function createHostedWorkHost({
   }
 
   async function handleCommands(request) {
+    const requestSignal = requestSignalOf(request);
     const timestamp = request.headers.get("x-paige-work-timestamp");
     const signature = request.headers.get("x-paige-work-signature");
-    const raw = await readRawBody(request.body);
-    if (raw === null) return errorResponse(413, "work_payload_too_large");
+    const rawResult = await readRawBody(request.body);
+    if (rawResult.tooLarge) return errorResponse(413, "work_payload_too_large");
+    if (rawResult.invalid) return errorResponse(400, "work_bad_request");
+    const raw = rawResult.text;
     if (!raw || !signatureValid(`POST /commands\0${raw}`, timestamp, signature)) {
       return errorResponse(401, "work_unauthenticated");
     }
@@ -252,15 +321,25 @@ export function createHostedWorkHost({
         (nonce === null && isMutating(action))) {
       return errorResponse(400, "work_bad_request");
     }
-    if (request.signal.aborted) return errorResponse(404, "not_found");
+    if (requestSignal.aborted) return errorResponse(404, "not_found");
 
-    const admitted = await admit(context, request.signal);
+    const admitted = await admit(context, requestSignal);
     if (admitted.fault) return errorResponse(503, "work_unavailable");
     if (!admitted.lease) return errorResponse(404, "not_found");
     const { lease, signal } = admitted;
 
-    const claimKey = { scope: context.scope, actorId: context.actorId, command: action.command, nonce };
+    const payloadHash = actionPayloadHash(action);
+    const claimKey = {
+      scope: context.scope, actorId: context.actorId, sessionId: context.sessionId,
+      command: action.command, nonce, payloadHash,
+    };
     const claimWithTtl = { ...claimKey, ttlSeconds: nonceTtlSeconds };
+    // Releasing after a failed dispatch must never mask the result the
+    // caller is owed; release faults here are best-effort cleanup only.
+    const releaseClaim = async () => {
+      if (!nonce) return;
+      try { await replayStore.release(claimKey); } catch { /* best-effort */ }
+    };
     let claimed = false;
     try {
       if (nonce !== null) {
@@ -268,16 +347,56 @@ export function createHostedWorkHost({
         try { claim = await replayStore.claim(claimWithTtl); } catch { return errorResponse(503, "work_unavailable"); }
         if (!claim || typeof claim !== "object") return errorResponse(503, "work_unavailable");
         if (claim.state === "completed") {
+          // Only a same-payload 2xx completion may replay. A corrupt or
+          // non-2xx completed entry is a store-contract violation: release
+          // it so a retry can proceed fresh, answer sanitized 503, and
+          // never forward the stored error verbatim.
           const stored = sanitizedResult(claim);
-          return stored && stored.body !== undefined
+          if (!stored || stored.status < 200 || stored.status >= 300 || claim.payloadHash !== payloadHash) {
+            await releaseClaim();
+            return errorResponse(503, "work_unavailable");
+          }
+          return stored.body !== undefined
             ? Response.json(stored.body, { status: stored.status, headers: quietHeaders })
-            : (stored ? new Response(null, { status: stored.status, headers: quietHeaders }) : errorResponse(503, "work_unavailable"));
+            : new Response(null, { status: stored.status, headers: quietHeaders });
         }
-        if (claim.state !== "claimed") return errorResponse(409, "work_nonce_in_flight");
+        if (claim.state === "conflict") return errorResponse(409, "work_nonce_conflict");
+        if (claim.state === "in_flight") {
+          if (claim.payloadHash && claim.payloadHash !== payloadHash) {
+            return errorResponse(409, "work_nonce_conflict");
+          }
+          // Same-payload retry against a retained claim: resolve the
+          // original recorded outcome instead of re-dispatching. A
+          // failed response must never license a duplicate effect.
+          if (recoverOutcome) {
+            let recovered;
+            try {
+              recovered = sanitizedResult(await recoverOutcome({
+                context, lease, action, nonce, payloadHash, signal,
+              }));
+            } catch {
+              return errorResponse(503, "work_unavailable");
+            }
+            if (recovered && recovered.status >= 200 && recovered.status < 300) {
+              const completion = recovered.body !== undefined
+                ? { status: recovered.status, body: recovered.body }
+                : { status: recovered.status };
+              for (let attempt = 0; attempt < 3; attempt++) {
+                try { await replayStore.complete(claimWithTtl, completion); break; } catch { /* absorb: outcome already recorded downstream */ }
+              }
+              return recovered.body !== undefined
+                ? Response.json(recovered.body, { status: recovered.status, headers: quietHeaders })
+                : new Response(null, { status: recovered.status, headers: quietHeaders });
+            }
+            if (recovered) return errorResponse(503, "work_unavailable");
+          }
+          return errorResponse(409, "work_nonce_in_flight");
+        }
+        if (claim.state !== "claimed") return errorResponse(503, "work_unavailable");
         claimed = true;
       }
       if (signal.aborted) {
-        if (claimed) await replayStore.release(claimKey).catch(() => {});
+        if (claimed) await releaseClaim();
         return errorResponse(404, "not_found");
       }
       let result;
@@ -287,18 +406,27 @@ export function createHostedWorkHost({
         result = null;
       }
       if (!result) {
-        if (claimed) await replayStore.release(claimKey).catch(() => {});
-        return errorResponse(503, "work_unavailable");
+        // UNCERTAIN: the port threw or returned an invalid result, so its
+        // effect may already have happened downstream. Retain the claim
+        // (never release): a same-payload retry resolves via
+        // recoverOutcome or 409s in-flight — it must never re-dispatch.
+        // (Nonce-less reads have no effect to duplicate: plain 503.)
+        return errorResponse(503, claimed ? "work_outcome_uncertain" : "work_unavailable");
       }
       if (claimed) {
-        try {
-          if (result.status >= 200 && result.status < 300) {
-            await replayStore.complete(claimWithTtl, result.body !== undefined ? { status: result.status, body: result.body } : { status: result.status });
-          } else {
-            await replayStore.release(claimKey);
+        if (result.status >= 200 && result.status < 300) {
+          // The side effect has happened: completion faults are retried,
+          // then absorbed. Never report a succeeded dispatch as failed,
+          // and never release its claim (that would license a duplicate).
+          const completion = result.body !== undefined ? { status: result.status, body: result.body } : { status: result.status };
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              await replayStore.complete(claimWithTtl, completion);
+              break;
+            } catch { /* retry the record; the dispatch result still stands */ }
           }
-        } catch {
-          return errorResponse(503, "work_unavailable");
+        } else {
+          await releaseClaim();
         }
       }
       return result.body !== undefined
@@ -341,35 +469,40 @@ export function createHostedWorkHost({
     if (headerCursor !== null && !eventPattern.test(headerCursor)) return errorResponse(400, "work_bad_request");
     if (headerCursor !== null && headerCursor !== payloadCursor) return errorResponse(400, "work_bad_request");
     const cursor = headerCursor ?? payloadCursor;
-    if (request.signal.aborted) return errorResponse(404, "not_found");
+    const requestSignal = requestSignalOf(request);
+    if (requestSignal.aborted) return errorResponse(404, "not_found");
 
     // Consumer cancellation must also stop the upstream feed promptly;
     // the combined signal carries it into the original feed port.
     const stop = new AbortController();
     const onRequestAbort = () => stop.abort();
-    request.signal.addEventListener("abort", onRequestAbort, { once: true });
+    requestSignal.addEventListener("abort", onRequestAbort, { once: true });
 
-    const admitted = await admit(context, AbortSignal.any([request.signal, stop.signal]));
+    const admitted = await admit(context, AbortSignal.any([requestSignal, stop.signal]));
     if (admitted.fault || !admitted.lease) {
-      request.signal.removeEventListener("abort", onRequestAbort);
+      requestSignal.removeEventListener("abort", onRequestAbort);
       return errorResponse(admitted.fault ? 503 : 404, admitted.fault ? "work_unavailable" : "not_found");
     }
     const { lease } = admitted;
-    const signal = AbortSignal.any([request.signal, stop.signal,
-      ...(lease.signal instanceof AbortSignal ? [lease.signal] : [])]);
+    const signal = AbortSignal.any([requestSignal, stop.signal,
+      ...(isAbortSignal(lease.signal) ? [lease.signal] : [])]);
 
     let events;
     try {
       events = await openWorkEvents({ context, lease, cursor, signal });
     } catch {
-      request.signal.removeEventListener("abort", onRequestAbort);
+      requestSignal.removeEventListener("abort", onRequestAbort);
       await releaseLease(lease);
       return errorResponse(503, "work_unavailable");
     }
-    const iterable = events && typeof events === "object" &&
-      (Symbol.asyncIterator in Object(events) || Symbol.iterator in Object(events)) ? events : null;
-    if (!iterable) {
-      request.signal.removeEventListener("abort", onRequestAbort);
+    const iterator = events && typeof events === "object" &&
+      (Symbol.asyncIterator in Object(events) || Symbol.iterator in Object(events))
+      ? (typeof events[Symbol.asyncIterator] === "function"
+          ? events[Symbol.asyncIterator]()
+          : events[Symbol.iterator]())
+      : null;
+    if (!iterator || typeof iterator.next !== "function") {
+      requestSignal.removeEventListener("abort", onRequestAbort);
       await releaseLease(lease);
       return errorResponse(503, "work_unavailable");
     }
@@ -378,33 +511,65 @@ export function createHostedWorkHost({
     const releaseOnce = async () => {
       if (released) return;
       released = true;
-      request.signal.removeEventListener("abort", onRequestAbort);
+      requestSignal.removeEventListener("abort", onRequestAbort);
       await releaseLease(lease);
     };
+    let readySent = false;
+    let finished = false;
+    // Pull-based: records are produced only as the consumer demands them,
+    // so a slow consumer or large replay burst cannot accumulate unbounded
+    // ahead of demand. The lease is released only after the upstream
+    // iterator has stopped (done, invalid record, abort, or cancel).
     const stream = new ReadableStream({
-      async start(controller) {
+      async pull(controller) {
+        if (finished) return;
         try {
-          controller.enqueue(encoder.encode("event: ready\ndata: {}\n\n"));
-          for await (const record of iterable) {
-            if (signal.aborted) break;
-            // Fail closed on any record the bounded SSE vocabulary rejects:
-            // end the stream rather than emit a malformed event upstream.
-            if (!record || typeof record !== "object" ||
-                typeof record.id !== "string" || !eventPattern.test(record.id) ||
-                typeof record.event !== "string" || !eventPattern.test(record.event)) break;
-            const data = typeof record.data === "string" ? record.data : JSON.stringify(record.data);
-            if (typeof data !== "string" || /[\r\n]/.test(data)) break;
-            controller.enqueue(encoder.encode(`id: ${record.id}\nevent: ${record.event}\ndata: ${data}\n\n`));
+          if (!readySent) {
+            readySent = true;
+            controller.enqueue(encoder.encode("event: ready\ndata: {}\n\n"));
+            return;
           }
-          controller.close();
+          if (signal.aborted) {
+            finished = true;
+            try { await iterator.return?.(); } catch { /* iterator fault on stop only ends the feed */ }
+            controller.close();
+            await releaseOnce();
+            return;
+          }
+          const next = await iterator.next();
+          if (next.done || signal.aborted) {
+            finished = true;
+            if (!next.done) { try { await iterator.return?.(); } catch { /* stop-only fault */ } }
+            controller.close();
+            await releaseOnce();
+            return;
+          }
+          const record = next.value;
+          const data = record && typeof record === "object" && typeof record.data !== "string"
+            ? JSON.stringify(record.data) : record?.data;
+          // Fail closed on any record the bounded SSE vocabulary rejects:
+          // end the stream rather than emit a malformed event upstream.
+          if (!record || typeof record !== "object" ||
+              typeof record.id !== "string" || !eventPattern.test(record.id) ||
+              typeof record.event !== "string" || !eventPattern.test(record.event) ||
+              typeof data !== "string" || /[\r\n]/.test(data)) {
+            finished = true;
+            try { await iterator.return?.(); } catch { /* stop-only fault */ }
+            controller.close();
+            await releaseOnce();
+            return;
+          }
+          controller.enqueue(encoder.encode(`id: ${record.id}\nevent: ${record.event}\ndata: ${data}\n\n`));
         } catch {
+          finished = true;
           try { controller.close(); } catch { /* already closed/cancelled */ }
-        } finally {
           await releaseOnce();
         }
       },
       async cancel() {
         stop.abort();
+        finished = true;
+        try { await iterator.return?.(); } catch { /* iterator fault on stop only ends the feed */ }
         await releaseOnce();
       },
     });
