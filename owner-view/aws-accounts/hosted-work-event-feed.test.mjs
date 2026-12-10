@@ -52,6 +52,20 @@ test("emits bounded records from original turns under user-JWT RLS", async () =>
   assert.match(calls.find(call => call.url.includes("paige_chat_turns")).url, /order=seq\.asc/);
 });
 
+test("terminal record correlates authoritative turn and original request intent", async () => {
+  const intent = "44444444-4444-4444-8444-444444444444";
+  const { feed } = setup([
+    { id: turnB, seq: 2, role: "assistant", content: "done", bundle_ref: {}, interactive_terminal_state: "FINAL", interactive_intent_id: intent },
+  ]);
+  const iterable = await feed({ context, lease: { threadId }, cursor: null });
+  const records = [];
+  for await (const record of iterable) records.push(record);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].event, "FINAL");
+  assert.equal(records[0].data.turn_id, turnB);
+  assert.equal(records[0].data.interactive_intent_id, intent);
+});
+
 test("cursor replays only later original events", async () => {
   const rows = [
     { id: turnA, seq: 1, role: "user", content: "a", bundle_ref: {} },

@@ -43,7 +43,7 @@ export function createOriginalEventFeed({
   }
 
   async function page(threadId, afterSeq, tokenValue, signal) {
-    const select = "id,seq,role,content,bundle_ref,interactive_terminal_state";
+    const select = "id,seq,role,content,bundle_ref,interactive_terminal_state,interactive_intent_id";
     const filters = [`thread_id=eq.${encodeURIComponent(threadId)}`];
     if (afterSeq !== null) filters.push(`seq=gt.${Number(afterSeq)}`);
     const url = `${root}/paige_chat_turns?select=${encodeURIComponent(select)}&${filters.join("&")}&order=seq.asc&limit=${maxRecords}`;
@@ -70,7 +70,8 @@ export function createOriginalEventFeed({
       : roles.has(row.role) ? row.role : null;
     if (!event || typeof row.content !== "string") return null;
     const bundle = row.bundle_ref && typeof row.bundle_ref === "object" ? row.bundle_ref : {};
-    const data = { seq: row.seq, role: row.role, content: row.content, bundle_ref: bundle };
+    const data = { seq: row.seq, role: row.role, content: row.content, bundle_ref: bundle, turn_id: row.id,
+      ...(uuid.test(row.interactive_intent_id ?? "") ? { interactive_intent_id: row.interactive_intent_id } : {}) };
     if (JSON.stringify(data).includes("\n") || JSON.stringify(data).includes("\r")) return null;
     return { id: row.id, event, data };
   }

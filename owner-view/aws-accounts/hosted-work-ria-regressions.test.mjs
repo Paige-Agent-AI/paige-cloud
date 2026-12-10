@@ -90,17 +90,30 @@ test("RIA-2 permissive backend foreign-thread receipts are filtered out", async 
   assert.deepEqual(result.body, []);
 });
 
-test("RIA-3 streaming ask_send acceptance returns 202 before EOF", async () => {
+test("RIA-3 sparse streaming ask_send admitted by authoritative same-intent outcome before EOF", async () => {
   let originalBody;
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ paige_turn: { event: "started", state: "WORKING", mode: "pending" } })}\n\n`));
+      // Sparse: no further frame and no EOF within the admission window.
+    },
+  });
   const ports = portsWith(async (url, init = {}) => {
     if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
-    if (url.includes("paige_chat_turns")) return { ok: true, json: async () => [] };
+    if (url.includes("paige_chat_turns")) {
+      const intentMatch = /interactive_intent_id=eq\.([^&]+)/.exec(url);
+      if (intentMatch) {
+        return { ok: true, json: async () => [{ id: id(71), thread_id: chatId, interactive_intent_id: decodeURIComponent(intentMatch[1]) }] };
+      }
+      return { ok: true, json: async () => [] };
+    }
     if (url.includes("paige-ai-chat")) {
       originalBody = JSON.parse(init.body);
       return {
         ok: true, status: 200,
         headers: { get: (name) => name.toLowerCase() === "content-type" ? "text/event-stream; charset=utf-8" : null },
-        body: { cancel: async () => {} },
+        body,
         text: () => new Promise(() => {}), // EOF never arrives
       };
     }
@@ -115,6 +128,27 @@ test("RIA-3 streaming ask_send acceptance returns 202 before EOF", async () => {
   assert.equal(result.body.chat_id, chatId);
   assert.equal(originalBody.threadId, chatId);
   assert.deepEqual(originalBody.messages, [{ role: "user", content: "hello" }]);
+});
+
+test("RIA-6 sparse streaming ask_send with no same-intent outcome is explicit uncertain, never assumed acceptance", async () => {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ paige_turn: { event: "started", state: "WORKING", mode: "pending" } })}\n\n`));
+    },
+  });
+  const ports = portsWith(async (url) => {
+    if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
+    if (url.includes("paige_chat_turns")) return { ok: true, json: async () => [] };
+    if (url.includes("paige-ai-chat")) {
+      return { ok: true, status: 200, headers: { get: (name) => name.toLowerCase() === "content-type" ? "text/event-stream; charset=utf-8" : null }, body, text: () => new Promise(() => {}) };
+    }
+    return { ok: true, json: async () => [] };
+  });
+  await assert.rejects(
+    ports.dispatchWork({ context, action: { command: "ask_send", args: { chatId, message: "hello" } }, nonce: "ria-6-send" }),
+    /uncertain/i,
+  );
 });
 
 test("RIA-4 two omitted-id chat_select refreshes create zero threads and zero creations", async () => {
@@ -157,6 +191,6 @@ test("RIA-5 original 200 SSE scope refusal is NOT acked 202; sender sees the ref
     return { ok: true, json: async () => [] };
   });
   const result = await ports.dispatchWork({ context, action: { command: "ask_send", args: { chatId, message: "hello" } }, nonce: "ria-5-refusal" });
-  assert.notEqual(result.status, 202);
+  assert.equal(result.status, 502);
   assert.deepEqual(result.body, { error: "original_refusal" });
 });

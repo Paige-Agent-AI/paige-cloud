@@ -55,6 +55,17 @@ test("normal same-origin send invokes only the scoped original command with call
   });
 });
 
+test("explicit approval confirmations forward on ask_resume; malformed confirmations never dispatch", async () => {
+  const { handle, audit } = harness();
+  const fp = `${"a".repeat(16)}:11111111-1111-4111-8111-111111111111`;
+  const r = await handle(command({ command: "ask_resume", args: { chatId: "chat-1", confirmations: [fp] } }));
+  assert.equal(r.status, 202);
+  assert.deepEqual(audit.invocation.action, { command: "ask_resume", args: { chatId: "chat-1", confirmations: [fp] } });
+  assert.equal((await handle(command({ command: "ask_resume", args: { chatId: "chat-1", confirmations: ["not-a-token"] } }))).status, 400);
+  assert.equal((await handle(command({ command: "ask_resume", args: { chatId: "chat-1", confirmations: [] } }))).status, 400);
+  assert.equal(audit.invokes, 1);
+});
+
 test("cross-origin, wrong scope and native command or authority injection never dispatch", async () => {
   const { handle, audit } = harness();
   assert.equal((await handle(command({ command: "ask_status" }, { origin: "https://other.example" }))).status, 404);

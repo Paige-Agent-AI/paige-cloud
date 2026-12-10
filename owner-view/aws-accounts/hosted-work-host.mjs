@@ -112,6 +112,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 //     into a serving deployment.
 
 const eventPattern = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,191}$/;
+const approvalTokenPattern = /^[0-9a-f]{16}(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/;
 const timestampPattern = /^\d{1,12}$/;
 const signaturePattern = /^[0-9a-f]{64}$/;
 const payloadHeaderPattern = /^[A-Za-z0-9_-]+$/;
@@ -125,7 +126,7 @@ const commands = Object.freeze({
   chat_list: [],
   chat_select: ["id"],
   ask_send: ["chatId", "message"],
-  ask_resume: ["chatId"],
+  ask_resume: ["chatId", "confirmations"],
   ask_cancel: ["turnId"],
 });
 const scopeFields = ["organization", "project", "application", "environment"];
@@ -202,8 +203,12 @@ function checkedAction(value) {
   for (const key of commands[command]) {
     const item = args[key];
     if (command === "chat_select" && key === "id" && !Object.hasOwn(args, "id")) continue;
+    if (key === "confirmations" && command === "ask_resume" && !Object.hasOwn(args, "confirmations")) continue;
     if (key === "message") {
       if (typeof item !== "string" || !item.trim() || item.length > 16_000) return null;
+    } else if (key === "confirmations") {
+      if (!Array.isArray(item) || item.length < 1 || item.length > 16 ||
+          !item.every(token => typeof token === "string" && approvalTokenPattern.test(token))) return null;
     } else if (key === "chatId" && command === "ask_send" && item === null) {
       continue;
     } else if (typeof item !== "string" || !eventPattern.test(item)) {

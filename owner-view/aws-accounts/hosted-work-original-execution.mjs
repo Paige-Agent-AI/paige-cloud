@@ -95,6 +95,24 @@ export function createOriginalAskExecutionPorts({
     });
   }
 
+  // Read authoritative same-intent outcome from original store:
+  // returns true if a turn with interactive_intent_id === intentId exists in the thread,
+  // meaning the original accepted the turn and landed a durable outcome.
+  async function readIntentOutcome({ context, threadId, intentId, signal }) {
+    const tokenValue = await tokenFor(context, signal);
+    try {
+      const rows = await supabase(
+        `paige_chat_turns?select=id,thread_id,interactive_intent_id&thread_id=eq.${encodeURIComponent(threadId)}&interactive_intent_id=eq.${encodeURIComponent(intentId)}&limit=1`,
+        tokenValue, signal,
+      );
+      return Array.isArray(rows) && rows.length === 1 && rows[0] &&
+        rows[0].thread_id === threadId && rows[0].interactive_intent_id === intentId &&
+        uuid.test(rows[0].id ?? "");
+    } catch {
+      return false;
+    }
+  }
+
   const originalDispatch = createOriginalDispatchPorts({
     chatEndpoint,
     delegatedToken,
@@ -189,6 +207,7 @@ export function createOriginalAskExecutionPorts({
       return { threadId: chatId };
     },
     fetchImpl,
+    readIntentOutcome,
   });
 
   const eventFeed = createOriginalEventFeed({ supabaseEndpoint, delegatedToken, fetchImpl });

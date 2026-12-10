@@ -151,6 +151,23 @@ test("POST authenticates over the raw body, leases, and dispatches ask_send once
   assert.equal(calls.releases, 1);
 });
 
+test("signed ask_resume admits explicit confirmations and rejects malformed ones before dispatch", async () => {
+  const { host, calls } = makeHost();
+  const fp = `${"a".repeat(16)}:11111111-1111-4111-8111-111111111111`;
+  const action = { command: "ask_resume", args: { chatId: "22222222-2222-4222-8222-222222222222", confirmations: [fp] } };
+  const response = await host(commandRequest({ context, action, nonce: "nonce-approval-1" }));
+  assert.equal(response.status, 202);
+  assert.equal(calls.dispatch.length, 1);
+  assert.deepEqual(calls.dispatch[0].action, action);
+  const bad = await host(commandRequest({
+    context,
+    action: { command: "ask_resume", args: { chatId: "22222222-2222-4222-8222-222222222222", confirmations: ["bogus"] } },
+    nonce: "nonce-approval-2",
+  }));
+  assert.equal(bad.status, 400);
+  assert.equal(calls.dispatch.length, 1);
+});
+
 test("bad signature, expired timestamp, and tampered body never reach dispatch", async () => {
   const { host, calls } = makeHost();
   const body = { context, action: { command: "ask_status", args: {} }, nonce: null };

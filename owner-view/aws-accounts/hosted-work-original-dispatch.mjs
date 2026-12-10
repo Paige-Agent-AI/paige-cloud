@@ -106,13 +106,82 @@ export function createOriginalDispatchPorts({
   chatEndpoint,
   delegatedToken,
   resolveConversation,
+  readIntentOutcome,
   fetchImpl = fetch,
 } = {}) {
   const base = exactEndpoint(chatEndpoint);
   if (![delegatedToken, resolveConversation, fetchImpl].every(fn => typeof fn === "function")) {
     throw new TypeError("Expected the delegation, conversation and fetch ports");
   }
+  if (readIntentOutcome !== undefined && typeof readIntentOutcome !== "function") {
+    throw new TypeError("Expected the same-intent outcome port");
+  }
   const supported = new Set(["ask_status", "ask_cancel", "ask_send", "ask_resume"]);
+
+  // Streaming admission (ANT-176/182): the original emits its first frames
+  // synchronously at stream start, so a short elapsed window is ample to see
+  // refusal markers if present. Beyond that window the authoritative
+  // same-intent outcome (the landed original turn) decides; with no proof
+  // the outcome is explicit uncertain, never an assumed acceptance.
+  const ADMISSION_WINDOW_MS = 150;
+  const REFUSAL_RE = /client_scope\s*:\s*\{\s*["']status["']\s*:\s*["']refused["']|"state"\s*:\s*["']REFUSED["']/;
+
+  async function admitStreaming(response, { context, threadId, intentId, signal }) {
+    let reader = null;
+    try { reader = response.body?.getReader ? response.body.getReader() : null; } catch { reader = null; }
+    const deadlineAt = Date.now() + ADMISSION_WINDOW_MS;
+    const remaining = () => Math.max(0, deadlineAt - Date.now());
+
+    const readPrefix = (async () => {
+      if (!reader) return "inconclusive";
+      const decoder = new TextDecoder();
+      let prefix = "";
+      try {
+        for (let i = 0; i < 4 && prefix.length < 8192; i++) {
+          const ms = remaining();
+          if (ms <= 0) return "inconclusive";
+          const part = await Promise.race([
+            reader.read().then(
+              (r) => ({ done: r.done, value: r.value }),
+              () => ({ error: true }),
+            ),
+            new Promise((res) => { const t = setTimeout(() => res({ timeout: true }), ms); t.unref?.(); }),
+          ]);
+          if (part.timeout || part.error) return "inconclusive";
+          if (part.done) return "complete";
+          if (!part.value) return "inconclusive";
+          prefix += decoder.decode(part.value, { stream: true });
+          if (REFUSAL_RE.test(prefix)) return "refused";
+        }
+      } catch { return "inconclusive"; }
+      return "inconclusive";
+    })();
+
+    const readOutcome = (async () => {
+      if (typeof readIntentOutcome !== "function") return null;
+      try {
+        const accepted = await readIntentOutcome({ context, threadId, intentId, signal });
+        return accepted === true;
+      } catch { return null; }
+    })();
+
+    let result;
+    try {
+      // Prefix decides first within the bounded window: an immediate refusal
+      // must never be outrun by a fast outcome read. The outcome read runs
+      // concurrently from the start, so a sparse stream is admitted by the
+      // authoritative same-intent outcome as soon as the window elapses.
+      const pv = await readPrefix;
+      if (pv === "refused") result = "refused";
+      else if (pv === "complete") result = "accepted";
+      else result = (await readOutcome) === true ? "accepted" : "uncertain";
+    } finally {
+      try { reader?.releaseLock(); } catch { /* reader locked with a pending read */ }
+      try { Promise.resolve(response.body?.cancel?.()).catch(() => {}); } catch { /* body already detached */ }
+    }
+    if (result === "uncertain") throw new Error("Original streaming admission uncertain");
+    return result;
+  }
 
   async function dispatchWork({ context, action, nonce, signal }) {
     if (!supported.has(action?.command) || !context || !tokenPattern.test(context.actorId ?? "")) {
@@ -159,50 +228,33 @@ export function createOriginalDispatchPorts({
     if (response.status >= 300 && response.status < 400) throw new Error("Original refused the redirect");
     if (response.status < 200 || response.status > 599) throw new Error("Invalid original status");
 
-    // Durable first-send ack: a streaming ask_send/ask_resume acceptance
-    // (SSE / NDJSON) must return 202 as soon as the original has accepted,
-    // not after the stream reaches EOF. Awaiting response.text() here left
-    // the caller pending until the whole reply finished (RIA repro). The
-    // intent id is the durable acceptance reference; the assistant turn id
-    // lives in the original event feed.
-    // BUT: an original scope refusal also returns 200 text/event-stream with
-    // a client_scope refused frame and terminal REFUSED. We MUST NOT treat
-    // that as acceptance. Read a small prefix to distinguish.
+    // Streaming admission (SSE / NDJSON): delegate to admitStreaming which
+    // races a bounded prefix read against the authoritative same-intent
+    // outcome. Only genuine acceptance returns 202; refusal is surfaced as
+    // original_refusal; inconclusive without proof is UNCERTAIN (claim retained).
     const isStreamingAcceptance = action.command === "ask_send" || action.command === "ask_resume";
     let contentType = "";
     try {
       contentType = typeof response.headers?.get === "function" ? (response.headers.get("content-type") ?? "") : "";
     } catch { contentType = ""; }
     if (isStreamingAcceptance && /text\/event-stream|application\/x-ndjson/i.test(contentType)) {
-      // Read a bounded prefix (the original emits started, then any
-      // client_scope refused / REFUSED terminal, immediately) to distinguish
-      // genuine acceptance from an early scope refusal. A refusal must NOT be
-      // acked 202: the sender has to see it as the original_refusal it is.
-      let isRefusal = false;
+      if (response.status < 200 || response.status >= 300) {
+        return { status: response.status, body: { error: "original_refusal" } };
+      }
+      let admission;
       try {
-        const reader = response.body?.getReader ? response.body.getReader() : null;
-        if (reader) {
-          const decoder = new TextDecoder();
-          let prefix = "";
-          for (let i = 0; i < 4 && prefix.length < 8192; i++) {
-            const { value, done } = await reader.read();
-            if (done || !value) break;
-            prefix += decoder.decode(value, { stream: true });
-            if (/client_scope\s*:\s*\{\s*["']status["']\s*:\s*["']refused["']|"state"\s*:\s*["']REFUSED["']/.test(prefix)) {
-              isRefusal = true;
-              break;
-            }
-          }
-          reader.releaseLock();
-        }
-      } catch { isRefusal = false; }
-      try { Promise.resolve(response.body?.cancel?.()).catch(() => {}); } catch { /* body already detached */ }
-      if (response.status >= 200 && response.status < 300 && !isRefusal) {
+        admission = await admitStreaming(response, { context, threadId: resolved.threadId, intentId, signal });
+      } catch (err) {
+        // admitStreaming throws on uncertain -> retain claim, 503
+        throw err;
+      }
+      if (admission === "accepted") {
         return { status: 202, body: { turnId: intentId, turn_id: intentId, chat_id: resolved.threadId } };
       }
-      // Early original refusal (or non-2xx streaming): definitive, not
-      // acceptance, not uncertain. The sender sees the refusal here.
-      return { status: response.status, body: { error: "original_refusal" } };
+      // admission === "refused": definitive original refusal. Surface as a
+      // failed command (non-2xx) so the browser adapter rejects it instead
+      // of resolving it as AskTurnStarted; no acceptance is claimed.
+      return { status: 502, body: { error: "original_refusal" } };
     }
 
     const text = await response.text().catch(() => null);
