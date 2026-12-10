@@ -124,6 +124,9 @@ export function createOriginalDispatchPorts({
       if (resolved.resume?.kind === "answer-pending") return { status: 409, body: {
         error: "answer_required", askId: resolved.resume.askId ?? null,
       } };
+      if (resolved.resume?.kind === "approval-pending") return { status: 409, body: {
+        error: "answer_required", askId: resolved.resume.supersedesIntentId ?? null,
+      } };
       if (resolved.resume?.kind === "none") return { status: 409, body: { error: "no_resumable_work" } };
     }
     const intentId = resolved.requestIntentId ?? (nonce ? intentFromNonce(nonce, context) : randomUUID());
@@ -162,16 +165,43 @@ export function createOriginalDispatchPorts({
     // the caller pending until the whole reply finished (RIA repro). The
     // intent id is the durable acceptance reference; the assistant turn id
     // lives in the original event feed.
+    // BUT: an original scope refusal also returns 200 text/event-stream with
+    // a client_scope refused frame and terminal REFUSED. We MUST NOT treat
+    // that as acceptance. Read a small prefix to distinguish.
     const isStreamingAcceptance = action.command === "ask_send" || action.command === "ask_resume";
     let contentType = "";
     try {
       contentType = typeof response.headers?.get === "function" ? (response.headers.get("content-type") ?? "") : "";
     } catch { contentType = ""; }
     if (isStreamingAcceptance && /text\/event-stream|application\/x-ndjson/i.test(contentType)) {
+      // Read a bounded prefix (the original emits started, then any
+      // client_scope refused / REFUSED terminal, immediately) to distinguish
+      // genuine acceptance from an early scope refusal. A refusal must NOT be
+      // acked 202: the sender has to see it as the original_refusal it is.
+      let isRefusal = false;
+      try {
+        const reader = response.body?.getReader ? response.body.getReader() : null;
+        if (reader) {
+          const decoder = new TextDecoder();
+          let prefix = "";
+          for (let i = 0; i < 4 && prefix.length < 8192; i++) {
+            const { value, done } = await reader.read();
+            if (done || !value) break;
+            prefix += decoder.decode(value, { stream: true });
+            if (/client_scope\s*:\s*\{\s*["']status["']\s*:\s*["']refused["']|"state"\s*:\s*["']REFUSED["']/.test(prefix)) {
+              isRefusal = true;
+              break;
+            }
+          }
+          reader.releaseLock();
+        }
+      } catch { isRefusal = false; }
       try { Promise.resolve(response.body?.cancel?.()).catch(() => {}); } catch { /* body already detached */ }
-      if (response.status >= 200 && response.status < 300) {
+      if (response.status >= 200 && response.status < 300 && !isRefusal) {
         return { status: 202, body: { turnId: intentId, turn_id: intentId, chat_id: resolved.threadId } };
       }
+      // Early original refusal (or non-2xx streaming): definitive, not
+      // acceptance, not uncertain. The sender sees the refusal here.
       return { status: response.status, body: { error: "original_refusal" } };
     }
 

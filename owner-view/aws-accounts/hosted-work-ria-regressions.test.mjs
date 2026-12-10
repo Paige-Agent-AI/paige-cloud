@@ -133,3 +133,30 @@ test("RIA-4 two omitted-id chat_select refreshes create zero threads and zero cr
   }
   assert.equal(creates, 0);
 });
+
+test("RIA-5 original 200 SSE scope refusal is NOT acked 202; sender sees the refusal", async () => {
+  const refusalFrames = [
+    `data: ${JSON.stringify({ paige_turn: { event: "started", state: "WORKING", mode: "pending" } })}\n\n`,
+    `data: ${JSON.stringify({ client_scope: { status: "refused", kind: "client", reason: "denied" } })}\n\n`,
+    `data: ${JSON.stringify({ paige_turn: { event: "completed", state: "REFUSED", mode: "pending" } })}\n\n`,
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "I couldn't confirm that client." } }] })}\n\n`,
+    `data: [DONE]\n\n`,
+  ];
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      for (const frame of refusalFrames) controller.enqueue(encoder.encode(frame));
+    },
+  });
+  const ports = portsWith(async (url) => {
+    if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
+    if (url.includes("paige_chat_turns")) return { ok: true, json: async () => [] };
+    if (url.includes("paige-ai-chat")) {
+      return { ok: true, status: 200, headers: new Headers({ "content-type": "text/event-stream" }), body };
+    }
+    return { ok: true, json: async () => [] };
+  });
+  const result = await ports.dispatchWork({ context, action: { command: "ask_send", args: { chatId, message: "hello" } }, nonce: "ria-5-refusal" });
+  assert.notEqual(result.status, 202);
+  assert.deepEqual(result.body, { error: "original_refusal" });
+});

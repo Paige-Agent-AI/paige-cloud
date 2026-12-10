@@ -41,11 +41,28 @@ test("real original execution routes approval tokens from original WAIT_APPROVAL
       turn_state: { v: 1, state: "WAIT_APPROVAL" }, interactive: { request_intent_id: intentId }, paige_confirm: [{ tool: "x", summary: "x", fingerprint: fp }],
     } };
   const f = fixture([turn]);
-  const result = await f.ports.dispatchWork({ context, action: { command: "ask_resume", args: { chatId } }, nonce: "resume-approval" });
+  // ask_resume now requires explicit confirmations in args (affirmative human choice)
+  const result = await f.ports.dispatchWork({
+    context, action: { command: "ask_resume", args: { chatId, confirmations: [fp] } }, nonce: "resume-approval"
+  });
   assert.equal(result.status, 202);
   assert.deepEqual(f.originalBody().approvedConfirmations, [fp]);
   assert.deepEqual(f.originalBody().messages, [{ role: "user", content: "Approved — run it." }]);
   assert.equal(f.originalBody().interactive.supersedesIntentId, intentId);
+});
+
+test("ask_resume without explicit confirmations returns 409 for pending approval", async () => {
+  const fp = `${"a".repeat(16)}:${id(50)}`;
+  const turn = { id: id(60), role: "assistant", content: "Review proposed changes", seq: 1, created_at: "2026-12-10T15:00:00Z",
+    interactive_intent_id: intentId, interactive_terminal_state: "WAIT_APPROVAL", bundle_ref: {
+      turn_state: { v: 1, state: "WAIT_APPROVAL" }, interactive: { request_intent_id: intentId }, paige_confirm: [{ tool: "x", summary: "x", fingerprint: fp }],
+    } };
+  const f = fixture([turn]);
+  // Generic ask_resume without confirmations presents pending decision (409), no dispatch
+  const result = await f.ports.dispatchWork({ context, action: { command: "ask_resume", args: { chatId } }, nonce: "resume-approval-pending" });
+  assert.equal(result.status, 409);
+  assert.equal(result.body.error, "answer_required");
+  assert.equal(result.body.askId, intentId);
 });
 
 test("real original execution routes researchResume only from readable original WAIT_WORK", async () => {

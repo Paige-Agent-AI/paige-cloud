@@ -8,6 +8,7 @@ import { projectOriginalReceipts, resolveOriginalResumeTarget } from "./hosted-w
 
 const token = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,191}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const approvalTokenPattern = /^[0-9a-f]{16}(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/;
 
 export function createOriginalAskExecutionPorts({
   supabaseEndpoint,
@@ -143,10 +144,25 @@ export function createOriginalAskExecutionPorts({
           kind: "answer", askId: target.askId, content: target.content, skipped: target.skipped === true,
           ...(uuid.test(target.supersedesIntentId ?? "") ? { supersedesIntentId: target.supersedesIntentId } : {}),
         } };
-        if (target.kind === "approval") return { threadId: chatId, resume: {
-          kind: "approval", confirmations: target.confirmations,
-          ...(uuid.test(target.supersedesIntentId ?? "") ? { supersedesIntentId: target.supersedesIntentId } : {}),
-        } };
+        // ask_resume requires an explicit human choice (confirmations in args) for approvals:
+        // a generic resume must only recover already-recorded choice or present the pending decision.
+        // Without explicit confirmations, the resolver returns kind "approval-pending" and
+        // dispatchWork replies 409 presenting the pending decision — it does NOT dispatch.
+        if (target.kind === "approval") {
+          const argsConfirmations = args?.confirmations;
+          const provided = Array.isArray(argsConfirmations) && argsConfirmations.length >= 1 &&
+            argsConfirmations.every(token => typeof token === "string" && approvalTokenPattern.test(token));
+          const matches = provided && argsConfirmations.length === target.confirmations.length &&
+            argsConfirmations.every((token, i) => token === target.confirmations[i]);
+          if (!matches) return { threadId: chatId, resume: {
+            kind: "approval-pending", confirmations: target.confirmations,
+            ...(uuid.test(target.supersedesIntentId ?? "") ? { supersedesIntentId: target.supersedesIntentId } : {}),
+          } };
+          return { threadId: chatId, resume: {
+            kind: "approval", confirmations: target.confirmations,
+            ...(uuid.test(target.supersedesIntentId ?? "") ? { supersedesIntentId: target.supersedesIntentId } : {}),
+          } };
+        }
         if (target.kind === "research") return { threadId: chatId, requestIntentId: target.intentId, resume: {
           kind: "research", workId: target.workId,
           ...(uuid.test(target.supersedesIntentId ?? "") ? { supersedesIntentId: target.supersedesIntentId } : {}),
