@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAdapterRecords, createOriginalReplayPorts } from "./hosted-work-original-binding.mjs";
+import { createAdapterRecords, createOriginalBindingResolver, createOriginalReplayPorts } from "./hosted-work-original-binding.mjs";
 
 const endpoint = "https://example.supabase.co/rest/v1";
 const key = "service-role-key";
@@ -97,6 +97,44 @@ test("recoverOutcome reads recorded results without mutating the store", async (
   assert.equal(await none.recoverOutcome(input), null);
   const corrupt = mockFetch(() => rpcResponse({ outcome: "replay", result: { status: 500 } }));
   await assert.rejects(() => createOriginalReplayPorts({ endpoint, serviceRoleKey: key, fetchImpl: corrupt.fetch }).recoverOutcome(input));
+});
+
+test("original binding resolver maps verified issuer/subject to the governed principal only", async () => {
+  const scope = { organization: "org-1", project: "ask-paige", application: "ask-paige", environment: "preview" };
+  const mock = mockFetch(() => rpcResponse({
+    outcome: "bound",
+    userId: "22222222-2222-4222-8222-222222222222",
+    tenantId: "33333333-3333-4333-8333-333333333333",
+    application: "ask-paige",
+  }));
+  const resolve = createOriginalBindingResolver({ endpoint, serviceRoleKey: key, fetchImpl: mock.fetch });
+  const binding = await resolve({
+    issuer: "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_Pool",
+    subject: "44444444-4444-4444-8444-444444444444",
+    actorId: "actor-1",
+    scope,
+  });
+  assert.equal(binding.userId, "22222222-2222-4222-8222-222222222222");
+  assert.equal(binding.tenantId, "33333333-3333-4333-8333-333333333333");
+  assert.equal(mock.calls[0].url, `${endpoint}/rpc/paige_hosted_identity_resolve`);
+  const body = JSON.parse(mock.calls[0].init.body);
+  assert.deepEqual(body, {
+    p_issuer: "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_Pool",
+    p_subject: "44444444-4444-4444-8444-444444444444",
+    p_cloud_actor_id: "actor-1",
+    p_application: "ask-paige",
+  });
+  assert.equal(Object.hasOwn(body, "email"), false);
+
+  const absent = createOriginalBindingResolver({
+    endpoint, serviceRoleKey: key,
+    fetchImpl: async () => rpcResponse({ outcome: "absent" }),
+  });
+  assert.equal(await absent({
+    issuer: "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_Pool",
+    subject: "44444444-4444-4444-8444-444444444444", actorId: "actor-1", scope,
+  }), null);
+  assert.equal(await resolve({ issuer: "https://evil.test", subject: "44444444-4444-4444-8444-444444444444", actorId: "actor-1", scope }), null);
 });
 
 function byteStream(frames) {

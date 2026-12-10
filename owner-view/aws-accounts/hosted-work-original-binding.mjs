@@ -151,6 +151,51 @@ export function createOriginalReplayPorts({
   return Object.freeze({ replayStore, recoverOutcome });
 }
 
+// Resolve a verified (issuer, subject) + Cloud actor to an original
+// principal via the original governed binding store. This is the injected
+// resolveBinding port of createCognitoFederation; email is never consulted.
+export function createOriginalBindingResolver({
+  endpoint,
+  serviceRoleKey,
+  fetchImpl = fetch,
+} = {}) {
+  const base = requireRpcEndpoint(endpoint);
+  requireKey(serviceRoleKey);
+  if (typeof fetchImpl !== "function") throw new TypeError("Expected a fetch implementation");
+
+  return async function resolveOriginalBinding({ issuer, subject, actorId, scope }) {
+    if (typeof issuer !== "string" || !issuer.startsWith("https://cognito-idp.") ||
+        typeof subject !== "string" || !/^[0-9a-f-]{36}$/i.test(subject) ||
+        typeof actorId !== "string" || !tokenPattern.test(actorId) ||
+        !scope || typeof scope.application !== "string" || !tokenPattern.test(scope.application)) return null;
+    let response;
+    try {
+      response = await fetchImpl(`${base}/rpc/paige_hosted_identity_resolve`, {
+        method: "POST",
+        headers: {
+          "apikey": serviceRoleKey,
+          "authorization": `Bearer ${serviceRoleKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          p_issuer: issuer, p_subject: subject,
+          p_cloud_actor_id: actorId, p_application: scope.application,
+        }),
+      });
+    } catch {
+      return null;
+    }
+    if (!response || !response.ok) return null;
+    let data;
+    try { data = await response.json(); } catch { return null; }
+    if (!data || data.outcome !== "bound" ||
+        typeof data.userId !== "string" || !/^[0-9a-f-]{36}$/i.test(data.userId) ||
+        typeof data.tenantId !== "string" || !/^[0-9a-f-]{36}$/i.test(data.tenantId) ||
+        data.application !== scope.application) return null;
+    return { userId: data.userId, tenantId: data.tenantId, application: data.application };
+  };
+}
+
 // Convert a recovered adapter ReadableStream<Uint8Array> of SSE frames into
 // the edge's record iterable. Pull-based: no frame is read ahead of demand.
 // eventOf(payload) must return a bounded token naming the original event
