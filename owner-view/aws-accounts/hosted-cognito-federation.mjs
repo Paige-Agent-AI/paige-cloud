@@ -184,9 +184,11 @@ export function createCognitoFederation({
         return typeof context?.sessionId === "string" ? controllerFor(context.sessionId).signal : neverSignal;
       },
       revoke(sessionId) {
-        if (typeof sessionId !== "string") return false;
-        const controller = revocation.get(sessionId);
-        if (!controller || controller.signal.aborted) return false;
+        if (typeof sessionId !== "string" || !referencePattern.test(sessionId)) return false;
+        // Durable for not-yet-seen sessions: create and immediately abort so
+        // a later signalFor()/isCurrent() can never resurrect a revoked one.
+        const controller = controllerFor(sessionId);
+        if (controller.signal.aborted) return false;
         controller.abort();
         return true;
       },
@@ -198,6 +200,10 @@ export function createCognitoFederation({
     async delegate({ idToken, actorId, sessionId, scope, signal }) {
       if (!validScope(scope) || typeof actorId !== "string" || !referencePattern.test(actorId) ||
           typeof sessionId !== "string" || !referencePattern.test(sessionId)) return null;
+      // A signal-only revocation (e.g. administrative withdrawal already
+      // delivered to the monitor) stops new mints too; no exception for a
+      // previously issued or still-valid Cognito token.
+      if (controllerFor(sessionId).signal.aborted) return null;
       // Verification MUST complete before any binding or exchange is
       // consulted. JWKS/network faults fail closed to an absent delegation
       // instead of escaping as an unhandled rejection.
@@ -213,7 +219,10 @@ export function createCognitoFederation({
       });
       if (!binding || typeof binding.userId !== "string" || !uuidPattern.test(binding.userId) ||
           typeof binding.tenantId !== "string" || !uuidPattern.test(binding.tenantId) ||
-          typeof binding.application !== "string" || binding.application !== scope.application) return null;
+          typeof binding.application !== "string" || binding.application !== scope.application ||
+          (binding.organization !== undefined && binding.organization !== scope.organization) ||
+          (binding.project !== undefined && binding.project !== scope.project) ||
+          (binding.environment !== undefined && binding.environment !== scope.environment)) return null;
       const delegated = await exchange({
         claims,
         principal: Object.freeze({ ...binding }),

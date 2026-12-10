@@ -233,6 +233,32 @@ test("revocation ends current authority and aborts active leases and streams", a
   assert.equal(await monitor.isCurrent({ ...context, actorId: "actor-2" }), false);
 });
 
+test("early revocation is durable and stops a later mint", async () => {
+  const key = makeKey();
+  let binds = 0;
+  let exchanges = 0;
+  const federation = createCognitoFederation({
+    userPoolId, region, clientId,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ keys: [key.jwk] }) }),
+    resolveBinding: async () => { binds++; return { userId, tenantId, application: scope.application }; },
+    exchange: async () => { exchanges++; return { token: fakeJwt(NOW + 600), expiresAt: NOW + 600 }; },
+    clock: () => new Date(NOW * 1000),
+  });
+  const monitor = federation.createHostedAuthorityMonitor({
+    resolveVerifiedSession: async id => ({ issuer, subject: sub, actorId }),
+  });
+  // Revoke BEFORE any signal/authority check for this session.
+  assert.equal(monitor.revoke("session-early"), true);
+  assert.equal(monitor.signalFor({ sessionId: "session-early" }).aborted, true);
+  assert.equal(await monitor.isCurrent({ scope, actorId, sessionId: "session-early" }), false);
+  // A signal-only revocation also blocks a fresh delegation.
+  assert.equal(await federation.delegate({
+    idToken: makeToken(key), actorId, sessionId: "session-early", scope,
+  }), null);
+  assert.equal(binds, 0);
+  assert.equal(exchanges, 0);
+});
+
 test("untrusted context or missing tokens fail before any binding", async () => {
   const { key, federation, bindings } = setup();
   assert.equal(await federation.delegate({ idToken: makeToken(key), actorId: "actor with spaces", sessionId, scope }), null);

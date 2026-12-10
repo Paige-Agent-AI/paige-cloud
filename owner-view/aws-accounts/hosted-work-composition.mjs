@@ -39,7 +39,32 @@ export function createHostedOriginalWorkHost({
     serviceRoleKey: supabaseServiceRoleKey,
     fetchImpl,
   });
-  const options = { secret, acquireLease, dispatchWork, openWorkEvents, replayStore, recoverOutcome };
+  // Mechanically gate every original port on CURRENT authority: the
+  // injected implementations cannot silently ignore the monitor. A denied
+  // lease is opaque, a denied dispatch is a non-2xx (no effect is created),
+  // and a denied feed is an empty stream.
+  const current = context => authorityMonitor.isCurrent(context, undefined);
+  const gatedAcquireLease = async (context, signal) => {
+    if (!await current(context)) return null;
+    return acquireLease(context, signal);
+  };
+  const gatedDispatchWork = async input => {
+    if (!await current(input?.context)) return { status: 503, body: { error: "work_unavailable" } };
+    return dispatchWork(input);
+  };
+  const gatedOpenWorkEvents = async input => {
+    if (!await current(input?.context)) return {
+      async *[Symbol.asyncIterator]() {},
+    };
+    return openWorkEvents(input);
+  };
+  const options = {
+    secret,
+    acquireLease: gatedAcquireLease,
+    dispatchWork: gatedDispatchWork,
+    openWorkEvents: gatedOpenWorkEvents,
+    replayStore, recoverOutcome,
+  };
   if (windowSeconds !== undefined) options.windowSeconds = windowSeconds;
   if (nonceTtlSeconds !== undefined) options.nonceTtlSeconds = nonceTtlSeconds;
   return Object.freeze({
