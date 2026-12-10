@@ -31,7 +31,7 @@ test("constructor fails closed on invalid endpoint or ports", () => {
 });
 
 test("resolves a chatId through the original RLS thread read with the delegated JWT", async () => {
-  const { resolver, calls } = setup([{ id: threadId, caller_user_id: "user-1", tenant_id: "t", audience: "workspace", interactive_latest_intent: intentId }]);
+  const { resolver, calls } = setup([{ id: threadId, caller_user_id: context.actorId, tenant_id: "t", audience: "workspace", is_archived: false, interactive_latest_intent: intentId }]);
   const result = await resolver({ context, args: { chatId: threadId }, command: "ask_send" });
   assert.deepEqual(result, { threadId, requestIntentId: intentId });
   assert.match(calls[0].url, /\/paige_chat_threads\?/);

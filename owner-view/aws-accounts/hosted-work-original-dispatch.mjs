@@ -38,6 +38,38 @@ function intentFromNonce(nonce, context) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+const approvalTokenPattern = /^[0-9a-f]{16}(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i;
+
+function originalResumeBody(resolved, intentId) {
+  const threadId = resolved.threadId;
+  const resume = resolved.resume && typeof resolved.resume === "object" && !Array.isArray(resolved.resume)
+    ? resolved.resume : null;
+  if (!resume || !uuidPattern.test(threadId)) return null;
+  const supersedesIntentId = uuidPattern.test(resume.supersedesIntentId ?? "") ? resume.supersedesIntentId : null;
+  const interactive = { kind: "message", ...(supersedesIntentId ? { supersedesIntentId } : {}) };
+  if (resume.kind === "answer") {
+    if (!uuidPattern.test(resume.askId ?? "") || typeof resume.content !== "string" ||
+        !resume.content.trim() || resume.content.length > 16_000) return null;
+    return { threadId, requestIntentId: intentId, messages: [{ role: "user", content: resume.content }], interactive,
+      resume: { kind: "answer", ask_id: resume.askId, ...(resume.skipped === true ? { skipped: true } : {}) } };
+  }
+  if (resume.kind === "approval") {
+    if (!Array.isArray(resume.confirmations) || resume.confirmations.length < 1 || resume.confirmations.length > 16 ||
+        !resume.confirmations.every(token => typeof token === "string" && approvalTokenPattern.test(token))) return null;
+    return { threadId, requestIntentId: intentId, messages: [{ role: "user", content: "Approved — run it." }], interactive,
+      approvedConfirmations: [...resume.confirmations] };
+  }
+  if (resume.kind === "research") {
+    if (!uuidPattern.test(resume.workId ?? "")) return null;
+    // Exact original research-work contract; NO mixed approvals / answer /
+    // supersedes / research extras, NO replacement question, NO new intent reuse.
+    return { threadId, requestIntentId: intentId,
+      messages: [{ role: "user", content: "Resume original research" }], interactive: { kind: "message" },
+      researchResume: { workId: resume.workId } };
+  }
+  return null;
+}
+
 function controlBody(command, resolved, args, intentId) {
   const threadId = resolved.threadId;
   if (!uuidPattern.test(threadId)) return null;
@@ -57,19 +89,16 @@ function controlBody(command, resolved, args, intentId) {
   }
   if (command === "ask_send") {
     if (typeof args.message !== "string" || !args.message.trim() || args.message.length > 16_000) return null;
+    // If original PAIGE asked a question, an ordinary hosted send supplies the
+    // ANSWER; it is not silently reinterpreted as an unrelated new message.
+    if (resolved.resume?.kind === "answer") return originalResumeBody(resolved, intentId);
     return {
       threadId, requestIntentId: intentId,
       messages: [{ role: "user", content: args.message }],
       interactive: { kind: "message" },
     };
   }
-  if (command === "ask_resume") {
-    return {
-      threadId, requestIntentId: intentId,
-      messages: [{ role: "user", content: args.message ?? "Continue" }],
-      interactive: { kind: "message" },
-    };
-  }
+  if (command === "ask_resume") return originalResumeBody(resolved, intentId);
   return null;
 }
 
@@ -91,6 +120,12 @@ export function createOriginalDispatchPorts({
     }
     const resolved = await resolveConversation({ context, args: action.args, command: action.command, signal });
     if (!resolved || !uuidPattern.test(resolved.threadId ?? "")) return { status: 404, body: { error: "not_found" } };
+    if (action.command === "ask_resume") {
+      if (resolved.resume?.kind === "answer-pending") return { status: 409, body: {
+        error: "answer_required", askId: resolved.resume.askId ?? null,
+      } };
+      if (resolved.resume?.kind === "none") return { status: 409, body: { error: "no_resumable_work" } };
+    }
     const intentId = resolved.requestIntentId ?? (nonce ? intentFromNonce(nonce, context) : randomUUID());
     if (!uuidPattern.test(intentId)) return { status: 400, body: { error: "work_bad_request" } };
     const body = controlBody(action.command, resolved, action.args, intentId);

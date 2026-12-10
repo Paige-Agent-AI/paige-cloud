@@ -4,6 +4,7 @@
 // original durable turns; conversation choice uses original thread records.
 import { createOriginalDispatchPorts } from "./hosted-work-original-dispatch.mjs";
 import { createOriginalEventFeed } from "./hosted-work-event-feed.mjs";
+import { projectOriginalReceipts, resolveOriginalResumeTarget } from "./hosted-work-original-resume.mjs";
 
 const token = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,191}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -58,16 +59,35 @@ export function createOriginalAskExecutionPorts({
   async function currentChatId(context, signal) {
     const tokenValue = await tokenFor(context, signal);
     const rows = await supabase(
-      `paige_chat_threads?select=id&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=1`,
+      `paige_chat_threads?select=id,caller_user_id,audience,is_archived&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=1`,
       tokenValue, signal,
     );
-    return Array.isArray(rows) && rows[0] && uuid.test(rows[0].id ?? "") ? rows[0].id : null;
+    if (rows === null) throw new Error("Original conversation store unavailable");
+    if (!Array.isArray(rows)) throw new Error("Original conversation store unavailable");
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    return row && uuid.test(row.id ?? "") && row.caller_user_id === context.actorId &&
+      row.audience === "workspace" && row.is_archived === false ? row.id : null;
+  }
+
+  async function currentChatIdStrict(context, signal) {
+    const tokenValue = await tokenFor(context, signal);
+    const rows = await supabase(
+      `paige_chat_threads?select=id,caller_user_id,audience,is_archived&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=1`,
+      tokenValue, signal,
+    );
+    if (!Array.isArray(rows)) throw new Error("Original conversation store unavailable");
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    if (!uuid.test(row?.id ?? "") || row.caller_user_id !== context.actorId ||
+        row.audience !== "workspace" || row.is_archived !== false) throw new Error("Original conversation authority unavailable");
+    return row.id;
   }
 
   async function acquireLease(context, signal) {
     if (signal?.aborted || !(await authorityMonitor.isCurrent(context, signal))) return null;
     let threadId = null;
-    try { threadId = await currentChatId(context, signal); } catch { threadId = null; }
+    try { threadId = await currentChatId(context, signal); } catch { return null; }
     return Object.freeze({
       threadId,
       signal: authorityMonitor.signalFor(context),
@@ -79,6 +99,61 @@ export function createOriginalAskExecutionPorts({
     delegatedToken,
     resolveConversation: async ({ context, args, command, signal }) => {
       const tokenValue = await tokenFor(context, signal);
+      if (command === "ask_send") {
+        let chatId = args?.chatId;
+        if (chatId === null) {
+          // Hosted contract: explicit null = NEW original conversation, not
+          // silently reusing currentChatId. No hardcoded id is used.
+          const created = await supabase("rpc/paige_chat_thread_create", tokenValue, signal, "POST", {
+            p_contact_id: null, p_lens: "coach", p_title: "Ask PAIGE", p_consent_snapshot: {},
+          });
+          const id = typeof created === "string" ? created : Array.isArray(created) ? created[0]?.paige_chat_thread_create ?? created[0] : created?.id;
+          if (!uuid.test(id ?? "")) return null;
+          if (!(await verifiedOwnedConversation(context, id, tokenValue, signal))) return null;
+          return { threadId: id };
+        }
+        if (chatId === undefined) chatId = await currentChatId(context, signal);
+        if (!uuid.test(chatId ?? "")) return null;
+        if (!(await verifiedOwnedConversation(context, chatId, tokenValue, signal))) return null;
+        let resume;
+        if (typeof args?.message === "string" && args.message.trim() && args.message.length <= 16_000) {
+          const recent = await supabase(
+            `paige_chat_turns?select=id,role,content,bundle_ref,seq,created_at,interactive_intent_id,interactive_terminal_state&thread_id=eq.${encodeURIComponent(chatId)}&order=seq.desc&limit=25`,
+            tokenValue, signal,
+          );
+          if (!Array.isArray(recent)) throw new Error("Original conversation store unavailable");
+          const target = resolveOriginalResumeTarget(recent, chatId);
+          if (target.kind === "answer-pending") resume = { kind: "answer", askId: target.askId, content: args.message, skipped: false,
+            ...(uuid.test(target.supersedesIntentId ?? "") ? { supersedesIntentId: target.supersedesIntentId } : {}) };
+        }
+        return { threadId: chatId, ...(resume ? { resume } : {}) };
+      }
+      if (command === "ask_resume") {
+        let chatId = args?.chatId;
+        if (chatId === null || chatId === undefined) chatId = await currentChatId(context, signal);
+        if (!uuid.test(chatId ?? "")) return null;
+        if (!(await verifiedOwnedConversation(context, chatId, tokenValue, signal))) return null;
+        const recent = await supabase(
+          `paige_chat_turns?select=id,role,content,bundle_ref,seq,created_at,interactive_intent_id,interactive_terminal_state&thread_id=eq.${encodeURIComponent(chatId)}&order=seq.desc&limit=25`,
+          tokenValue, signal,
+        );
+        if (!Array.isArray(recent)) throw new Error("Original conversation store unavailable");
+        const target = resolveOriginalResumeTarget(recent, chatId);
+        if (target.kind === "answer") return { threadId: chatId, resume: {
+          kind: "answer", askId: target.askId, content: target.content, skipped: target.skipped === true,
+          ...(uuid.test(target.supersedesIntentId ?? "") ? { supersedesIntentId: target.supersedesIntentId } : {}),
+        } };
+        if (target.kind === "approval") return { threadId: chatId, resume: {
+          kind: "approval", confirmations: target.confirmations,
+          ...(uuid.test(target.supersedesIntentId ?? "") ? { supersedesIntentId: target.supersedesIntentId } : {}),
+        } };
+        if (target.kind === "research") return { threadId: chatId, requestIntentId: target.intentId, resume: {
+          kind: "research", workId: target.workId,
+          ...(uuid.test(target.supersedesIntentId ?? "") ? { supersedesIntentId: target.supersedesIntentId } : {}),
+        } };
+        if (target.kind === "answer-pending") return { threadId: chatId, resume: { kind: "answer-pending", askId: target.askId } };
+        return { threadId: chatId, resume: { kind: target.kind } };
+      }
       if (command === "ask_cancel") {
         const turnId = args?.turnId;
         if (!uuid.test(turnId ?? "")) return null;
@@ -87,7 +162,7 @@ export function createOriginalAskExecutionPorts({
           tokenValue, signal,
         );
         const row = Array.isArray(rows) ? rows[0] : null;
-        if (!row || !uuid.test(row.thread_id ?? "") || !uuid.test(row.interactive_intent_id ?? "")) return null;
+        if (!row || row.id !== turnId || !uuid.test(row.thread_id ?? "") || !uuid.test(row.interactive_intent_id ?? "")) return null;
         if (!(await verifiedOwnedConversation(context, row.thread_id, tokenValue, signal))) return null;
         return { threadId: row.thread_id, requestIntentId: row.interactive_intent_id, turnId };
       }
@@ -109,10 +184,16 @@ export function createOriginalAskExecutionPorts({
     const tokenValue = await tokenFor(context, signal);
     if (command === "chat_list") {
       const rows = await supabase(
-        `paige_chat_threads?select=id,title,last_message_at,message_count,is_archived,updated_at&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=50`,
+        `paige_chat_threads?select=id,caller_user_id,audience,is_archived,title,last_message_at,message_count,updated_at&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=50`,
         tokenValue, signal,
       );
-      return { status: 200, body: Array.isArray(rows) ? rows : [] };
+      if (rows === null) throw new Error("Original conversation store unavailable");
+      if (!Array.isArray(rows)) throw new Error("Original conversation store unavailable");
+      return { status: 200, body: rows.filter(row => row && uuid.test(row.id ?? "") &&
+        row.caller_user_id === context.actorId && row.audience === "workspace" && row.is_archived === false).map(row => ({
+        id: row.id, title: row.title, last_message_at: row.last_message_at, message_count: row.message_count,
+        is_archived: row.is_archived, updated_at: row.updated_at,
+      })) };
     }
     if (command === "chat_select") {
       if (args.id === undefined || args.id === null) {
@@ -126,28 +207,38 @@ export function createOriginalAskExecutionPorts({
       if (!uuid.test(id)) return { status: 400, body: { error: "work_bad_request" } };
       if (!(await verifiedOwnedConversation(context, id, tokenValue, signal))) return { status: 404, body: { error: "not_found" } };
       const rows = await supabase(
-        `paige_chat_turns?select=id,role,content,bundle_ref,surfaces_used,seq,created_at,interactive_intent_id,interactive_terminal_state&thread_id=eq.${encodeURIComponent(id)}&order=seq.asc&limit=500`,
+        `paige_chat_turns?select=id,thread_id,role,content,bundle_ref,surfaces_used,seq,created_at,interactive_intent_id,interactive_terminal_state&thread_id=eq.${encodeURIComponent(id)}&order=seq.asc&limit=500`,
         tokenValue, signal,
       );
-      if (rows === null) return { status: 404, body: { error: "not_found" } };
-      return { status: 200, body: Array.isArray(rows) ? rows : [] };
+      if (rows === null) throw new Error("Original conversation store unavailable");
+      if (!Array.isArray(rows)) throw new Error("Original conversation store unavailable");
+      // Re-prove returned turn scope; a permissive backend cannot smuggle a
+      // readable foreign conversation's content through a query filter.
+      const checkedRows = rows.filter(row => row && row.thread_id === id).map(row => {
+        const { thread_id: _threadId, ...original } = row;
+        return original;
+      });
+      return { status: 200, body: checkedRows };
     }
-    if (command === "ask_status" || command === "ask_send" || command === "ask_cancel") {
+    if (command === "ask_status" || command === "ask_send" || command === "ask_cancel" || command === "ask_resume") {
       return originalDispatch.dispatchWork({ ...input, action: { ...action, args } });
     }
-    if (command === "ask_resume") {
-      // Explicitly refused until original answer/research-resume target
-      // resolution is bound; never synthesized.
-      return { status: 503, body: { error: "work_unavailable" } };
-    }
     if (command === "ask_receipts") {
-      return { status: 503, body: { error: "work_unavailable" } };
+      const chatId = await currentChatIdStrict(context, signal);
+      if (!chatId) return { status: 200, body: [] };
+      if (!(await verifiedOwnedConversation(context, chatId, tokenValue, signal))) throw new Error("Original conversation authority unavailable");
+      const rows = await supabase(
+        `paige_chat_turns?select=id,role,content,bundle_ref,seq,created_at,model,interactive_intent_id&thread_id=eq.${encodeURIComponent(chatId)}&order=seq.asc&limit=500`,
+        tokenValue, signal,
+      );
+      if (!Array.isArray(rows)) throw new Error("Original receipt readback unavailable");
+      return { status: 200, body: projectOriginalReceipts(rows) };
     }
     return { status: 400, body: { error: "work_bad_request" } };
   }
 
   async function openWorkEvents({ context, lease, cursor, signal }) {
-    const threadId = lease?.threadId ?? await currentChatId(context, signal).catch(() => null);
+    const threadId = lease?.threadId ?? await currentChatId(context, signal);
     if (!threadId) return (async function* () {})();
     return eventFeed({ context, lease: { ...lease, threadId }, cursor, signal });
   }

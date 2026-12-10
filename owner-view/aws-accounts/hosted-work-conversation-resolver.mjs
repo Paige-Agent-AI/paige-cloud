@@ -64,11 +64,12 @@ export function createOriginalConversationResolver({
 
     const chatId = args?.chatId;
     if (typeof chatId !== "string" || !uuid.test(chatId)) return null;
-    const thread = await read("paige_chat_threads", "id,caller_user_id,tenant_id,audience,interactive_latest_intent",
+    const thread = await read("paige_chat_threads", "id,caller_user_id,tenant_id,audience,is_archived,interactive_latest_intent",
       "id", chatId, token, signal, [
         `caller_user_id=eq.${encodeURIComponent(context.actorId)}`, "audience=eq.workspace", "is_archived=eq.false",
       ]);
-    if (!thread || thread.id !== chatId || typeof thread.caller_user_id !== "string") return null;
+    if (!thread || thread.id !== chatId || thread.caller_user_id !== context.actorId ||
+        thread.audience !== "workspace" || thread.is_archived !== false) return null;
     return {
       threadId: thread.id,
       ...(uuid.test(thread.interactive_latest_intent ?? "")

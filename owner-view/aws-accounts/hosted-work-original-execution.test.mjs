@@ -17,7 +17,8 @@ function setup() {
     fetchImpl: async (url, init) => {
       calls.push({ url, init });
       if (url.includes("paige_chat_threads") && url.includes("order=last_message_at")) {
-        return { ok: true, json: async () => [{ id: threadId, title: "Ask PAIGE", last_message_at: null, message_count: 0, is_archived: false, updated_at: null }] };
+        return { ok: true, json: async () => [{ id: threadId, caller_user_id: context.actorId, audience: "workspace", is_archived: false,
+          title: "Ask PAIGE", last_message_at: null, message_count: 0, updated_at: null }] };
       }
       if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId, caller_user_id: context.actorId, audience: "workspace", is_archived: false }] };
       if (url.includes("paige_chat_turns")) return { ok: true, json: async () => [] };
@@ -42,11 +43,11 @@ test("chat_list reads original threads; chat_select reads or creates original co
   assert.equal(created.body.id, threadId);
 });
 
-test("outstanding commands are explicitly unavailable, not silently stubbed", async () => {
+test("ask_receipts reads original recorded receipts and returns an honest empty projection", async () => {
   const { ports } = setup();
   const receipts = await ports.dispatchWork({ context, action: { command: "ask_receipts", args: {} }, nonce: null });
-  assert.equal(receipts.status, 503);
-  assert.deepEqual(receipts.body, { error: "work_unavailable" });
+  assert.equal(receipts.status, 200);
+  assert.deepEqual(receipts.body, []);
 });
 
 test("acquireLease checks current authority before any original conversation read", async () => {

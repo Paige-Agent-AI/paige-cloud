@@ -79,4 +79,20 @@ test("non-JSON JavaScript values are rejected, not silently rewritten", async ()
   await rejectedData({ toJSON() { return {}; } });
   await rejectedData(new Date());
   await rejectedData(undefined, false); // missing data, not explicit undefined
+
+  const customPrototypeArray = [1, 2];
+  Object.setPrototypeOf(customPrototypeArray, {});
+  await rejectedData(customPrototypeArray);
+  await rejectedData({ nested: customPrototypeArray });
+
+  const mutatingGetter = {};
+  Object.defineProperty(mutatingGetter, "a", { enumerable: true, get() { return 1; } });
+  await rejectedData(mutatingGetter); // reject accessors; never check one value then serialize another
+
+  const nonEnumerableInvalid = {};
+  Object.defineProperty(nonEnumerableInvalid, "a", { value: undefined, enumerable: false });
+  await rejectedData(nonEnumerableInvalid); // JSON.stringify would silently drop this property
+  const nonEnumerableArrayProp = [1];
+  Object.defineProperty(nonEnumerableArrayProp, "extra", { value: 1, enumerable: false });
+  await rejectedData(nonEnumerableArrayProp);
 });

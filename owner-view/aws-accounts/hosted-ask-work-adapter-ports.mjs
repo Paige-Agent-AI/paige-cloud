@@ -12,24 +12,40 @@ function strictJsonValue(value, seen = new Set()) {
   if (typeof value === "number") return Number.isFinite(value);
   if (typeof value !== "object") return false;
   if (seen.has(value)) return false;
-  if (typeof value.toJSON === "function") return false;
+  if (Object.hasOwn(value, "toJSON")) return false;
   const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null && !Array.isArray(value)) return false;
+  const isArray = Array.isArray(value);
+  if (isArray) { if (prototype !== Array.prototype) return false; }
+  else if (prototype !== Object.prototype && prototype !== null) return false;
+  if (prototype && typeof prototype.toJSON === "function") return false;
   if (Object.getOwnPropertySymbols(value).length) return false;
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) {
+    const propertyNames = Object.getOwnPropertyNames(value);
+    const readEnumerableData = (target, key) => {
+      const descriptor = Object.getOwnPropertyDescriptor(target, key);
+      if (!descriptor || descriptor.get || descriptor.set || !descriptor.enumerable) return false;
+      return strictJsonValue(target[key], seen); // safe: no accessor can mutate on re-read
+    };
+    if (isArray) {
+      const length = value.length;
+      if (!Number.isSafeInteger(length) || length < 0 || length > 4_294_967_294) return false;
+      for (let i = 0; i < length; i++) {
         if (!Object.hasOwn(value, i)) return false; // holes
-        if (!strictJsonValue(value[i], seen)) return false;
+        if (!readEnumerableData(value, String(i))) return false;
       }
-      const indices = new Set([...Array(value.length).keys()].map(String));
-      if (Object.keys(value).some(key => !indices.has(key))) return false; // extra non-index props
+      for (const key of propertyNames) {
+        if (key === "length") continue;
+        const numeric = Number(key);
+        if (!/^(0|[1-9][0-9]*)$/.test(key) || !Number.isSafeInteger(numeric) ||
+            numeric < 0 || numeric >= length || String(numeric) !== key) return false;
+        // any extra own prop incl. non-enumerable is rejected
+      }
+      // Index keys already proven present; verify array length own data only.
+      const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+      if (!lengthDescriptor || lengthDescriptor.get || lengthDescriptor.set) return false;
     } else {
-      if (Array.isArray(prototype)) return false;
-      for (const key of Object.keys(value)) {
-        if (!strictJsonValue(value[key], seen)) return false;
-      }
+      for (const key of propertyNames) if (!readEnumerableData(value, key)) return false;
     }
     return true;
   } finally {
@@ -91,20 +107,24 @@ export function createOriginalAskWorkPorts({
   }
 
   async function resolveRecordedChatId(context, after, signal) {
+    const ownedThread = (row, id) => !!row && row.id === id && row.caller_user_id === context.actorId &&
+      row.audience === "workspace" && row.is_archived === false;
     if (after === null) {
       const rows = await restQuery(context,
-        `paige_chat_threads?select=id&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=1`,
+        `paige_chat_threads?select=id,caller_user_id,audience,is_archived&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=1`,
         signal);
-      return rows?.[0] && uuid.test(rows[0].id ?? "") ? rows[0].id : null;
+      const id = rows?.[0]?.id;
+      return typeof id === "string" && uuid.test(id) && ownedThread(rows[0], id) ? id : null;
     }
     const turns = await restQuery(context,
       `paige_chat_turns?select=id,thread_id&id=eq.${encodeURIComponent(after)}&limit=1`, signal);
-    const threadId = turns?.[0]?.thread_id;
-    if (!threadId || !uuid.test(threadId)) return null;
+    const turn = turns?.[0];
+    if (!turn || turn.id !== after || typeof turn.thread_id !== "string" || !uuid.test(turn.thread_id)) return null;
+    const threadId = turn.thread_id;
     const threads = await restQuery(context,
-      `paige_chat_threads?select=id&id=eq.${encodeURIComponent(threadId)}&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&limit=1`,
+      `paige_chat_threads?select=id,caller_user_id,audience,is_archived&id=eq.${encodeURIComponent(threadId)}&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&limit=1`,
       signal);
-    return threads?.[0]?.id === threadId ? threadId : null;
+    return ownedThread(threads?.[0], threadId) ? threadId : null;
   }
 
   function scopeArgs(context) {

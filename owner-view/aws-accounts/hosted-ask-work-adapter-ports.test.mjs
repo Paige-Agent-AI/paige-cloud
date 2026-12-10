@@ -80,7 +80,7 @@ test("readRecordedWork preserves chatId=null original conversation selection", a
     authorityMonitor: { isCurrent: async () => true, signalFor: () => controller.signal },
     fetchImpl: async (url, init) => {
       if (url.includes("/rest/v1/paige_chat_threads?")) {
-        return { ok: true, json: async () => [{ id: threadId }] };
+        return { ok: true, json: async () => [{ id: threadId, caller_user_id: context.actorId, audience: "workspace", is_archived: false }] };
       }
       if (url.includes("/rest/v1/rpc/paige_hosted_work_recorded")) {
         assert.equal(JSON.parse(init.body).p_thread, threadId);
