@@ -178,7 +178,7 @@ export function createOriginalDispatchPorts({
     // can use for cancellation; the assistant turn id is in the original
     // event feed, not fabricated here.
     if (response.status >= 200 && response.status < 300) {
-      return { status: 202, body: { turnId: parsed?.turnId ?? intentId } };
+      return { status: 202, body: { turnId: parsed?.turnId ?? intentId, turn_id: parsed?.turnId ?? intentId, chat_id: resolved.threadId } };
     }
     return { status: response.status, body: parsed ?? { error: "original_refusal" } };
   }
