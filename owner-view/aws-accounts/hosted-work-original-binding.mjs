@@ -167,7 +167,8 @@ export function createOriginalBindingResolver({
     if (typeof issuer !== "string" || !issuer.startsWith("https://cognito-idp.") ||
         typeof subject !== "string" || !/^[0-9a-f-]{36}$/i.test(subject) ||
         typeof actorId !== "string" || !tokenPattern.test(actorId) ||
-        !scope || typeof scope.application !== "string" || !tokenPattern.test(scope.application)) return null;
+        !scope || ![scope.organization, scope.project, scope.application, scope.environment]
+          .every(value => typeof value === "string" && tokenPattern.test(value))) return null;
     let response;
     try {
       response = await fetchImpl(`${base}/rpc/paige_hosted_identity_resolve`, {
@@ -178,8 +179,9 @@ export function createOriginalBindingResolver({
           "content-type": "application/json",
         },
         body: JSON.stringify({
-          p_issuer: issuer, p_subject: subject,
-          p_cloud_actor_id: actorId, p_application: scope.application,
+          p_issuer: issuer, p_subject: subject, p_cloud_actor_id: actorId,
+          p_organization: scope.organization, p_project: scope.project,
+          p_application: scope.application, p_environment: scope.environment,
         }),
       });
     } catch {
@@ -191,7 +193,9 @@ export function createOriginalBindingResolver({
     if (!data || data.outcome !== "bound" ||
         typeof data.userId !== "string" || !/^[0-9a-f-]{36}$/i.test(data.userId) ||
         typeof data.tenantId !== "string" || !/^[0-9a-f-]{36}$/i.test(data.tenantId) ||
-        data.application !== scope.application) return null;
+        data.application !== scope.application ||
+        data.organization !== scope.organization || data.project !== scope.project ||
+        data.environment !== scope.environment) return null;
     return { userId: data.userId, tenantId: data.tenantId, application: data.application };
   };
 }

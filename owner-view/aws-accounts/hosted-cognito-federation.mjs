@@ -35,9 +35,22 @@ import { createPublicKey, verify as verifySignature } from "node:crypto";
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const referencePattern = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,191}$/;
 const maxDelegationSeconds = 900;
+const neverSignal = new AbortController().signal;
 
 function base64UrlJson(text) {
   return JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
+}
+
+// The DECLARED expiresAt of an exchange response is not authority: the
+// signed JWT's own exp claim is what every original service enforces. Read
+// it (without trusting it for identity — Supabase verifies the signature)
+// and refuse any credential whose REAL lifetime exceeds the bound.
+function actualJwtExpiry(token) {
+  const parts = typeof token === "string" ? token.split(".") : [];
+  if (parts.length !== 3) return null;
+  let payload;
+  try { payload = base64UrlJson(parts[1]); } catch { return null; }
+  return Number.isInteger(payload?.exp) ? payload.exp : null;
 }
 
 function validScope(scope) {
@@ -131,12 +144,69 @@ export function createCognitoFederation({
     });
   }
 
+  // Current-authority monitor for ACTIVE execution and event streams.
+  // A stateless JWT cannot be un-issued; revocation is therefore enforced at
+  // every consequential effect: the binding is re-resolved from original
+  // records on each check, and a revocation aborts the session's signal so
+  // an in-flight lease or SSE feed stops. Binding/exchange are never bypassed
+  // and no state is cached beyond the in-process revocation controllers.
+  const revocation = new Map();
+  const controllerFor = sessionId => {
+    let controller = revocation.get(sessionId);
+    if (!controller) {
+      controller = new AbortController();
+      revocation.set(sessionId, controller);
+    }
+    return controller;
+  };
+
+  function createHostedAuthorityMonitor({ resolveVerifiedSession }) {
+    if (typeof resolveVerifiedSession !== "function") {
+      throw new TypeError("Expected a verified-session lookup port");
+    }
+    return Object.freeze({
+      async isCurrent(context, signal) {
+        if (signal?.aborted || !validScope(context?.scope) ||
+            typeof context.actorId !== "string" || !referencePattern.test(context.actorId) ||
+            typeof context.sessionId !== "string" || !referencePattern.test(context.sessionId)) return false;
+        const verified = await resolveVerifiedSession(context.sessionId, context.actorId);
+        if (!verified || typeof verified.issuer !== "string" ||
+            typeof verified.subject !== "string" ||
+            verified.actorId !== context.actorId || controllerFor(context.sessionId).signal.aborted) return false;
+        const binding = await resolveBinding({
+          issuer: verified.issuer, subject: verified.subject,
+          actorId: context.actorId, scope: Object.freeze({ ...context.scope }),
+        });
+        return !!binding && binding.application === context.scope.application &&
+          !controllerFor(context.sessionId).signal.aborted;
+      },
+      signalFor(context) {
+        return typeof context?.sessionId === "string" ? controllerFor(context.sessionId).signal : neverSignal;
+      },
+      revoke(sessionId) {
+        if (typeof sessionId !== "string") return false;
+        const controller = revocation.get(sessionId);
+        if (!controller || controller.signal.aborted) return false;
+        controller.abort();
+        return true;
+      },
+    });
+  }
+
   return Object.freeze({
+    createHostedAuthorityMonitor,
     async delegate({ idToken, actorId, sessionId, scope, signal }) {
       if (!validScope(scope) || typeof actorId !== "string" || !referencePattern.test(actorId) ||
           typeof sessionId !== "string" || !referencePattern.test(sessionId)) return null;
-      // Verification MUST complete before any binding or exchange is consulted.
-      const claims = await verifyIdToken(idToken, signal);
+      // Verification MUST complete before any binding or exchange is
+      // consulted. JWKS/network faults fail closed to an absent delegation
+      // instead of escaping as an unhandled rejection.
+      let claims;
+      try {
+        claims = await verifyIdToken(idToken, signal);
+      } catch {
+        return null;
+      }
       if (!claims) return null;
       const binding = await resolveBinding({
         issuer: claims.issuer, subject: claims.sub, actorId, scope: Object.freeze({ ...scope }),
@@ -150,12 +220,17 @@ export function createCognitoFederation({
         actorId, sessionId, scope: Object.freeze({ ...scope }),
       });
       if (!delegated || typeof delegated.token !== "string" || !delegated.token ||
-          !Number.isInteger(delegated.expiresAt) ||
-          delegated.expiresAt - nowSeconds() < 1 ||
-          delegated.expiresAt - nowSeconds() > maxDelegationSeconds) return null;
+          !Number.isInteger(delegated.expiresAt)) return null;
+      const current = nowSeconds();
+      const declared = delegated.expiresAt - current;
+      const realExp = actualJwtExpiry(delegated.token);
+      if (realExp === null || realExp - current < 1 || declared < 1 ||
+          realExp - current > maxDelegationSeconds || declared > maxDelegationSeconds) return null;
+      // Only the access token is returned. No refresh token, session record
+      // or secret is retained, logged, or exposed by this module.
       return Object.freeze({
         token: delegated.token,
-        expiresAt: delegated.expiresAt,
+        expiresAt: Math.min(realExp, delegated.expiresAt),
         userId: binding.userId,
         tenantId: binding.tenantId,
       });

@@ -14,6 +14,7 @@ const userId = "22222222-2222-4222-8222-222222222222";
 const tenantId = "33333333-3333-4333-8333-333333333333";
 const sub = "44444444-4444-4444-8444-444444444444";
 const NOW = 1_700_000_000;
+const fakeJwt = exp => `header.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.signature`;
 
 function makeKey(kid = "key-1") {
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -51,7 +52,7 @@ function setup(overrides = {}) {
   const exchanges = [];
   const exchange = async input => {
     exchanges.push(input);
-    return { token: "short-lived-delegated-token", expiresAt: NOW + 600 };
+    return { token: fakeJwt(NOW + 600), expiresAt: NOW + 600 };
   };
   const federation = createCognitoFederation({
     userPoolId, region, clientId, fetchImpl, resolveBinding, exchange,
@@ -73,7 +74,7 @@ test("a verified Cognito ID token delegates to the bound original principal", as
     idToken: makeToken(key), actorId, sessionId, scope,
   });
   assert.deepEqual(result, {
-    token: "short-lived-delegated-token", expiresAt: NOW + 600, userId, tenantId,
+    token: fakeJwt(NOW + 600), expiresAt: NOW + 600, userId, tenantId,
   });
   // Binding is keyed by verified issuer+subject and Cloud actor, NEVER email.
   assert.deepEqual(bindings[0], { issuer, subject: sub, actorId, scope });
@@ -131,10 +132,105 @@ test("delegated credentials must be short-lived and explicitly scoped", async ()
     userPoolId, region, clientId,
     fetchImpl: async () => ({ ok: true, json: async () => ({ keys: [key2.jwk] }) }),
     resolveBinding: async () => ({ userId, tenantId, application: scope.application }),
-    exchange: async () => ({ token: "overlong", expiresAt: NOW + 3600 }),
+    exchange: async () => ({ token: fakeJwt(NOW + 3600), expiresAt: NOW + 3600 }),
     clock: () => new Date(NOW * 1000),
   });
   assert.equal(await overlong.delegate({ idToken: makeToken(key2), actorId, sessionId, scope }), null);
+});
+
+test("the signed JWT's real exp, not the declared expiresAt, bounds delegation", async () => {
+  const key = makeKey();
+  const cases = [
+    { token: fakeJwt(NOW + 3600), expiresAt: NOW + 300, verdict: null },   // declared short, real long
+    { token: fakeJwt(NOW + 300), expiresAt: NOW + 3600, verdict: null },   // real short, declared long
+    { token: "not-a-jwt", expiresAt: NOW + 300, verdict: null },           // unreadable token
+    { token: fakeJwt(NOW - 1), expiresAt: NOW + 300, verdict: null },      // already expired
+  ];
+  for (const item of cases) {
+    const federation = createCognitoFederation({
+      userPoolId, region, clientId,
+      fetchImpl: async () => ({ ok: true, json: async () => ({ keys: [key.jwk] }) }),
+      resolveBinding: async () => ({ userId, tenantId, application: scope.application }),
+      exchange: async () => ({ token: item.token, expiresAt: item.expiresAt, refreshToken: "must-not-escape" }),
+      clock: () => new Date(NOW * 1000),
+    });
+    const result = await federation.delegate({ idToken: makeToken(key), actorId, sessionId, scope });
+    assert.equal(result, item.verdict);
+    if (result) assert.equal(Object.hasOwn(result, "refreshToken"), false);
+  }
+  // A genuinely short JWT with a mismatched but still-bounded declaration
+  // returns the earlier of the two expiries.
+  const bounded = createCognitoFederation({
+    userPoolId, region, clientId,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ keys: [key.jwk] }) }),
+    resolveBinding: async () => ({ userId, tenantId, application: scope.application }),
+    exchange: async () => ({ token: fakeJwt(NOW + 600), expiresAt: NOW + 300 }),
+    clock: () => new Date(NOW * 1000),
+  });
+  assert.equal((await bounded.delegate({ idToken: makeToken(key), actorId, sessionId, scope })).expiresAt, NOW + 300);
+});
+
+test("non-signing or mismatched JWKS keys and JWKS faults fail closed", async () => {
+  const key = makeKey();
+  const badKeys = [
+    { ...key.jwk, kty: "EC" },
+    { ...key.jwk, alg: "RS512" },
+    { ...key.jwk, use: "enc" },
+    { ...key.jwk, kid: "other-key" },
+  ];
+  for (const jwk of badKeys) {
+    const federation = createCognitoFederation({
+      userPoolId, region, clientId,
+      fetchImpl: async () => ({ ok: true, json: async () => ({ keys: [jwk] }) }),
+      resolveBinding: async () => { throw new Error("must not be consulted"); },
+      exchange: async () => { throw new Error("must not be consulted"); },
+      clock: () => new Date(NOW * 1000),
+    });
+    assert.equal(await federation.delegate({ idToken: makeToken(key), actorId, sessionId, scope }), null);
+  }
+  const faulted = createCognitoFederation({
+    userPoolId, region, clientId,
+    fetchImpl: async () => { throw new Error("JWKS unavailable"); },
+    resolveBinding: async () => { throw new Error("must not be consulted"); },
+    exchange: async () => { throw new Error("must not be consulted"); },
+    clock: () => new Date(NOW * 1000),
+  });
+  assert.equal(await faulted.delegate({ idToken: makeToken(key), actorId, sessionId, scope }), null);
+});
+
+test("revocation ends current authority and aborts active leases and streams", async () => {
+  const key = makeKey();
+  const sessions = new Map([[sessionId, {
+    issuer, subject: sub, actorId,
+  }]]);
+  const seen = [];
+  const federation = createCognitoFederation({
+    userPoolId, region, clientId,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ keys: [key.jwk] }) }),
+    resolveBinding: async input => {
+      seen.push(input);
+      return { userId, tenantId, application: scope.application };
+    },
+    exchange: async () => ({ token: fakeJwt(NOW + 600), expiresAt: NOW + 600 }),
+    clock: () => new Date(NOW * 1000),
+  });
+  const monitor = federation.createHostedAuthorityMonitor({
+    resolveVerifiedSession: async id => sessions.get(id) ?? null,
+  });
+  const context = { scope, actorId, sessionId };
+  const signal = monitor.signalFor(context);
+  assert.equal(signal.aborted, false);
+  assert.equal(await monitor.isCurrent(context), true);
+  assert.ok(seen.length >= 1);
+
+  // Revocation immediately aborts an active lease/event signal and no
+  // further authority check can pass, even though an old JWT remains valid.
+  assert.equal(monitor.revoke(sessionId), true);
+  assert.equal(signal.aborted, true);
+  assert.equal(await monitor.isCurrent(context), false);
+  assert.equal(seen.length, 1); // re-resolved each check, never cached as authority
+  assert.equal(monitor.revoke(sessionId), false); // idempotent
+  assert.equal(await monitor.isCurrent({ ...context, actorId: "actor-2" }), false);
 });
 
 test("untrusted context or missing tokens fail before any binding", async () => {

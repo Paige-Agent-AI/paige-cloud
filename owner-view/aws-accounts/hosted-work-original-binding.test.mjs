@@ -105,7 +105,7 @@ test("original binding resolver maps verified issuer/subject to the governed pri
     outcome: "bound",
     userId: "22222222-2222-4222-8222-222222222222",
     tenantId: "33333333-3333-4333-8333-333333333333",
-    application: "ask-paige",
+    application: "ask-paige", organization: "org-1", project: "ask-paige", environment: "preview",
   }));
   const resolve = createOriginalBindingResolver({ endpoint, serviceRoleKey: key, fetchImpl: mock.fetch });
   const binding = await resolve({
@@ -122,7 +122,8 @@ test("original binding resolver maps verified issuer/subject to the governed pri
     p_issuer: "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_Pool",
     p_subject: "44444444-4444-4444-8444-444444444444",
     p_cloud_actor_id: "actor-1",
-    p_application: "ask-paige",
+    p_organization: "org-1", p_project: "ask-paige",
+    p_application: "ask-paige", p_environment: "preview",
   });
   assert.equal(Object.hasOwn(body, "email"), false);
 
