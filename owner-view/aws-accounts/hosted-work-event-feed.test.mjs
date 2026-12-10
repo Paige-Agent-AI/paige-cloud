@@ -104,4 +104,3 @@ test("missing lease, invalid cursor and malformed records fail closed", async ()
     for await (const _ of iterable) { /* drain */ }
   });
 });
-
