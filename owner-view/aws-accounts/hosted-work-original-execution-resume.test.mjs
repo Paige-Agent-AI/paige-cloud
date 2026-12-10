@@ -23,7 +23,7 @@ function fixture(originalTurns, chatRows = []) {
         if (url.includes("order=last_message_at")) return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
         return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
       }
-      if (url.includes("paige_chat_turns")) return { ok: true, json: async () => originalTurns };
+      if (url.includes("paige_chat_turns")) return { ok: true, json: async () => originalTurns.map(turn => ({ thread_id: chatId, ...turn })) };
       if (url.includes("/functions/v1/paige-ai-chat")) {
         originalBody = JSON.parse(init.body);
         return { ok: true, status: 200, text: async () => "" };

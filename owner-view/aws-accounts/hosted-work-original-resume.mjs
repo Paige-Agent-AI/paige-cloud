@@ -40,6 +40,19 @@ function askRecord(turn) {
   return value;
 }
 
+function originalApproval(turn) {
+  if (state(turn) !== "WAIT_APPROVAL") return null;
+  const id = intent(turn);
+  const value = bundle(turn);
+  if (!id || !UUID.test(id) || !object(value.turn_state) || value.turn_state.v !== 1 ||
+      value.turn_state.state !== "WAIT_APPROVAL" || !object(value.interactive) ||
+      value.interactive.request_intent_id !== id || !Array.isArray(value.paige_confirm) ||
+      value.paige_confirm.length < 1 || value.paige_confirm.length > 16) return null;
+  const confirmations = approvalConfirmations(turn);
+  if (confirmations.length < 1) return null;
+  return { intentId: id, confirmations };
+}
+
 function originalResearch(turn) {
   if (state(turn) !== "WAIT_WORK") return null;
   const id = intent(turn);
@@ -73,8 +86,8 @@ export function resolveOriginalResumeTarget(turns, threadId) {
   const supersedesIntentId = intent(paused);
 
   if (state(paused) === "WAIT_APPROVAL") {
-    const confirmations = approvalConfirmations(paused);
-    if (confirmations.length > 0) return { kind: "approval", targetTurnId, supersedesIntentId, confirmations };
+    const approval = originalApproval(paused);
+    if (approval) return { kind: "approval", targetTurnId, supersedesIntentId: approval.intentId, confirmations: approval.confirmations };
   }
   if (state(paused) === "WAIT_WORK") {
     const research = originalResearch(paused);

@@ -29,8 +29,8 @@ function setup() {
   return { ports, calls };
 }
 
-test("chat_list reads original threads; chat_select reads or creates original conversations", async () => {
-  const { ports } = setup();
+test("chat_list reads original threads; chat_select reads turns and omitted-id refresh is read-only", async () => {
+  const { ports, calls } = setup();
   const list = await ports.dispatchWork({ context, action: { command: "chat_list", args: {} }, nonce: null });
   assert.equal(list.status, 200);
   assert.equal(list.body[0].id, threadId);
@@ -40,7 +40,8 @@ test("chat_list reads original threads; chat_select reads or creates original co
 
   const created = await ports.dispatchWork({ context, action: { command: "chat_select", args: {} }, nonce: null });
   assert.equal(created.status, 200);
-  assert.equal(created.body.id, threadId);
+  assert.deepEqual(created.body, []);
+  assert.equal(calls.some(c => c.url.includes("paige_chat_thread_create")), false);
 });
 
 test("ask_receipts reads original recorded receipts and returns an honest empty projection", async () => {

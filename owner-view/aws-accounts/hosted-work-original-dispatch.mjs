@@ -156,6 +156,25 @@ export function createOriginalDispatchPorts({
     if (response.status >= 300 && response.status < 400) throw new Error("Original refused the redirect");
     if (response.status < 200 || response.status > 599) throw new Error("Invalid original status");
 
+    // Durable first-send ack: a streaming ask_send/ask_resume acceptance
+    // (SSE / NDJSON) must return 202 as soon as the original has accepted,
+    // not after the stream reaches EOF. Awaiting response.text() here left
+    // the caller pending until the whole reply finished (RIA repro). The
+    // intent id is the durable acceptance reference; the assistant turn id
+    // lives in the original event feed.
+    const isStreamingAcceptance = action.command === "ask_send" || action.command === "ask_resume";
+    let contentType = "";
+    try {
+      contentType = typeof response.headers?.get === "function" ? (response.headers.get("content-type") ?? "") : "";
+    } catch { contentType = ""; }
+    if (isStreamingAcceptance && /text\/event-stream|application\/x-ndjson/i.test(contentType)) {
+      try { Promise.resolve(response.body?.cancel?.()).catch(() => {}); } catch { /* body already detached */ }
+      if (response.status >= 200 && response.status < 300) {
+        return { status: 202, body: { turnId: intentId, turn_id: intentId, chat_id: resolved.threadId } };
+      }
+      return { status: response.status, body: { error: "original_refusal" } };
+    }
+
     const text = await response.text().catch(() => null);
     if (text === null) throw new Error("Original response lost after dispatch");
     let parsed = null;
