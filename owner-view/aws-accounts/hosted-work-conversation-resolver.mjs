@@ -19,10 +19,11 @@ export function createOriginalConversationResolver({
   }
   const root = base.origin + base.pathname;
 
-  async function read(table, select, field, value, token, signal) {
+  async function read(table, select, field, value, token, signal, extraFilters = []) {
     let response;
     try {
-      const url = `${root}/${table}?select=${encodeURIComponent(select)}&${field}=eq.${encodeURIComponent(value)}&limit=1`;
+      const filters = [`${field}=eq.${encodeURIComponent(value)}`, ...extraFilters];
+      const url = `${root}/${table}?select=${encodeURIComponent(select)}&${filters.join("&")}&limit=1`;
       response = await fetchImpl(url, {
         headers: { apikey: token, authorization: `Bearer ${token}`, accept: "application/json" },
         signal,
@@ -56,7 +57,9 @@ export function createOriginalConversationResolver({
     const chatId = args?.chatId;
     if (typeof chatId !== "string" || !uuid.test(chatId)) return null;
     const thread = await read("paige_chat_threads", "id,caller_user_id,tenant_id,audience,interactive_latest_intent",
-      "id", chatId, token, signal);
+      "id", chatId, token, signal, [
+        `caller_user_id=eq.${encodeURIComponent(context.actorId)}`, "audience=eq.workspace", "is_archived=eq.false",
+      ]);
     if (!thread || thread.id !== chatId || typeof thread.caller_user_id !== "string") return null;
     return {
       threadId: thread.id,

@@ -18,7 +18,8 @@ export function createOriginalAskWorkPorts({
     throw new TypeError("Expected an exact HTTPS Supabase REST endpoint");
   }
   if (![delegatedToken, fetchImpl].every(fn => typeof fn === "function")) throw new TypeError("Expected delegation and fetch ports");
-  if (!authorityMonitor || typeof authorityMonitor.isCurrent !== "function") throw new TypeError("Expected the current-authority monitor");
+  if (!authorityMonitor || typeof authorityMonitor.isCurrent !== "function" ||
+      typeof authorityMonitor.signalFor !== "function") throw new TypeError("Expected the current-authority monitor and revocation signal");
   const root = base.origin + base.pathname;
 
   async function rpc(name, body, signal) {
@@ -41,6 +42,38 @@ export function createOriginalAskWorkPorts({
     let data;
     try { data = await response.json(); } catch { throw new Error("Invalid original Work authority response"); }
     return data && typeof data === "object" ? data : null;
+  }
+
+  async function restQuery(context, query, signal) {
+    const token = await delegatedToken({ context, signal });
+    if (typeof token !== "string" || !token) throw new Error("No delegated authority");
+    let response;
+    try {
+      response = await fetchImpl(`${root}/${query}`, {
+        headers: { apikey: token, authorization: `Bearer ${token}`, accept: "application/json" }, signal,
+      });
+    } catch { throw new Error("Original conversation lookup unavailable"); }
+    if (!response || !response.ok) return null;
+    let data;
+    try { data = await response.json(); } catch { throw new Error("Invalid conversation lookup response"); }
+    return Array.isArray(data) ? data : null;
+  }
+
+  async function resolveRecordedChatId(context, after, signal) {
+    if (after === null) {
+      const rows = await restQuery(context,
+        `paige_chat_threads?select=id&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=1`,
+        signal);
+      return rows?.[0] && uuid.test(rows[0].id ?? "") ? rows[0].id : null;
+    }
+    const turns = await restQuery(context,
+      `paige_chat_turns?select=id,thread_id&id=eq.${encodeURIComponent(after)}&limit=1`, signal);
+    const threadId = turns?.[0]?.thread_id;
+    if (!threadId || !uuid.test(threadId)) return null;
+    const threads = await restQuery(context,
+      `paige_chat_threads?select=id&id=eq.${encodeURIComponent(threadId)}&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&limit=1`,
+      signal);
+    return threads?.[0]?.id === threadId ? threadId : null;
   }
 
   function scopeArgs(context) {
@@ -78,7 +111,7 @@ export function createOriginalAskWorkPorts({
       // Original adapter checks expiresAt in MILLISECONDS; the SQL RPC
       // returns seconds. Convert and refuse a lease that has already ended.
       expiresAt: result.expiresAt * 1000,
-      signal: authorityMonitor.signalFor ? authorityMonitor.signalFor(context) : new AbortController().signal,
+      signal: authorityMonitor.signalFor(context),
     });
   }
 
@@ -88,8 +121,12 @@ export function createOriginalAskWorkPorts({
         try {
           for (const event of events) {
             if (!event || typeof event.id !== "string" || !uuid.test(event.id)) throw new Error("Invalid original event id");
-            const data = JSON.stringify(event.data ?? {});
-            if (/[\r\n]/.test(data)) throw new Error("Invalid original event data");
+            // Preserve original data verbatim, INCLUDING null; reject missing,
+            // undefined, non-JSON and any raw CR/LF in the serialized frame.
+            if (!Object.hasOwn(event, "data")) throw new Error("Missing original event data");
+            let data;
+            try { data = JSON.stringify(event.data); } catch { throw new Error("Invalid original event data"); }
+            if (typeof data !== "string" || /[\r\n]/.test(data)) throw new Error("Invalid original event data");
             controller.enqueue(encoder.encode(`id: ${event.id}\ndata: ${data}\n\n`));
           }
           controller.close();
@@ -103,14 +140,26 @@ export function createOriginalAskWorkPorts({
   }
 
   async function readRecordedWork(context, selection, signal) {
-    if (!selection || typeof selection.chatId !== "string" || !uuid.test(selection.chatId)) return null;
+    if (!selection || !(selection.chatId === null ||
+        (typeof selection.chatId === "string" && uuid.test(selection.chatId)))) return null;
+    if (selection.chatId !== null && selection.chatId !== undefined) {
+      // exact matching against original work.chatId is enforced by the
+      // recovered adapter; a string chatId here must select an original
+      // conversation, not a synthetic one.
+    }
+    let chatId = selection.chatId;
+    if (chatId === null) {
+      try { chatId = await resolveRecordedChatId(context, selection.after ?? null, signal); }
+      catch { return null; }
+      if (!chatId) return null;
+    }
     const result = await rpc("paige_hosted_work_recorded", {
-      __context: context, ...scopeArgs(context), p_thread: selection.chatId,
+      __context: context, ...scopeArgs(context), p_thread: chatId,
       p_actor: context.actorId, p_after: selection.after ?? null,
     }, signal);
     if (!result || result.outcome !== "recorded" || !result.work || !Array.isArray(result.events)) return null;
     const work = result.work;
-    if (work.chatId !== selection.chatId || work.actorId !== context.actorId ||
+    if (work.chatId !== chatId || work.actorId !== context.actorId ||
         !uuid.test(work.workId ?? "") || !Number.isSafeInteger(work.workVersion) ||
         !Number.isSafeInteger(work.workAttempt)) return null;
     const cursor = result.cursor && typeof result.cursor === "object" ? result.cursor : null;
@@ -120,7 +169,7 @@ export function createOriginalAskWorkPorts({
       subscription: Object.freeze({
         work: Object.freeze({ ...work }),
         cursor: cursor ? Object.freeze({ ...cursor }) : null,
-        signal: authorityMonitor.signalFor ? authorityMonitor.signalFor(context) : new AbortController().signal,
+        signal: authorityMonitor.signalFor(context),
         events: frameStream(result.events, signal),
       }),
     });

@@ -3,17 +3,20 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 // Original Work host — HTTP edge (bounded source-first reconstruction).
 //
 // Reconstruction scope (owner authorization 2026-12-09, recorded on
-// ANT-176/178/186): the successor ask-work-host.ts adapter (sha256
-// 73784c23…) is not present in any available checkout, so this module
-// reconstructs only the signed HTTP boundary around the original ports.
-// It is glue, not an engine: it dispatches no work, persists no
-// conversations, opens no inference, and derives no authority itself.
+// ANT-176/178/186): the recovered ask-work-host.ts adapter (sha256
+// 73784c23…) supplies the original recorded-work adapter beneath the
+// injected ports; this module reconstructs only the signed HTTP boundary
+// around those ports. It is glue, not an engine: it dispatches no work,
+// persists no conversations, opens no inference, and derives no authority
+// itself.
 // Production composition binds the injected ports to the original
-// canonical implementations (lease authority over the original session/
-// Trust records, chat/turn persistence, Harness execution, Model Fabric
-// serving, recorded-event feed). When the custody successor is recovered,
-// this edge must be diffed against it and any divergence reconciled in
-// favour of the original.
+// canonical implementations: lease authority over the original session/
+// Trust records, chat/turn persistence, dispatch to the original
+// paige-ai-chat execution surface (which owns Harness + Model Fabric
+// internally), and the recorded-event feed. No separate Model Fabric or
+// inference call is exposed at this edge. When the custody successor is
+// recovered, this edge must be diffed against it and any divergence
+// reconciled in favour of the original.
 //
 // Wire contract (mirrors hosted-work-client.mjs exactly):
 //   POST /commands  body {context, action, nonce}

@@ -25,6 +25,23 @@ export function createOriginalEventFeed({
   if (!Number.isInteger(maxRecords) || maxRecords < 1 || maxRecords > 500) throw new TypeError("Invalid event page bound");
   const root = base.origin + base.pathname;
 
+  async function readQuery(query, tokenValue, signal, operation = "Original event feed") {
+    let response;
+    try {
+      response = await fetchImpl(`${root}/${query}`, {
+        headers: { apikey: tokenValue, authorization: `Bearer ${tokenValue}`, accept: "application/json" },
+        signal,
+      });
+    } catch {
+      throw new Error(`${operation} unavailable`);
+    }
+    if (!response || !response.ok) throw new Error(`${operation} refused`);
+    let data;
+    try { data = await response.json(); } catch { throw new Error(`${operation} invalid`); }
+    if (!Array.isArray(data)) throw new Error(`${operation} invalid`);
+    return data;
+  }
+
   async function page(threadId, afterSeq, tokenValue, signal) {
     const select = "id,seq,role,content,bundle_ref,interactive_terminal_state";
     const filters = [`thread_id=eq.${encodeURIComponent(threadId)}`];
@@ -64,11 +81,25 @@ export function createOriginalEventFeed({
     if (cursor !== null && (typeof cursor !== "string" || !uuid.test(cursor))) throw new Error("Invalid event cursor");
     const tokenValue = await delegatedToken({ context, signal });
     if (typeof tokenValue !== "string" || !tokenValue) throw new Error("No delegated authority");
+    // This port exposes only conversations this verified caller owns. Do
+    // not rely solely on broader original RLS (e.g. platform-owner reads).
+    const owned = await readQuery(
+      `paige_chat_threads?select=id&id=eq.${encodeURIComponent(threadId)}&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&limit=1`,
+      tokenValue, signal, "Original conversation ownership check",
+    );
+    if (!owned[0] || owned[0].id !== threadId) throw new Error("No original conversation lease");
 
     let afterSeq = null;
     if (cursor !== null) {
-      const rows = await page(threadId, null, tokenValue, signal).catch(() => []);
-      const found = rows.find(row => row.id === cursor);
+      // Resolve the requested event id INDEPENDENTLY by id + thread, rather
+      // than scanning only the first page. Scan faults must fail closed,
+      // never silently return an empty replay. Unknown/foreign cursor:
+      // return an empty stream (no existence leak).
+      const cursorRows = await readQuery(
+        `paige_chat_turns?select=id,seq&id=eq.${encodeURIComponent(cursor)}&thread_id=eq.${encodeURIComponent(threadId)}&limit=1`,
+        tokenValue, signal, "Original event cursor lookup",
+      );
+      const found = cursorRows[0];
       if (!found || !Number.isSafeInteger(found.seq)) return (async function* () {})();
       afterSeq = found.seq;
     }

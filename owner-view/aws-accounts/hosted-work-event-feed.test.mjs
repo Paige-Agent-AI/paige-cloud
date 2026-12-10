@@ -15,6 +15,12 @@ function setup(rows) {
     delegatedToken: async () => "short-lived-user-jwt",
     fetchImpl: async (url, init) => {
       calls.push({ url, init });
+      if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId }] };
+      if (url.includes("paige_chat_turns") && /select=id,seq&/.test(url)) {
+        const idMatch = /id=eq\.([^&]+)/.exec(url);
+        const id = idMatch ? decodeURIComponent(idMatch[1]) : null;
+        return { ok: true, json: async () => rows.filter(row => row.id === id).slice(0, 1).map(row => ({ id: row.id, seq: row.seq })) };
+      }
       const gt = /seq=gt\.(\d+)/.exec(url);
       const visible = gt ? rows.filter(row => row.seq > Number(gt[1])) : rows;
       return { ok: true, json: async () => visible };
@@ -41,9 +47,9 @@ test("emits bounded records from original turns under user-JWT RLS", async () =>
   assert.deepEqual(records.map(r => r.id), [turnA, turnB]);
   assert.deepEqual(records.map(r => r.event), ["user", "FINAL"]);
   assert.equal(records[1].data.content, "hi");
-  assert.match(calls[0].url, /paige_chat_turns/);
+  assert.match(calls.find(call => call.url.includes("paige_chat_turns")).url, /paige_chat_turns/);
   assert.equal(calls[0].init.headers.authorization, "Bearer short-lived-user-jwt");
-  assert.match(calls[0].url, /order=seq\.asc/);
+  assert.match(calls.find(call => call.url.includes("paige_chat_turns")).url, /order=seq\.asc/);
 });
 
 test("cursor replays only later original events", async () => {
@@ -56,7 +62,37 @@ test("cursor replays only later original events", async () => {
   const records = [];
   for await (const record of iterable) records.push(record);
   assert.deepEqual(records.map(r => r.id), [turnB]);
-  assert.match(calls[1].url, /seq=gt\.1/);
+  assert.match(calls.find(call => /seq=gt\.1/.test(call.url)).url, /seq=gt\.1/);
+});
+
+test("cursor beyond the first page resolves independently and replays the remainder", async () => {
+  const rows = Array.from({ length: 250 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    seq: i + 1, role: i % 2 ? "assistant" : "user", content: `turn ${i + 1}`, bundle_ref: {},
+  }));
+  const calls = [];
+  const feed = createOriginalEventFeed({
+    supabaseEndpoint: endpoint,
+    delegatedToken: async () => "short-lived-user-jwt",
+    maxRecords: 200,
+    fetchImpl: async url => {
+      calls.push(url);
+      if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId }] };
+      if (/id=eq\./.test(url) && /paige_chat_turns\?select=id,seq/.test(url)) {
+        const id = decodeURIComponent(/id=eq\.([^&]+)/.exec(url)[1]);
+        const found = rows.find(row => row.id === id);
+        return { ok: true, json: async () => found ? [{ id: found.id, seq: found.seq }] : [] };
+      }
+      const gt = /seq=gt\.(\d+)/.exec(url);
+      const visible = gt ? rows.filter(row => row.seq > Number(gt[1])) : rows;
+      return { ok: true, json: async () => visible.slice(0, 200) };
+    },
+  });
+  const iterable = await feed({ context, lease: { threadId }, cursor: rows[200].id }); // seq 201
+  const recovered = [];
+  for await (const record of iterable) recovered.push(record);
+  assert.equal(recovered.length, 49); // N=250, cursor seq=201 -> 49
+  assert.equal(recovered[0].id, rows[201].id);
 });
 
 test("missing lease, invalid cursor and malformed records fail closed", async () => {

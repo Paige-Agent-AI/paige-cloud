@@ -46,7 +46,7 @@ export function createOriginalAskExecutionPorts({
   async function currentChatId(context, signal) {
     const tokenValue = await tokenFor(context, signal);
     const rows = await supabase(
-      "paige_chat_threads?select=id&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=1",
+      `paige_chat_threads?select=id&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=1`,
       tokenValue, signal,
     );
     return Array.isArray(rows) && rows[0] && uuid.test(rows[0].id ?? "") ? rows[0].id : null;
@@ -98,7 +98,7 @@ export function createOriginalAskExecutionPorts({
     const tokenValue = await tokenFor(context, signal);
     if (command === "chat_list") {
       const rows = await supabase(
-        "paige_chat_threads?select=id,title,last_message_at,message_count,is_archived,updated_at&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=50",
+        `paige_chat_threads?select=id,title,last_message_at,message_count,is_archived,updated_at&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&order=last_message_at.desc.nullslast&limit=50`,
         tokenValue, signal,
       );
       return { status: 200, body: Array.isArray(rows) ? rows : [] };
@@ -113,6 +113,11 @@ export function createOriginalAskExecutionPorts({
       }
       const id = args.id;
       if (!uuid.test(id)) return { status: 400, body: { error: "work_bad_request" } };
+      const owned = await supabase(
+        `paige_chat_threads?select=id&id=eq.${encodeURIComponent(id)}&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&limit=1`,
+        tokenValue, signal,
+      );
+      if (!owned || owned.length !== 1 || owned[0].id !== id) return { status: 404, body: { error: "not_found" } };
       const rows = await supabase(
         `paige_chat_turns?select=id,role,content,bundle_ref,surfaces_used,seq,created_at,interactive_intent_id,interactive_terminal_state&thread_id=eq.${encodeURIComponent(id)}&order=seq.asc&limit=500`,
         tokenValue, signal,
