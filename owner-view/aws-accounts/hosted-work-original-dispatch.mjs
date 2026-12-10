@@ -124,12 +124,41 @@ export function createOriginalDispatchPorts({
   // same-intent outcome (the landed original turn) decides; with no proof
   // the outcome is explicit uncertain, never an assumed acceptance.
   const ADMISSION_WINDOW_MS = 150;
+  // Bounded authoritative receipt wait: a 202 on send/resume requires proof
+  // the original landed the exact claimed Work (same-intent turn) within
+  // this budget. TransportEOF / HTTP 200 alone never prove acceptance.
+  const RECEIPT_TIMEOUT_MS = 1500;
   const REFUSAL_RE = /client_scope\s*:\s*\{\s*["']status["']\s*:\s*["']refused["']|"state"\s*:\s*["']REFUSED["']/;
+
+  async function boundedOutcome(promise, ms = RECEIPT_TIMEOUT_MS) {
+    let timer = null;
+    try {
+      const winner = await Promise.race([
+        Promise.resolve(promise).then((v) => ({ v }), () => ({ v: null })),
+        new Promise((res) => { timer = setTimeout(() => res({ v: null }), Math.max(0, ms)); timer.unref?.(); }),
+      ]);
+      return winner.v === true;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function hasReceipt({ context, threadId, intentId, signal }) {
+    if (typeof readIntentOutcome !== "function") return false;
+    try {
+      return await boundedOutcome(readIntentOutcome({ context, threadId, intentId, signal }));
+    } catch {
+      return false;
+    }
+  }
 
   async function admitStreaming(response, { context, threadId, intentId, signal }) {
     let reader = null;
     try { reader = response.body?.getReader ? response.body.getReader() : null; } catch { reader = null; }
-    const deadlineAt = Date.now() + ADMISSION_WINDOW_MS;
+    // One total admission deadline bounds prefix + outcome lookup together.
+    const startedAt = Date.now();
+    const totalDeadlineAt = startedAt + RECEIPT_TIMEOUT_MS;
+    const deadlineAt = startedAt + ADMISSION_WINDOW_MS;
     const remaining = () => Math.max(0, deadlineAt - Date.now());
 
     const readPrefix = (async () => {
@@ -173,8 +202,9 @@ export function createOriginalDispatchPorts({
       // authoritative same-intent outcome as soon as the window elapses.
       const pv = await readPrefix;
       if (pv === "refused") result = "refused";
-      else if (pv === "complete") result = "accepted";
-      else result = (await readOutcome) === true ? "accepted" : "uncertain";
+      // A closed/complete stream is NOT acceptance: only the bounded
+      // authoritative same-intent receipt proves the claimed Work landed.
+      else result = (await boundedOutcome(readOutcome, totalDeadlineAt - Date.now())) ? "accepted" : "uncertain";
     } finally {
       try { reader?.releaseLock(); } catch { /* reader locked with a pending read */ }
       try { Promise.resolve(response.body?.cancel?.()).catch(() => {}); } catch { /* body already detached */ }
@@ -274,11 +304,19 @@ export function createOriginalDispatchPorts({
       }
       return { status: 200, body: parsed };
     }
-    // ask_send / ask_resume: a 2xx means the original accepted the turn and
-    // owns its stream. The intent id is the acceptance reference the client
-    // can use for cancellation; the assistant turn id is in the original
-    // event feed, not fabricated here.
+    // ask_send / ask_resume: HTTP 2xx alone never proves acceptance — an
+    // HTTP 200 error body or an empty/closed reply can arrive with nothing
+    // landed. Require the bounded authoritative receipt for the exact
+    // claimed Work (landed same-intent turn) before returning 202. An
+    // explicit original_refusal stays a definitive failed command; any
+    // other outcome without receipt is UNCERTAIN (claim retained; the
+    // recorded outcome is recoverable on the original Work by nonce).
     if (response.status >= 200 && response.status < 300) {
+      if (parsed && typeof parsed === "object" && parsed.error === "original_refusal") {
+        return { status: 502, body: { error: "original_refusal" } };
+      }
+      const receipt = await hasReceipt({ context, threadId: resolved.threadId, intentId, signal });
+      if (!receipt) throw new Error("Original acceptance receipt missing (uncertain)");
       return { status: 202, body: { turnId: parsed?.turnId ?? intentId, turn_id: parsed?.turnId ?? intentId, chat_id: resolved.threadId } };
     }
     return { status: response.status, body: parsed ?? { error: "original_refusal" } };

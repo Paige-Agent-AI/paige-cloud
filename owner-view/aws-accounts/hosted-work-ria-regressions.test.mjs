@@ -151,6 +151,64 @@ test("RIA-6 sparse streaming ask_send with no same-intent outcome is explicit un
   );
 });
 
+function closedWorkingStream() {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ paige_turn: { event: "started", state: "WORKING", mode: "pending" } })}\n\n`));
+      controller.close();
+    },
+  });
+}
+
+test("RIA-7 stream ending after WORKING with no same-intent receipt is uncertain, not 202", async () => {
+  const ports = portsWith(async (url) => {
+    if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
+    if (url.includes("paige_chat_turns")) return { ok: true, json: async () => [] };
+    if (url.includes("paige-ai-chat")) {
+      return { ok: true, status: 200, headers: { get: (name) => name.toLowerCase() === "content-type" ? "text/event-stream; charset=utf-8" : null }, body: closedWorkingStream(), text: async () => "" };
+    }
+    return { ok: true, json: async () => [] };
+  });
+  await assert.rejects(
+    ports.dispatchWork({ context, action: { command: "ask_send", args: { chatId, message: "hello" } }, nonce: "ria-7-send" }),
+    /uncertain/i,
+  );
+});
+
+test("RIA-8 stream ending after WORKING with same-intent receipt returns 202", async () => {
+  const ports = portsWith(async (url) => {
+    if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
+    if (url.includes("paige_chat_turns")) {
+      const intentMatch = /interactive_intent_id=eq\.([^&]+)/.exec(url);
+      if (intentMatch) return { ok: true, json: async () => [{ id: id(71), thread_id: chatId, interactive_intent_id: decodeURIComponent(intentMatch[1]) }] };
+      return { ok: true, json: async () => [] };
+    }
+    if (url.includes("paige-ai-chat")) {
+      return { ok: true, status: 200, headers: { get: (name) => name.toLowerCase() === "content-type" ? "text/event-stream; charset=utf-8" : null }, body: closedWorkingStream(), text: async () => "" };
+    }
+    return { ok: true, json: async () => [] };
+  });
+  const result = await ports.dispatchWork({ context, action: { command: "ask_send", args: { chatId, message: "hello" } }, nonce: "ria-8-send" });
+  assert.equal(result.status, 202);
+  assert.equal(result.body.chat_id, chatId);
+});
+
+test("RIA-9 HTTP 200 error body without same-intent receipt is uncertain, not 202", async () => {
+  const ports = portsWith(async (url) => {
+    if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
+    if (url.includes("paige_chat_turns")) return { ok: true, json: async () => [] };
+    if (url.includes("paige-ai-chat")) {
+      return { ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify({ error: "upstream boom" }), json: async () => ({ error: "upstream boom" }) };
+    }
+    return { ok: true, json: async () => [] };
+  });
+  await assert.rejects(
+    ports.dispatchWork({ context, action: { command: "ask_send", args: { chatId, message: "hello" } }, nonce: "ria-9-send" }),
+    /uncertain/i,
+  );
+});
+
 test("RIA-4 two omitted-id chat_select refreshes create zero threads and zero creations", async () => {
   let creates = 0;
   const ports = portsWith(async (url) => {

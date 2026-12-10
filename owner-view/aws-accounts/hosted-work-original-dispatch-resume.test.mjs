@@ -15,6 +15,7 @@ async function sent(resume, requestIntentId) {
   const ports = createOriginalDispatchPorts({
     chatEndpoint, delegatedToken: async () => "jwt",
     resolveConversation: async () => ({ threadId, ...(requestIntentId ? { requestIntentId } : {}), resume }),
+    readIntentOutcome: async () => true,
     fetchImpl: async (_url, init) => { body = JSON.parse(init.body); return { status: 200, text: async () => "" }; },
   });
   const result = await ports.dispatchWork({ context, action: { command: "ask_resume", args: { chatId: threadId } }, nonce: "resume-1" });

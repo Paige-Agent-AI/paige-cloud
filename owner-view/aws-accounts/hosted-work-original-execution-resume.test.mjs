@@ -23,7 +23,11 @@ function fixture(originalTurns, chatRows = []) {
         if (url.includes("order=last_message_at")) return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
         return { ok: true, json: async () => [{ id: chatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
       }
-      if (url.includes("paige_chat_turns")) return { ok: true, json: async () => originalTurns.map(turn => ({ thread_id: chatId, ...turn })) };
+      if (url.includes("paige_chat_turns")) {
+        const intentMatch = /interactive_intent_id=eq\.([^&]+)/.exec(url);
+        if (intentMatch) return { ok: true, json: async () => [{ id: id(71), thread_id: chatId, interactive_intent_id: decodeURIComponent(intentMatch[1]) }] };
+        return { ok: true, json: async () => originalTurns.map(turn => ({ thread_id: chatId, ...turn })) };
+      }
       if (url.includes("/functions/v1/paige-ai-chat")) {
         originalBody = JSON.parse(init.body);
         return { ok: true, status: 200, text: async () => "" };
@@ -90,6 +94,10 @@ test("explicit null ask_send chatId creates one original conversation; it never 
       if (url.includes("paige_chat_threads")) {
         if (url.includes("order=last_message_at")) sawCurrentChatQuery = true;
         return { ok: true, json: async () => [{ id: newChatId, caller_user_id: actorId, audience: "workspace", is_archived: false }] };
+      }
+      if (url.includes("paige_chat_turns")) {
+        const intentMatch = /interactive_intent_id=eq\.([^&]+)/.exec(url);
+        if (intentMatch) return { ok: true, json: async () => [{ id: id(71), thread_id: newChatId, interactive_intent_id: decodeURIComponent(intentMatch[1]) }] };
       }
       if (url.includes("/functions/v1/paige-ai-chat")) { originalBody = JSON.parse(init.body); return { ok: true, status: 200, text: async () => "" }; }
       return { ok: true, json: async () => [] };

@@ -20,6 +20,7 @@ function setup(responseStatus = 200, responseBody = {}) {
       calls.push({ kind: "resolve", input });
       return { threadId, turnId };
     },
+    readIntentOutcome: async () => true,
     fetchImpl: async (url, init) => {
       calls.push({ kind: "fetch", url, init });
       return {
@@ -95,6 +96,41 @@ test("transport loss throws (uncertain) and refusals are definitive results", as
   });
   assert.equal(result.status, 500);
   assert.deepEqual(result.body, { error: "original_refusal" });
+});
+
+test("streaming admission is fully bounded when the outcome lookup never resolves", async () => {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ paige_turn: { event: "started", state: "WORKING" } })}\n\n`));
+    },
+  });
+  const ports = createOriginalDispatchPorts({
+    chatEndpoint,
+    delegatedToken: async () => "jwt",
+    resolveConversation: async () => ({ threadId, turnId }),
+    readIntentOutcome: () => new Promise(() => {}),
+    fetchImpl: async () => ({ status: 200, headers: new Headers({ "content-type": "text/event-stream" }), body }),
+  });
+  const started = Date.now();
+  await assert.rejects(
+    ports.dispatchWork({ context, action: { command: "ask_send", args: { chatId: threadId, message: "hi" } }, nonce: "bounded-1" }),
+    /uncertain/i,
+  );
+  assert.ok(Date.now() - started < 2500, "admission decision exceeded its total bound");
+});
+
+test("ask_send without an outcome port cannot claim acceptance from a closed 200 reply", async () => {
+  const ports = createOriginalDispatchPorts({
+    chatEndpoint,
+    delegatedToken: async () => "jwt",
+    resolveConversation: async () => ({ threadId, turnId }),
+    fetchImpl: async () => ({ status: 200, text: async () => JSON.stringify({ error: "boom" }) }),
+  });
+  await assert.rejects(
+    ports.dispatchWork({ context, action: { command: "ask_send", args: { chatId: threadId, message: "hi" } }, nonce: "no-receipt-1" }),
+    /uncertain/i,
+  );
 });
 
 test("foreign or unresolved conversations fail closed before dispatch", async () => {
