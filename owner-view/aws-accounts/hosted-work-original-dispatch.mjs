@@ -1,0 +1,152 @@
+import { createHash, randomUUID } from "node:crypto";
+
+// Original command dispatch binding (ANT-176/183). This is NOT an inference
+// engine: every command is forwarded to the ORIGINAL paige-ai-chat serve
+// surface with a genuine, short-lived authenticated user credential obtained
+// by the governed federation layer. Authority (thread ownership, tenant,
+// interactive protocol) remains in the original handler; this module only
+// maps the edge's bounded command vocabulary to the original control
+// transport and sanctions the response envelope.
+//
+// Injected ports (all required, fail closed):
+//   delegatedToken({context, signal}) -> short-lived original user JWT
+//   resolveConversation({context, args, command, signal}) ->
+//        {threadId, requestIntentId?, turnId?} | null
+//     Must resolve IDs from ORIGINAL records under verified authority;
+//     this module never invents a thread, turn or intent.
+//   chatEndpoint: exact HTTPS original paige-ai-chat function URL
+const tokenPattern = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,191}$/;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function exactEndpoint(value) {
+  let url;
+  try { url = new URL(value); } catch { throw new TypeError("Expected an exact HTTPS original chat endpoint"); }
+  if (url.protocol !== "https:" || url.origin !== value || url.search || url.hash || url.username || url.password) {
+    throw new TypeError("Expected an exact HTTPS original chat endpoint");
+  }
+  return url.origin;
+}
+
+// A stable intent id for a mutating command's replay nonce: the edge's
+// durable claim key already owns idempotency; the original receives a
+// deterministic UUID so a transport retry presents the SAME intent.
+function intentFromNonce(nonce, context) {
+  const digest = createHash("sha256")
+    .update([context.scope.organization, context.actorId, context.sessionId, nonce].join("\0"))
+    .digest();
+  const hex = digest.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+function controlBody(command, resolved, args, intentId) {
+  const threadId = resolved.threadId;
+  if (!uuidPattern.test(threadId)) return null;
+  if (command === "ask_status") {
+    return {
+      threadId, requestIntentId: intentId,
+      messages: [{ role: "user", content: "Status" }],
+      interactive: { kind: "status" },
+    };
+  }
+  if (command === "ask_cancel") {
+    return {
+      threadId, requestIntentId: intentId,
+      messages: [{ role: "user", content: "Stop" }],
+      interactive: { kind: "stop", supersedesIntentId: intentId },
+    };
+  }
+  if (command === "ask_send") {
+    if (typeof args.message !== "string" || !args.message.trim() || args.message.length > 16_000) return null;
+    return {
+      threadId, requestIntentId: intentId,
+      messages: [{ role: "user", content: args.message }],
+      interactive: { kind: "message" },
+    };
+  }
+  if (command === "ask_resume") {
+    return {
+      threadId, requestIntentId: intentId,
+      messages: [{ role: "user", content: args.message ?? "Continue" }],
+      interactive: { kind: "message" },
+    };
+  }
+  return null;
+}
+
+export function createOriginalDispatchPorts({
+  chatEndpoint,
+  delegatedToken,
+  resolveConversation,
+  fetchImpl = fetch,
+} = {}) {
+  const base = exactEndpoint(chatEndpoint);
+  if (![delegatedToken, resolveConversation, fetchImpl].every(fn => typeof fn === "function")) {
+    throw new TypeError("Expected the delegation, conversation and fetch ports");
+  }
+  const supported = new Set(["ask_status", "ask_cancel", "ask_send", "ask_resume"]);
+
+  async function dispatchWork({ context, action, nonce, signal }) {
+    if (!supported.has(action?.command) || !context || !tokenPattern.test(context.actorId ?? "")) {
+      return { status: 400, body: { error: "work_bad_request" } };
+    }
+    const resolved = await resolveConversation({ context, args: action.args, command: action.command, signal });
+    if (!resolved || !uuidPattern.test(resolved.threadId ?? "")) return { status: 404, body: { error: "not_found" } };
+    const intentId = resolved.requestIntentId ?? (nonce ? intentFromNonce(nonce, context) : randomUUID());
+    if (!uuidPattern.test(intentId)) return { status: 400, body: { error: "work_bad_request" } };
+    const body = controlBody(action.command, resolved, action.args, intentId);
+    if (!body) return { status: 400, body: { error: "work_bad_request" } };
+    const token = await delegatedToken({ context, signal });
+    if (typeof token !== "string" || !token) return { status: 503, body: { error: "work_unavailable" } };
+
+    const control = action.command === "ask_status" ? "status"
+      : action.command === "ask_cancel" ? "stop" : null;
+    let response;
+    try {
+      response = await fetchImpl(`${base}/functions/v1/paige-ai-chat`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "authorization": `Bearer ${token}`,
+          "apikey": token,
+          ...(control ? { "x-paige-chat-control": control } : {}),
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch {
+      // Effect may have landed downstream; throw so the edge treats it as
+      // UNCERTAIN and retains the replay claim.
+      throw new Error("Original execution transport uncertain");
+    }
+    if (response.status >= 300 && response.status < 400) throw new Error("Original refused the redirect");
+    if (response.status < 200 || response.status > 599) throw new Error("Invalid original status");
+
+    const text = await response.text().catch(() => null);
+    if (text === null) throw new Error("Original response lost after dispatch");
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { /* streaming message reply: acceptance only */ }
+
+    if (action.command === "ask_cancel") {
+      if (response.status === 200 || (parsed && parsed.code === "INTERACTIVE_STOPPED")) {
+        return { status: 202, body: { turnId: resolved.turnId ?? intentId } };
+      }
+      return { status: response.status, body: parsed ?? { error: "original_refusal" } };
+    }
+    if (action.command === "ask_status") {
+      if (response.status !== 200 || !parsed || typeof parsed !== "object") {
+        return { status: response.status, body: parsed ?? { error: "original_refusal" } };
+      }
+      return { status: 200, body: parsed };
+    }
+    // ask_send / ask_resume: a 2xx means the original accepted the turn and
+    // owns its stream. The intent id is the acceptance reference the client
+    // can use for cancellation; the assistant turn id is in the original
+    // event feed, not fabricated here.
+    if (response.status >= 200 && response.status < 300) {
+      return { status: 202, body: { turnId: parsed?.turnId ?? intentId } };
+    }
+    return { status: response.status, body: parsed ?? { error: "original_refusal" } };
+  }
+
+  return Object.freeze({ dispatchWork });
+}
