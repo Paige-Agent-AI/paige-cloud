@@ -2,7 +2,7 @@
 // records. No new conversation store, workflow, approval path, or inference.
 const object = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const CARD_TOKEN = new RegExp(`^[0-9a-f]{16}(?::${UUID.source.slice(1, -1)})?$`, "i");
+const CARD_TOKEN = new RegExp(`^[0-9a-f]{16}(?::${UUID.source.slice(1, -1)})?$`);
 const PAUSED = new Set(["WAIT_APPROVAL", "WAIT_WORK", "ASK_USER"]);
 
 function bundle(turn) { return object(turn?.bundle_ref) ? turn.bundle_ref : {}; }
