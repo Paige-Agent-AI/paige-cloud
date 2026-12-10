@@ -51,6 +51,14 @@ export function createOriginalConversationResolver({
       const turn = await read("paige_chat_turns", "id,thread_id,interactive_intent_id", "id", turnId, token, signal);
       if (!turn || turn.id !== turnId || !uuid.test(turn.thread_id ?? "") ||
           !uuid.test(turn.interactive_intent_id ?? "")) return null;
+      // Re-prove caller-owned workspace conversation explicitly; never rely
+      // solely on a backend returning a readable foreign row.
+      const turnThread = await read("paige_chat_threads", "id,caller_user_id,audience,is_archived", "id", turn.thread_id, token, signal, [
+        `caller_user_id=eq.${encodeURIComponent(context.actorId)}`, "audience=eq.workspace", "is_archived=eq.false",
+      ]);
+      if (!turnThread || turnThread.id !== turn.thread_id ||
+          turnThread.caller_user_id !== context.actorId || turnThread.audience !== "workspace" ||
+          turnThread.is_archived !== false) return null;
       return { threadId: turn.thread_id, requestIntentId: turn.interactive_intent_id, turnId };
     }
 

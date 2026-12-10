@@ -20,7 +20,8 @@ export function createOriginalAskExecutionPorts({
   if (restRoot.protocol !== "https:" || restRoot.pathname !== "/rest/v1") throw new TypeError("Expected an exact HTTPS Supabase REST endpoint");
   restRoot = restRoot.origin + restRoot.pathname;
   if (![delegatedToken, fetchImpl].every(fn => typeof fn === "function")) throw new TypeError("Expected delegation and fetch ports");
-  if (!authorityMonitor || typeof authorityMonitor.isCurrent !== "function") throw new TypeError("Expected the current-authority monitor");
+  if (!authorityMonitor || typeof authorityMonitor.isCurrent !== "function" ||
+      typeof authorityMonitor.signalFor !== "function") throw new TypeError("Expected the current-authority monitor and revocation signal");
 
   async function tokenFor(context, signal) {
     const value = await delegatedToken({ context, signal });
@@ -43,6 +44,17 @@ export function createOriginalAskExecutionPorts({
     try { return await response.json(); } catch { return null; }
   }
 
+  async function verifiedOwnedConversation(context, chatId, tokenValue, signal) {
+    if (!uuid.test(chatId ?? "")) return false;
+    const owned = await supabase(
+      `paige_chat_threads?select=id,caller_user_id,audience,is_archived&id=eq.${encodeURIComponent(chatId)}&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&limit=1`,
+      tokenValue, signal,
+    );
+    return Array.isArray(owned) && owned.length === 1 && owned[0].id === chatId &&
+      owned[0].caller_user_id === context.actorId && owned[0].audience === "workspace" &&
+      owned[0].is_archived === false;
+  }
+
   async function currentChatId(context, signal) {
     const tokenValue = await tokenFor(context, signal);
     const rows = await supabase(
@@ -58,7 +70,7 @@ export function createOriginalAskExecutionPorts({
     try { threadId = await currentChatId(context, signal); } catch { threadId = null; }
     return Object.freeze({
       threadId,
-      signal: authorityMonitor.signalFor ? authorityMonitor.signalFor(context) : undefined,
+      signal: authorityMonitor.signalFor(context),
     });
   }
 
@@ -75,15 +87,14 @@ export function createOriginalAskExecutionPorts({
           tokenValue, signal,
         );
         const row = Array.isArray(rows) ? rows[0] : null;
-        return row && uuid.test(row.thread_id ?? "") && uuid.test(row.interactive_intent_id ?? "")
-          ? { threadId: row.thread_id, requestIntentId: row.interactive_intent_id, turnId }
-          : null;
+        if (!row || !uuid.test(row.thread_id ?? "") || !uuid.test(row.interactive_intent_id ?? "")) return null;
+        if (!(await verifiedOwnedConversation(context, row.thread_id, tokenValue, signal))) return null;
+        return { threadId: row.thread_id, requestIntentId: row.interactive_intent_id, turnId };
       }
       let chatId = args?.chatId;
       if (chatId === null || chatId === undefined) chatId = await currentChatId(context, signal);
       if (!uuid.test(chatId ?? "")) return null;
-      const threads = await supabase(`paige_chat_threads?select=id&id=eq.${encodeURIComponent(chatId)}&limit=1`, tokenValue, signal);
-      if (!Array.isArray(threads) || !threads[0] || threads[0].id !== chatId) return null;
+      if (!(await verifiedOwnedConversation(context, chatId, tokenValue, signal))) return null;
       return { threadId: chatId };
     },
     fetchImpl,
@@ -113,11 +124,7 @@ export function createOriginalAskExecutionPorts({
       }
       const id = args.id;
       if (!uuid.test(id)) return { status: 400, body: { error: "work_bad_request" } };
-      const owned = await supabase(
-        `paige_chat_threads?select=id&id=eq.${encodeURIComponent(id)}&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&limit=1`,
-        tokenValue, signal,
-      );
-      if (!owned || owned.length !== 1 || owned[0].id !== id) return { status: 404, body: { error: "not_found" } };
+      if (!(await verifiedOwnedConversation(context, id, tokenValue, signal))) return { status: 404, body: { error: "not_found" } };
       const rows = await supabase(
         `paige_chat_turns?select=id,role,content,bundle_ref,surfaces_used,seq,created_at,interactive_intent_id,interactive_terminal_state&thread_id=eq.${encodeURIComponent(id)}&order=seq.asc&limit=500`,
         tokenValue, signal,

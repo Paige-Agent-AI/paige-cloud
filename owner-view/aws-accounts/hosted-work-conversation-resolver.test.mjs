@@ -39,7 +39,15 @@ test("resolves a chatId through the original RLS thread read with the delegated 
 });
 
 test("ask_cancel resolves the intent FROM the original turn row", async () => {
-  const { resolver } = setup([{ id: turnId, thread_id: threadId, interactive_intent_id: intentId }]);
+  const resolver = createOriginalConversationResolver({
+    supabaseEndpoint: endpoint,
+    delegatedToken: async () => "short-lived-user-jwt",
+    fetchImpl: async url => {
+      if (url.includes("paige_chat_turns")) return { ok: true, json: async () => [{ id: turnId, thread_id: threadId, interactive_intent_id: intentId }] };
+      if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId, caller_user_id: context.actorId, audience: "workspace", is_archived: false }] };
+      return { ok: true, json: async () => [] };
+    },
+  });
   const result = await resolver({ context, args: { turnId }, command: "ask_cancel" });
   assert.deepEqual(result, { threadId, requestIntentId: intentId, turnId });
 });

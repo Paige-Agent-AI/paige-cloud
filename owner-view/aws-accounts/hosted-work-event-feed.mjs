@@ -84,10 +84,12 @@ export function createOriginalEventFeed({
     // This port exposes only conversations this verified caller owns. Do
     // not rely solely on broader original RLS (e.g. platform-owner reads).
     const owned = await readQuery(
-      `paige_chat_threads?select=id&id=eq.${encodeURIComponent(threadId)}&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&limit=1`,
+      `paige_chat_threads?select=id,caller_user_id,audience,is_archived&id=eq.${encodeURIComponent(threadId)}&caller_user_id=eq.${encodeURIComponent(context.actorId)}&audience=eq.workspace&is_archived=eq.false&limit=1`,
       tokenValue, signal, "Original conversation ownership check",
     );
-    if (!owned[0] || owned[0].id !== threadId) throw new Error("No original conversation lease");
+    if (!owned[0] || owned[0].id !== threadId ||
+        owned[0].caller_user_id !== context.actorId || owned[0].audience !== "workspace" ||
+        owned[0].is_archived !== false) throw new Error("No original conversation lease");
 
     let afterSeq = null;
     if (cursor !== null) {

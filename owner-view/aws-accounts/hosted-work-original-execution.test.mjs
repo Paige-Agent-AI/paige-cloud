@@ -19,7 +19,7 @@ function setup() {
       if (url.includes("paige_chat_threads") && url.includes("order=last_message_at")) {
         return { ok: true, json: async () => [{ id: threadId, title: "Ask PAIGE", last_message_at: null, message_count: 0, is_archived: false, updated_at: null }] };
       }
-      if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId }] };
+      if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId, caller_user_id: context.actorId, audience: "workspace", is_archived: false }] };
       if (url.includes("paige_chat_turns")) return { ok: true, json: async () => [] };
       if (url.includes("paige_chat_thread_create")) return { ok: true, json: async () => threadId };
       return { ok: true, json: async () => [] };

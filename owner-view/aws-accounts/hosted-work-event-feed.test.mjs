@@ -15,7 +15,7 @@ function setup(rows) {
     delegatedToken: async () => "short-lived-user-jwt",
     fetchImpl: async (url, init) => {
       calls.push({ url, init });
-      if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId }] };
+      if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId, caller_user_id: context.actorId, audience: "workspace", is_archived: false }] };
       if (url.includes("paige_chat_turns") && /select=id,seq&/.test(url)) {
         const idMatch = /id=eq\.([^&]+)/.exec(url);
         const id = idMatch ? decodeURIComponent(idMatch[1]) : null;
@@ -77,7 +77,7 @@ test("cursor beyond the first page resolves independently and replays the remain
     maxRecords: 200,
     fetchImpl: async url => {
       calls.push(url);
-      if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId }] };
+      if (url.includes("paige_chat_threads")) return { ok: true, json: async () => [{ id: threadId, caller_user_id: context.actorId, audience: "workspace", is_archived: false }] };
       if (/id=eq\./.test(url) && /paige_chat_turns\?select=id,seq/.test(url)) {
         const id = decodeURIComponent(/id=eq\.([^&]+)/.exec(url)[1]);
         const found = rows.find(row => row.id === id);
@@ -104,3 +104,4 @@ test("missing lease, invalid cursor and malformed records fail closed", async ()
     for await (const _ of iterable) { /* drain */ }
   });
 });
+

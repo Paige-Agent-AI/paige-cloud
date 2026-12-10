@@ -6,6 +6,37 @@
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const encoder = new TextEncoder();
 
+function strictJsonValue(value, seen = new Set()) {
+  if (value === null) return true;
+  if (typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "object") return false;
+  if (seen.has(value)) return false;
+  if (typeof value.toJSON === "function") return false;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null && !Array.isArray(value)) return false;
+  if (Object.getOwnPropertySymbols(value).length) return false;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        if (!Object.hasOwn(value, i)) return false; // holes
+        if (!strictJsonValue(value[i], seen)) return false;
+      }
+      const indices = new Set([...Array(value.length).keys()].map(String));
+      if (Object.keys(value).some(key => !indices.has(key))) return false; // extra non-index props
+    } else {
+      if (Array.isArray(prototype)) return false;
+      for (const key of Object.keys(value)) {
+        if (!strictJsonValue(value[key], seen)) return false;
+      }
+    }
+    return true;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 export function createOriginalAskWorkPorts({
   supabaseEndpoint,
   delegatedToken,
@@ -124,6 +155,7 @@ export function createOriginalAskWorkPorts({
             // Preserve original data verbatim, INCLUDING null; reject missing,
             // undefined, non-JSON and any raw CR/LF in the serialized frame.
             if (!Object.hasOwn(event, "data")) throw new Error("Missing original event data");
+            if (!strictJsonValue(event.data)) throw new Error("Invalid original event data");
             let data;
             try { data = JSON.stringify(event.data); } catch { throw new Error("Invalid original event data"); }
             if (typeof data !== "string" || /[\r\n]/.test(data)) throw new Error("Invalid original event data");
