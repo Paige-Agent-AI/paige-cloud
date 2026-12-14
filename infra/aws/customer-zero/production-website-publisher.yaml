@@ -1,0 +1,143 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Versioned production website execution on the original Ohio Work registry with the exact registered release target.
+
+Parameters:
+  ArtifactBucket:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  ArtifactKey:
+    Type: String
+    MinLength: 1
+  ArtifactVersion:
+    Type: String
+    MinLength: 1
+  ArtifactCodeSha256:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9+/]{43}='
+  AccountsClusterIdentifier:
+    Type: String
+    AllowedPattern: '[A-Za-z][A-Za-z0-9-]{0,62}'
+  PublisherSecretResourceName:
+    Type: String
+    AllowedPattern: 'paige-cloud/github-production-website-publisher-[A-Za-z0-9]{6}'
+  GitHubReleaseSigningSecretResourceName:
+    Type: String
+    AllowedPattern: 'paige-cloud-github-release-evidence-signing-[A-Za-z0-9]{6}'
+  WebsiteStackArn:
+    Type: String
+    AllowedPattern: 'arn:aws:cloudformation:us-east-2:[0-9]{12}:stack/[A-Za-z][-A-Za-z0-9]{0,127}/[a-f0-9-]{36}'
+  WebsiteDistributionId:
+    Type: String
+    AllowedPattern: '[A-Z0-9]{5,32}'
+  WebsiteOrigin:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.s3\.us-east-2\.amazonaws\.com'
+  GitHubReleaseAppId:
+    Type: String
+    AllowedPattern: '[1-9][0-9]{0,15}'
+  GitHubReleaseSourceAppId:
+    Type: String
+    AllowedPattern: '[1-9][0-9]{0,15}'
+  GitHubReleaseClientId:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9_.-]{8,100}'
+
+Rules:
+  OhioOnly:
+    Assertions:
+      - Assert: !Equals [!Ref AWS::Region, us-east-2]
+        AssertDescription: The protected website registry is in Ohio.
+  OneRetainedReleaseEvidenceApp:
+    Assertions:
+      - Assert: !Equals [!Ref GitHubReleaseAppId, !Ref GitHubReleaseSourceAppId]
+        AssertDescription: One retained release evidence App serves both source and workflow reads.
+
+Resources:
+  PublisherLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/paige-cloud-production-website-publisher
+      RetentionInDays: 14
+
+  PublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: execute-production-website-release
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/paige-cloud-production-website-publisher:log-stream:*'
+              - Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplate
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                Resource:
+                  - !Ref WebsiteStackArn
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:changeSet/paige-release-*'
+              - Effect: Allow
+                Action: [cloudfront:GetDistribution, cloudfront:GetDistributionConfig, cloudfront:UpdateDistribution]
+                Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${WebsiteDistributionId}'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${WebsiteOrigin}/releases/*'
+              - Effect: Allow
+                Action: rds-data:ExecuteStatement
+                Resource: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${AccountsClusterIdentifier}'
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${PublisherSecretResourceName}'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GitHubReleaseSigningSecretResourceName}'
+
+  Publisher:
+    Type: AWS::Lambda::Function
+    DependsOn: PublisherLogs
+    Properties:
+      FunctionName: paige-cloud-production-website-publisher
+      Runtime: nodejs24.x
+      RuntimeManagementConfig:
+        UpdateRuntimeOn: FunctionUpdate
+      Handler: runtime.handler
+      Timeout: 60
+      MemorySize: 256
+      Role: !GetAtt PublisherRole.Arn
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref ArtifactKey
+        S3ObjectVersion: !Ref ArtifactVersion
+      Environment:
+        Variables:
+          WEBSITE_CLUSTER_ARN: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${AccountsClusterIdentifier}'
+          WEBSITE_PUBLISHER_SECRET_ARN: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${PublisherSecretResourceName}'
+          WEBSITE_TARGET_STACK_ARN: !Ref WebsiteStackArn
+          WEBSITE_DISTRIBUTION_ID: !Ref WebsiteDistributionId
+          WEBSITE_ORIGIN: !Ref WebsiteOrigin
+          GITHUB_RELEASE_APP_ID: !Ref GitHubReleaseAppId
+          GITHUB_RELEASE_SOURCE_APP_ID: !Ref GitHubReleaseSourceAppId
+          GITHUB_RELEASE_CLIENT_ID: !Ref GitHubReleaseClientId
+          GITHUB_RELEASE_SIGNING_SECRET_ARN: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GitHubReleaseSigningSecretResourceName}'
+
+  PublisherVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref Publisher
+      CodeSha256: !Ref ArtifactCodeSha256
+
+Outputs:
+  PublisherVersionArn:
+    Value: !Ref PublisherVersion
+  PublisherRoleArn:
+    Value: !GetAtt PublisherRole.Arn

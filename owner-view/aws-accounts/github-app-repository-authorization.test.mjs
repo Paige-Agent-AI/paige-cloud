@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import test from "node:test";
-import { createGitHubAppDeliveryRecovery, createGitHubAppRepositoryAuthorization } from "./github-app-repository-authorization.mjs";
+import { createGitHubAppDeliveryRecovery, createGitHubAppInstallationLookup, createGitHubAppRepositoryAuthorization } from "./github-app-repository-authorization.mjs";
 
 const id = "6153464";
 const clientId = "Iv1.fixture-client";
@@ -306,4 +306,29 @@ test("production CI recovery uses the original one-use claim for the exact provi
     assert.deepEqual(await denied.recover(request), { status: "unavailable" });
     assert.deepEqual(denied.calls.map(([kind]) => kind), ["GET"]);
   }
+});
+
+test("installation lookup returns only the enrolled App installation for one repository", async () => {
+  const requests = [];
+  const lookup = createGitHubAppInstallationLookup({ appId: id, clientId, privateKey, clock: () => time,
+    async fetcher(url, options) {
+      const parsed = new URL(url);
+      requests.push(parsed.pathname);
+      assert.equal(parsed.origin, "https://api.github.com");
+      assert.equal(options.method, "GET");
+      assert.match(options.headers.authorization, /^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+      return Response.json({ id: 42, app_id: Number(id), suspended_at: null });
+    } });
+  assert.equal(await lookup("Example/Project", AbortSignal.timeout(1_000)), "42");
+  assert.deepEqual(requests, ["/repos/Example/Project/installation"]);
+  for (const denied of [null, AbortSignal.aborted]) {
+    assert.equal(await lookup("Example/Project", denied), null);
+  }
+  assert.equal(await lookup("Example/../Project", AbortSignal.timeout(1_000)), null);
+  const foreign = createGitHubAppInstallationLookup({ appId: id, clientId, privateKey,
+    async fetcher() { return Response.json({ id: 42, app_id: 1, suspended_at: null }); } });
+  assert.equal(await foreign("Example/Project", AbortSignal.timeout(1_000)), null);
+  const suspended = createGitHubAppInstallationLookup({ appId: id, clientId, privateKey,
+    async fetcher() { return Response.json({ id: 42, app_id: Number(id), suspended_at: "2026-12-14T00:00:00Z" }); } });
+  assert.equal(await suspended("Example/Project", AbortSignal.timeout(1_000)), null);
 });

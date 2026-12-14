@@ -338,6 +338,29 @@ export function createGitHubAppProductionEvidenceReader({ appId, sourceAppId, cl
   };
 }
 
+// Resolve the single installation of the enrolled App for one repository. The
+// caller still mints a repository-scoped token; this only supplies the numeric
+// installation identity that the protected reader verifies against GitHub.
+export function createGitHubAppInstallationLookup({ appId, clientId, privateKey, fetcher = fetch, clock = Date.now }) {
+  if (!matches(providerId, appId) || !matches(clientIdentifier, clientId)) {
+    throw new Error("Exact GitHub App required");
+  }
+  const makeJwt = jwtSigner(clientId, privateKey);
+  return async function lookup(repository, signal) {
+    if (!signal || signal.aborted || !matches(repositoryName, repository) || /\/(?:\.|\.\.)$/.test(repository)) return null;
+    try {
+      const path = "/repos/" + repository.split("/").map(encodeURIComponent).join("/");
+      const response = await sendGitHub(fetcher, path + "/installation", makeJwt(clock()), signal);
+      const installation = response.status === 200 ? await response.json() : null;
+      if (exactNumber(installation?.app_id) !== appId || !exactNumber(installation?.id) ||
+          installation.suspended_at !== null || signal.aborted) return null;
+      return String(installation.id);
+    } catch {
+      return null;
+    }
+  };
+}
+
 // The existing durable recovery service supplies a provider delivery reference,
 // claims its GUID after checking current authority, and settles the outcome.
 // A provider 202 means a delivery was requested. Only the original webhook/Work

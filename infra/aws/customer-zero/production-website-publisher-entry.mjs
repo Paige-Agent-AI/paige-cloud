@@ -5,12 +5,16 @@ import { S3Client, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s
 import { ExecuteStatementCommand, RDSDataClient } from "@aws-sdk/client-rds-data";
 import { createManagedGitHubReleaseApp } from "../../../owner-view/aws-accounts/github-release-evidence-aws.mjs";
 import { createProductionWebsiteAwsPorts } from "./production-website-aws.mjs";
+import { createProductionWebsiteReleaseEvidence } from "./production-website-release-evidence.mjs";
 import { createProductionWebsitePublisherRuntime } from "./production-website-publisher-runtime.mjs";
 
 const region = "us-east-2";
 const cluster = /^arn:aws:rds:us-east-2:([0-9]{12}):cluster:[A-Za-z][A-Za-z0-9-]{0,62}$/;
 const secret = /^arn:aws:secretsmanager:us-east-2:([0-9]{12}):secret:[A-Za-z0-9/_+=.@-]{1,512}$/;
 const stackArn = /^arn:aws:cloudformation:us-east-2:([0-9]{12}):stack\/[A-Za-z][-A-Za-z0-9]{0,127}\/[a-f0-9-]{36}$/;
+const policyRead = `SELECT CAST(cloud_accounts.read_github_production_website_publisher_policy_v1(
+  :repositoryId,:commit,:runId,:runAttempt,:artifactId,:artifactSha256) AS text)`;
+const fieldLimit = 8192;
 
 const rds = new RDSDataClient({ region, maxAttempts: 1 });
 const cloudFormation = new CloudFormationClient({ region, maxAttempts: 1 });
@@ -32,8 +36,32 @@ export async function handler(event, context) {
       throw new Error("Immutable website publisher configuration required");
     }
     const target = Object.freeze({ stackId, distributionId, origin });
-    const releaseEvidence = createManagedGitHubReleaseApp({ accountId: account,
+    const managedReleaseEvidence = createManagedGitHubReleaseApp({ accountId: account,
       signingSecretArn, appId, sourceAppId, clientId });
+
+    // The admitted run evidence is the only source of the package policy. It
+    // is read from the Accounts primary under the confined publisher login.
+    async function readPolicyRecord(source, artifact, signal) {
+      const parameters = [["repositoryId", source.repositoryId], ["commit", source.commit],
+        ["runId", source.runId], ["runAttempt", source.runAttempt],
+        ["artifactId", artifact.id], ["artifactSha256", artifact.sha256]]
+        .map(([name, value]) => ({ name, value: { stringValue: value } }));
+      const response = await rds.send(new ExecuteStatementCommand({ database: "paige_cloud",
+        resourceArn: clusterArn, secretArn: credentialArn, sql: policyRead, parameters }),
+      { abortSignal: AbortSignal.any([signal, AbortSignal.timeout(2_500)]) });
+      if (response?.records?.length !== 1 || response.records[0]?.length !== 1) return null;
+      const field = response.records[0][0];
+      if (field?.isNull === true) return null;
+      if (typeof field?.stringValue !== "string" || Buffer.byteLength(field.stringValue) > fieldLimit) return null;
+      const record = JSON.parse(field.stringValue);
+      return record && typeof record === "object" && !Array.isArray(record) ? record : null;
+    }
+
+    const releaseEvidence = Object.freeze({ ...managedReleaseEvidence,
+      ...createProductionWebsiteReleaseEvidence({ readPolicyRecord,
+        readInstallation: managedReleaseEvidence.readInstallation,
+        openEvidenceReader: managedReleaseEvidence.openEvidenceReader }) });
+
     worker ??= createProductionWebsitePublisherRuntime(
       { functionArn: `arn:aws:lambda:${region}:${account}:function:paige-cloud-production-website-publisher:${version}`,
         clusterArn, credentialArn }, {

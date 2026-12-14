@@ -1,5 +1,5 @@
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
-import { createGitHubAppProductionEvidenceReader, createGitHubAppRepositoryAuthorization } from "./github-app-repository-authorization.mjs";
+import { createGitHubAppInstallationLookup, createGitHubAppProductionEvidenceReader, createGitHubAppRepositoryAuthorization } from "./github-app-repository-authorization.mjs";
 
 const signingSecret = /^arn:aws:secretsmanager:us-east-2:([0-9]{12}):secret:paige-cloud-github-release-evidence-signing-[A-Za-z0-9]{6}$/;
 const githubId = /^[1-9][0-9]{0,15}$/;
@@ -36,6 +36,17 @@ export function createManagedGitHubReleaseApp({ accountId, signingSecretArn, app
       }
     },
     ...(appId === sourceAppId && {
+      async readInstallation(repository, signal) {
+        if (signal?.aborted) return null;
+        try {
+          const privateKey = await readKey(signal);
+          if (!privateKey || signal.aborted) return null;
+          const lookup = createGitHubAppInstallationLookup({ appId, clientId, privateKey, fetcher, clock });
+          return await lookup(repository, signal);
+        } catch {
+          return null;
+        }
+      },
       async readCurrentRepository(binding, signal = AbortSignal.timeout(6_000)) {
         if (signal.aborted) return { status: "unavailable" };
         try {
