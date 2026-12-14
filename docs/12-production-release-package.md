@@ -81,3 +81,16 @@ The exact receiver contract and the least-privilege reviewer role templates are 
 
 - It does not claim managed activation, live reviewer evidence, production publishing, Mission Control serving status, or customer rollback.
 - It does not execute any change set or create any AWS resource.
+
+## 8. CEESS conformance (Customer Experience & Engineering Separation Standard)
+
+| CEESS obligation | How this release path satisfies it |
+|---|---|
+| Autonomous execution by default | The customer connects a repository and GitHub releases trigger admission and publishing automatically; no PAIGE agent is in the customer's loop. |
+| Provider-independent identity | Reviewer custody is PAIGE-owned IAM (two roles, protected environments) federated to the existing GitHub Actions OIDC issuer - not tied to Codex, OpenCode or any model vendor. |
+| Governance without operational dependency | The protected review is executed by PAIGE's internal assurance function; the customer is never asked to coordinate it. |
+| Universal self-service | Connect, publish, observe and roll back all use ordinary Mission Control routes with the customer's own authority (the Owner clarified that customers or assigned application agents perform their own production actions). |
+| Complexity internalization | Admission, provenance, staging, promotion and observation are platform-side; the customer surface stays small. |
+| Outcome-based acceptance | Local test success is explicitly separated from managed activation and customer acceptance in this document. |
+
+Residual gap: the two protected review runs currently require a per-run approval by the Owner. That is the internal security control, not a customer prerequisite, but routine per-release approval should later be reduced by policy once the assurance function is staffed - without weakening the two-seat requirement.
