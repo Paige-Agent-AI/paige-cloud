@@ -15,10 +15,78 @@ function matches(pattern, value) {
   return typeof value === "string" && pattern.test(value);
 }
 
+function validSource(source) {
+  return ["repositoryId", "workflowId", "runId", "runAttempt"].every(key => matches(githubId, source?.[key])) &&
+    matches(commitId, source?.commit) && source.commit !== "0".repeat(40) && isGitHubDeploymentBranch(source.ref);
+}
+
+function validArtifact(artifact) {
+  return matches(githubId, artifact?.id) && matches(sha256, artifact?.sha256);
+}
+
 function policyKey(policy) {
   return JSON.stringify([policy.bindingId, policy.validUntil,
     ...sourceKeys.map(key => policy[key]),
     policy.artifacts?.site?.id, policy.artifacts?.site?.digest]);
+}
+
+async function readAttempt(request, source, artifact, archiveBytes, signal) {
+  if (typeof request !== "function") return null;
+  const repository = source.repository;
+  const path = "/repos/" + repository.split("/").map(encodeURIComponent).join("/");
+  const readJson = async endpoint => {
+    const response = await request("https://api.github.com" + path + endpoint);
+    return response?.status === 200 ? response.json() : null;
+  };
+  const [run, metadata] = await Promise.all([
+    readJson(`/actions/runs/${source.runId}/attempts/${source.runAttempt}`),
+    readJson(`/actions/artifacts/${artifact.id}`),
+  ]);
+  const branch = source.ref.slice("refs/heads/".length);
+  const repositoryId = Number(source.repositoryId);
+  const expectedDigest = "sha256:" + artifact.sha256;
+  if (!run || !metadata || signal.aborted || run.id !== Number(source.runId) ||
+      run.run_attempt !== Number(source.runAttempt) || run.workflow_id !== Number(source.workflowId) ||
+      !matches(workflowPattern, run.path) || run.head_sha !== source.commit || run.head_branch !== branch ||
+      run.event !== "push" || run.status !== "completed" || run.conclusion !== "success" ||
+      run.repository?.id !== repositoryId || run.head_repository?.id !== repositoryId ||
+      metadata.id !== Number(artifact.id) || metadata.expired !== false || metadata.digest !== expectedDigest ||
+      metadata.workflow_run?.id !== Number(source.runId) || metadata.workflow_run.head_sha !== source.commit ||
+      metadata.workflow_run.head_branch !== branch || metadata.workflow_run.repository_id !== repositoryId ||
+      metadata.workflow_run.head_repository_id !== repositoryId ||
+      !Number.isSafeInteger(metadata.size_in_bytes) || metadata.size_in_bytes < 1 ||
+      metadata.size_in_bytes > archiveBytes) return null;
+  return Object.freeze({ run, metadata });
+}
+
+function attested(policy, artifact) {
+  return Object.freeze({ status: "verified", repositoryId: policy.repositoryId, ref: policy.ref,
+    commit: policy.commit, workflowId: policy.workflowId, runId: policy.runId, runAttempt: policy.runAttempt,
+    scope: policy.scope, bindingId: policy.bindingId,
+    artifactId: policy.artifacts.site.id, artifactSha256: artifact.sha256 });
+}
+
+// Re-reads the exact completed attempt through the protected App token and
+// returns only the signed upload facts. The caller's policy must already bind
+// the repository, run and admitted artifact digest.
+export function createSignedAttemptVerifier({ openEvidenceReader, clock = Date.now }) {
+  if (typeof openEvidenceReader !== "function") throw new TypeError("Protected release evidence reader required");
+  return async function verifyAttemptUpload(policy, signal) {
+    const site = policy?.artifacts?.site;
+    const digestValue = typeof site?.digest === "string" && /^sha256:([a-f0-9]{64})$/.exec(site.digest);
+    if (!signal || signal.aborted || policy?.status !== "current" ||
+        policy.scope?.environment !== "production" || !matches(repositoryPattern, policy.repository) ||
+        !validSource(policy) || !matches(githubId, site?.id) || !digestValue ||
+        !Number.isSafeInteger(policy.limits?.archiveBytes) || policy.limits.archiveBytes < 1 ||
+        typeof policy.validUntil !== "string" || !(Date.parse(policy.validUntil) > clock())) return null;
+    const artifact = Object.freeze({ id: site.id, sha256: digestValue[1] });
+    const request = await openEvidenceReader(policy, signal);
+    const read = await readAttempt(request, policy, artifact, policy.limits.archiveBytes, signal);
+    if (!read || read.run.path !== policy.workflowPath || signal.aborted || !(Date.parse(policy.validUntil) > clock())) {
+      return null;
+    }
+    return attested(policy, artifact);
+  };
 }
 
 // Reconstructs the protected package policy from the admitted run evidence and
@@ -30,13 +98,9 @@ export function createProductionWebsiteReleaseEvidence({ readPolicyRecord, readI
     throw new TypeError("Authoritative policy, installation and release evidence ports required");
   }
   let cached;
-
   async function readPolicy(source, artifact, signal) {
     cached = undefined;
-    if (!signal || signal.aborted ||
-        !["repositoryId", "workflowId", "runId", "runAttempt"].every(key => matches(githubId, source?.[key])) ||
-        !matches(commitId, source?.commit) || source.commit === "0".repeat(40) || !isGitHubDeploymentBranch(source.ref) ||
-        !matches(githubId, artifact?.id) || !matches(sha256, artifact?.sha256)) return null;
+    if (!signal || signal.aborted || !validSource(source) || !validArtifact(artifact)) return null;
     const record = await readPolicyRecord(source, artifact, signal);
     if (!record || typeof record !== "object" || record.status !== "current" ||
         record.scope?.environment !== "production" || !uuid.test(record.scope?.organization ?? "") ||
@@ -53,38 +117,11 @@ export function createProductionWebsiteReleaseEvidence({ readPolicyRecord, readI
     const preliminary = Object.freeze({ ...record, installationId, evidenceInstallationId: installationId,
       pullNumber: "1", workflowPath: placeholderWorkflow });
     const request = await openEvidenceReader(preliminary, signal);
-    if (typeof request !== "function" || signal.aborted) return null;
+    const read = await readAttempt(request, { ...preliminary }, artifact, record.limits.archiveBytes, signal);
+    if (!read) return null;
 
-    const path = "/repos/" + record.repository.split("/").map(encodeURIComponent).join("/");
-    const readJson = async endpoint => {
-      const response = await request("https://api.github.com" + path + endpoint);
-      return response?.status === 200 ? response.json() : null;
-    };
-    const [run, metadata] = await Promise.all([
-      readJson(`/actions/runs/${source.runId}/attempts/${source.runAttempt}`),
-      readJson(`/actions/artifacts/${artifact.id}`),
-    ]);
-    const branch = source.ref.slice("refs/heads/".length);
-    const repositoryId = Number(source.repositoryId);
-    const expectedDigest = "sha256:" + artifact.sha256;
-    if (signal.aborted || run?.id !== Number(source.runId) || run.run_attempt !== Number(source.runAttempt) ||
-        run.workflow_id !== Number(source.workflowId) || !matches(workflowPattern, run.path) ||
-        run.head_sha !== source.commit || run.head_branch !== branch || run.event !== "push" ||
-        run.status !== "completed" || run.conclusion !== "success" ||
-        run.repository?.id !== repositoryId || run.head_repository?.id !== repositoryId ||
-        metadata?.id !== Number(artifact.id) || metadata.expired !== false || metadata.digest !== expectedDigest ||
-        metadata.workflow_run?.id !== Number(source.runId) || metadata.workflow_run.head_sha !== source.commit ||
-        metadata.workflow_run.head_branch !== branch || metadata.workflow_run.repository_id !== repositoryId ||
-        metadata.workflow_run.head_repository_id !== repositoryId ||
-        !Number.isSafeInteger(metadata.size_in_bytes) || metadata.size_in_bytes < 1 ||
-        metadata.size_in_bytes > record.limits.archiveBytes) return null;
-
-    const policy = Object.freeze({ ...preliminary, workflowPath: run.path });
-    const attested = Object.freeze({ status: "verified", repositoryId: policy.repositoryId, ref: policy.ref,
-      commit: policy.commit, workflowId: policy.workflowId, runId: policy.runId, runAttempt: policy.runAttempt,
-      scope: policy.scope, bindingId: policy.bindingId,
-      artifactId: policy.artifacts.site.id, artifactSha256: artifact.sha256 });
-    cached = Object.freeze({ key: policyKey(policy), policy, attested });
+    const policy = Object.freeze({ ...preliminary, workflowPath: read.run.path });
+    cached = Object.freeze({ key: policyKey(policy), policy, attested: attested(policy, artifact) });
     return policy;
   }
 
@@ -96,5 +133,3 @@ export function createProductionWebsiteReleaseEvidence({ readPolicyRecord, readI
 
   return Object.freeze({ readPolicy, verifyAttemptUpload });
 }
-
-export const referencedScopeKeys = Object.freeze(scopeKeys);
