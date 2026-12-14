@@ -1,0 +1,47 @@
+# Protected independent review delivery - coder seat.
+# Deployed only after the Owner decision recorded in
+# infra/aws/customer-zero/production-reviewer-commissioning/README.md.
+name: production-review-coder
+on:
+  workflow_dispatch:
+    inputs:
+      reviewId: { required: true, type: string }
+      repositoryId: { required: true, type: string }
+      pullNumber: { required: true, type: string }
+      head: { required: true, type: string }
+      tree: { required: true, type: string }
+      decision: { required: true, type: choice, options: [approve, withdraw] }
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    environment: reviewer-coder
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::915087794461:role/paige-cloud-reviewer-coder
+          aws-region: us-east-2
+          role-session-name: reviewer-coder-${{ github.run_id }}
+      - name: Deliver exact reviewed decision
+        env:
+          API_ID: ${{ vars.PAIGE_ACCOUNTS_API_ID }}
+          REVIEW_ID: ${{ inputs.reviewId }}
+          REPOSITORY_ID: ${{ inputs.repositoryId }}
+          PULL_NUMBER: ${{ inputs.pullNumber }}
+          HEAD: ${{ inputs.head }}
+          TREE: ${{ inputs.tree }}
+          DECISION: ${{ inputs.decision }}
+        run: |
+          set -euo pipefail
+          body=$(printf '{"reviewId":"%s","repositoryId":"%s","pullNumber":"%s","head":"%s","tree":"%s","decision":"%s"}' \
+            "$REVIEW_ID" "$REPOSITORY_ID" "$PULL_NUMBER" "$HEAD" "$TREE" "$DECISION")
+          test "${#body}" -le 2048
+          curl --fail --silent --show-error --request POST \
+            --aws-sigv4 "aws:amz:us-east-2:execute-api" \
+            --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+            --header "x-amz-security-token: $AWS_SESSION_TOKEN" \
+            --header 'content-type: application/json' \
+            --data "$body" \
+            "https://${API_ID}.execute-api.us-east-2.amazonaws.com/v1/github-production-review"
