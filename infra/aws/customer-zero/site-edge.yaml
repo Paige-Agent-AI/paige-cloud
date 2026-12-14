@@ -107,13 +107,13 @@ Resources:
         var mode = '${SiteAccessMode}';
         var publicDomain = '${HasPublicDomain}' === 'true';
         var accountPages = ['/sign-in','/signup','/verify-email','/recover','/reset-password','/account'];
-        var marketingAssets = ['/','/index.html','/site.css','/site.js','/cloud-bracket.svg','/favicon.svg','/favicon.ico','/instrument-sans.woff2','/instrument-sans-OFL.txt'];
+        var mkt = ['/','/index.html','/site.css','/site.js','/cloud-bracket.svg','/favicon.svg','/favicon.ico','/instrument-sans.woff2','/instrument-sans-OFL.txt'];
         var accountAssets = ['/account.css','/account.js'];
-        var experienceAssets = ['/experience/index.html','/experience/index.css','/experience/workspace.html','/experience/workspace.css','/experience/workspace.js'];
+        var exp = ['/experience/index.html','/experience/index.css','/experience/workspace.html','/experience/workspace.css','/experience/workspace.js'];
         var folioAssets = ['/files/index.html','/files/workspace.html','/files/visuals.html','/present/index.html','/present/studio.html','/present/room.html','/present/visuals.html','/experience/index.html','/assets/cover.webp','/assets/folio.css','/assets/folio.js','/assets/visuals.css','/assets/experience.js'];
         var authPrefix = '/api/cloud/auth/';
-        var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[^\/]+\/applications)?$/;
-        var environmentRoute = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[^\/]+\/applications\/[^\/]+\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(.+)$/;
+        var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
+        var environmentRoute = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(.+)$/;
         var workload = /^(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?|services|source-admission\/prepare|engineering-agents(?:\/[a-f0-9-]{36})?|dns-records|dns-provider)$/;
         var privatePreview = /^private-preview(?:\/(content|check|review\/[a-f0-9-]{36}))?$/;
 
@@ -199,13 +199,13 @@ Resources:
               return directory;
             }
             if(uri === '/experience/') request.uri = '/experience/index.html';
-            if(experienceAssets.includes(request.uri)) return request;
+            if(exp.includes(request.uri)) return request;
             return response(404,'Not Found','text/plain', method,'Experience not found.');
           }
           request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
           var accountPage = accountPages.includes(uri);
           if(mode === 'marketing-public' && !evaluator){
-            if(reads && marketingAssets.includes(uri)) return request;
+            if(reads && mkt.includes(uri)) return request;
             return fault(403,'Forbidden','evaluator_network_required', request, isApi,'Private preview','Account access is available from the approved evaluator connection.');
           }
           if(mode !== 'route-governed'){
@@ -216,7 +216,7 @@ Resources:
             if(accountPage) request.uri = '/account-entry.html';
             return request;
           }
-          if(reads && (marketingAssets.includes(uri) || accountAssets.includes(uri))) return request;
+          if(reads && (mkt.includes(uri) || accountAssets.includes(uri))) return request;
 
           var auth = uri.startsWith(authPrefix) ? uri.slice(authPrefix.length) : '';
           if(method === 'POST' && uri === '/api/cloud/v1/delivery/github/webhook') return request;

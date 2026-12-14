@@ -149,18 +149,20 @@ test("the public Folio release serves a bounded static workspace without Cloud a
 });
 
 test("the interpolated viewer request function stays within the CloudFront size limit", () => {
-  const candidate = code.replace(/^ {8}/gm, "")
-    .replaceAll("${EvaluatorIp}", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
-    .replaceAll("${SiteAccessMode}", "route-governed")
-    .replaceAll("${HasPublicDomain}", "false")
-    .replaceAll("${PublicCertificateArn}", "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001")
-    .replaceAll("${PrivatePreviewDelivery}", "false")
-    .replaceAll("${FolioWebsiteRevision}", "a".repeat(64))
-    .replaceAll("${EngineeringAgentRenewalEnabled}", "false")
-    .replaceAll("${EngineeringAgentConnectionsEnabled}", "false");
-  assert.doesNotMatch(candidate, /\$\{[A-Za-z0-9]+\}/);
-  const bytes = Buffer.byteLength(candidate);
-  assert.ok(bytes < 10_000, `Interpolated code size is ${bytes} bytes`);
+  for (const source of [code, connectionCode]) {
+    const candidate = source.replace(/^ {8}/gm, "")
+      .replaceAll("${EvaluatorIp}", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+      .replaceAll("${SiteAccessMode}", "route-governed")
+      .replaceAll("${HasPublicDomain}", "false")
+      .replaceAll("${PublicCertificateArn}", "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001")
+      .replaceAll("${PrivatePreviewDelivery}", "false")
+      .replaceAll("${FolioWebsiteRevision}", "a".repeat(64))
+      .replaceAll("${EngineeringAgentRenewalEnabled}", "false")
+      .replaceAll("${EngineeringAgentConnectionsEnabled}", "false");
+    assert.doesNotMatch(candidate, /\$\{[A-Za-z0-9]+\}/);
+    const bytes = Buffer.byteLength(candidate);
+    assert.ok(bytes < 10_000, `Interpolated code size is ${bytes} bytes`);
+  }
 });
 test("private Preview is opt-in and routes only the exact authenticated surface", () => {
   const path = `${registry}/platform/applications/design/environments/preview/private-preview`;

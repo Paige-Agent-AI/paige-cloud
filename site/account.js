@@ -2676,6 +2676,56 @@ if (catalogReady) {
   });
 }
 
+function developerSourceRoute(scope) {
+  const query = scope?.registeredTarget;
+  const origin = query?.size === 1 && companyReturn(query.get("return"));
+  return origin && origin.section !== "developer" && origin.organization === scope.organization &&
+    origin.project === scope.project ? origin : null;
+}
+
+function renderScopedServiceInventory(services) {
+  const destinations = new Map([
+    ["build-deploy", "service-build"], ["backend-services", "service-backend"],
+    ["edge-network", "service-edge"], ["infrastructure", "service-infrastructure"],
+    ["intelligence-automation", "service-intelligence"], ["security-governance", "service-governance"],
+    ["operations", "service-operations"]
+  ]);
+  const families = new Map();
+  for (const service of services) {
+    if (!families.has(service.family)) families.set(service.family, []);
+    families.get(service.family).push(service);
+  }
+  const inventory = commandElement("div", "developer-service-inventory");
+  for (const [family, records] of families) {
+    const group = commandElement("details");
+    const list = commandElement("ul");
+    list.setAttribute("role", "list");
+    const label = commercialFamilies.get(destinations.get(family))?.[0] ?? family;
+    group.append(commandElement("summary", "", label + " (" + records.length + ")"), list);
+    for (const service of records) {
+      const row = commandElement("li");
+      const states = commandElement("dl");
+      const evidence = service.recordEvidence;
+      states.append(
+        commandElement("dt", "", "Entitlement"), commandElement("dd", "", service.entitlement.state === "unknown" ? "Unknown" : service.entitlement.state),
+        commandElement("dt", "", "Availability"), commandElement("dd", "", service.operationalAvailability.state === "unverified" ? "Unverified" : service.operationalAvailability.state),
+        commandElement("dt", "", "Environment evidence")
+      );
+      const detail = commandElement("dd", "", evidence.state === "recorded" ? "Recorded" :
+        evidence.state === "not_recorded" ? "No record" : "Unknown");
+      if (evidence.state === "recorded") {
+        const time = workbenchCheckTime(evidence.recordedAt);
+        if (time) detail.append(" · ", time);
+      }
+      states.append(detail);
+      row.append(commandElement("strong", "", service.name), states);
+      list.append(row);
+    }
+    inventory.append(group);
+  }
+  return inventory;
+}
+
 function renderDeveloperCatalog(result) {
   const item = commandElement("li", "developer-catalog");
   const operations = commandElement("label", "developer-select", "Operation");
@@ -2690,8 +2740,14 @@ function renderDeveloperCatalog(result) {
   const route = commandElement("code");
   const endpoint = commandElement("div", "developer-endpoint");
   const authority = commandElement("p");
+  const readback = commandElement("div");
+  const inventory = commandElement("div");
+  const project = projectWorkspaceRoute();
+  const selection = developerSourceRoute(project)?.registeredTarget;
+  const application = selection?.get("application");
+  const environment = selection?.get("environment");
   endpoint.append(method, route);
-  contract.append(title, endpoint, commandElement("h4", "", "Required authority"), authority);
+  contract.append(title, endpoint, commandElement("h4", "", "Required authority"), authority, readback);
   identity.append(commandElement("h3", "", "Client access"),
     commandElement("p", "", "HTTP API · Cloud account session"),
     commandElement("p", "", "Each request rechecks access to its resource."),
@@ -2705,11 +2761,32 @@ function renderDeveloperCatalog(result) {
     method.textContent = operation.method;
     route.textContent = operation.path;
     authority.textContent = operation.access;
+    readback.replaceChildren();
+    inventory.replaceChildren();
+    if (operation.id === "services.catalog.read" && operation.method === "GET" && application && environment) {
+      const check = commandElement("div");
+      check.append(commandElement("p", "", `${application} / ${environment}`));
+      addScopedWorkbenchCheck(check, { organization: project.organization, project: project.project, application, environment }, {
+        label: "Read this environment’s catalog", path: "/services", schema: "paige.cloud.environment-service-catalog.v1",
+        waiting: "Reading this environment…", signIn: "Sign in again to read the catalog.",
+        retry: "Could not read the catalog. Try again.",
+        onRead: () => inventory.replaceChildren(),
+        render(status, catalog) {
+          if (catalog.catalogVersion !== 1 || !validCatalogServices(catalog.services)) {
+            throw new Error("Unexpected service catalog");
+          }
+          const count = catalog.services.length;
+          if (count) inventory.replaceChildren(renderScopedServiceInventory(catalog.services));
+          status.textContent = `${count} ${count === 1 ? "service" : "services"} listed. Entitlements and availability vary by service.`;
+        }
+      });
+      readback.append(check);
+    }
   };
   select.addEventListener("change", show);
   show();
   grid.append(contract, identity);
-  item.append(commandElement("h3", "", "Private operation catalog"), operations, grid);
+  item.append(commandElement("h3", "", "Private operation catalog"), operations, grid, inventory);
   return item;
 }
 
@@ -2739,6 +2816,55 @@ function setDeveloperScope(scope) {
   developerBack.textContent = label ? `Back to ${label}` : sameCompany ? "Back to company overview" : "Back to applications";
 }
 
+function renderDeveloperDelivery(delivery) {
+  const statusLabels = { readback: "Readback only", unavailable: "Unavailable" };
+  if (!Array.isArray(delivery) || !delivery.length || !delivery.every(stage => stage &&
+      [stage.id, stage.name, stage.detail].every(value => typeof value === "string") &&
+      Object.hasOwn(statusLabels, stage.status))) return null;
+
+  const section = commandElement("section");
+  const stages = commandElement("ol");
+  for (const { name, status, detail } of delivery) {
+    const stage = commandElement("li");
+    stage.append(commandElement("strong", "", name), commandElement("p", "", `${statusLabels[status]}. ${detail}`));
+    stages.append(stage);
+  }
+  section.append(commandElement("h3", "", "Application delivery"), stages);
+  return section;
+}
+
+function renderDeveloperOnboarding(onboarding) {
+  const { steps, pending, delivery } = onboarding ?? {};
+  if (!Array.isArray(steps) || !steps.length || !Array.isArray(pending) || !pending.length ||
+      !steps.every(step => step && [step.name, step.method, step.path, step.detail].every(value => typeof value === "string")) ||
+      !pending.every(item => typeof item?.name === "string")) return null;
+
+  const item = commandElement("li", "developer-onboarding");
+  const guide = commandElement("details");
+  const list = commandElement("ol");
+  for (const { name, method, path, access, detail, example } of steps) {
+    const step = commandElement("li");
+    step.append(commandElement("strong", "", name), commandElement("code", "", method + " " + path),
+      commandElement("p", "", detail));
+    if (typeof access === "string") step.append(commandElement("p", "", access));
+    if (example) step.append(commandElement("code", "", JSON.stringify(example)));
+    list.append(step);
+  }
+  const deliveryGuide = renderDeveloperDelivery(delivery);
+  const stages = new Set(deliveryGuide ? delivery.map(stage => stage.id) : []);
+  const limits = commandElement("ul");
+  for (const { id, name } of pending) {
+    if (id === "repository-activation" && stages.has("submit")) continue;
+    if (id === "deployment-lifecycle" && stages.has("deploy") && stages.has("recover")) continue;
+    limits.append(commandElement("li", "", name));
+  }
+  guide.append(commandElement("summary", "", "Set up an application"), list);
+  if (deliveryGuide) guide.append(deliveryGuide);
+  if (limits.childElementCount) guide.append(commandElement("h3", "", "Unavailable through standard onboarding"), limits);
+  item.append(guide);
+  return item;
+}
+
 async function loadDeveloperReference() {
   const revision = ++developerRevision;
   const routeHash = location.hash;
@@ -2755,11 +2881,13 @@ async function loadDeveloperReference() {
       throw new Error("Invalid API reference");
     }
     developerStatus.textContent = result.operations.length ? "" : "No endpoints are available in this environment.";
+    const guide = renderDeveloperOnboarding(result.onboarding);
+    if (guide) developerOperations.append(guide);
     if (accessWorkbench && result.operations.length) {
-      developerOperations.replaceChildren(renderDeveloperCatalog(result));
+      developerOperations.append(renderDeveloperCatalog(result));
       return;
     }
-    developerOperations.replaceChildren(...result.operations.map(({ name, method, path, access }) => {
+    developerOperations.append(...result.operations.map(({ name, method, path, access }) => {
       const item = document.createElement("li");
       const label = document.createElement("strong");
       const route = document.createElement("code");
@@ -3384,20 +3512,22 @@ function mountDnsWorkbench(panel, message, organization, project) {
   }).catch(error => { if (body.isConnected) report(error); });
 }
 
-function showServiceView(route, organization, project) {
+function showServiceView(route, organization, project, selection) {
   const panel = find("[data-mission-capability]");
   const message = find("[data-mission-capability-state]");
+  const family = commercialReady && commercialFamilies.get(route);
   const unavailable = unavailablePages.get(route);
-  panel.hidden = !unavailable;
+  panel.hidden = !unavailable && !family;
   const companySecurity = serviceWorkbenchReady && route === "security" && project;
-  message.textContent = companySecurity ? "Application and environment access management is unavailable in this workspace." : unavailable ?? "";
+  message.textContent = companySecurity ? "" : unavailable ?? "";
   if (!serviceWorkbenchReady) return;
   const heading = panel.querySelector("h2");
   const description = panel.querySelector(".service-workbench");
   description?.remove();
+  if (family) return showCommercialFamily(panel, heading, message, family, organization, project, selection);
   if (route === "domains") return mountDnsWorkbench(panel, message, organization, project);
   const design = Object.hasOwn(serviceWorkbenches, route) ? serviceWorkbenches[route] : undefined;
-  heading.textContent = design?.title ?? "Availability";
+  heading.textContent = companySecurity ? "Environment permissions" : design?.title ?? "Availability";
   if (!design) return;
 
   const body = commandElement("div", "service-workbench");
@@ -3406,6 +3536,10 @@ function showServiceView(route, organization, project) {
     scope.append(commandElement("dt", "", project ? "Company workspace" : "Organization"),
       commandElement("dd", "", project?.name ?? organization.name),
       commandElement("dt", "", "Your access"), commandElement("dd", "", project?.role ?? organization.role));
+    if (companySecurity && selection?.environment) {
+      scope.append(commandElement("dt", "", "Environment"),
+        commandElement("dd", "", `${selection.application.name} / ${selection.environment}`));
+    }
     body.append(scope);
   }
   const grid = commandElement("div", "access-workbench-grid");
@@ -3413,6 +3547,21 @@ function showServiceView(route, organization, project) {
     const section = commandElement("section", "access-workbench-panel");
     section.append(commandElement("h3", "", title), commandElement("p", "", detail));
     grid.append(section);
+  }
+  if (companySecurity && project.role === "owner") {
+    const grants = commandElement("section", "access-workbench-panel agent-grants");
+    grants.append(commandElement("h3", "", "Engineering Agent access"));
+    if (selection?.environment) {
+      const scope = { organization: organization.id, project: project.id,
+        application: selection.application.id, environment: selection.environment };
+      addRenewableAgentControls(grants, scope);
+      addEngineeringGrantControls(grants, scope);
+    } else {
+      const environments = commandElement("a", "mission-link", "Choose a registered environment");
+      environments.href = projectWorkspaceHash(organization.id, project.id, "environments");
+      grants.append(environments);
+    }
+    grid.prepend(grants);
   }
   const [destination, text] = companySecurity ? ["organization", "Open organization access"] : design.destination;
   const link = commandElement("a", "mission-link service-next", text);
@@ -6709,11 +6858,36 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       const heading = projectWorkspaceHeading(focused.section, project.name);
       missionHeading.textContent = heading;
       if (topologyReady) find("[data-mission-scope]").textContent = `${selected.name} / ${project.name}`;
-      document.title = `${project.name} · PAIGE Cloud`;
+      document.title = focused.section === "overview" ? `${project.name} · PAIGE Cloud` : `${heading} · ${project.name} · PAIGE Cloud`;
       const accountLink = find("[data-mission-account]");
       if (accountLink) accountLink.href = scopeNavigationHref("account", focused);
       showCompanyDashboard(focused, "Checking registered applications and environments…");
       projectStatus.textContent = "";
+      if (commercialReady && !focused.registeredTarget && focused.section !== "preview-setup") {
+        rememberCommercialRoute(focused);
+        settleCommercialRestore(true);
+      }
+      if (commercialReady && (commercialFamilies.has(focused.section) ||
+          (serviceWorkbenchReady && focused.section === "security"))) {
+        let selection;
+        if (focused.registeredTarget) {
+          const apps = await readRegistryList(path + "/" + encodeURIComponent(project.id) + "/applications");
+          if (revision !== projectRevision || route !== location.hash) return;
+          selection = commercialSelection(focused.registeredTarget, apps);
+          if (!selection) {
+            companyStatus.textContent = "This application or environment is unavailable in the current project.";
+            find("#projects").hidden = true;
+            settleCommercialRestore(false);
+            return;
+          }
+          rememberCommercialRoute(focused);
+          settleCommercialRestore(true);
+        }
+        showServiceView(focused.section, selected, project, selection);
+        companyStatus.textContent = "";
+        find("#projects").hidden = true;
+        return;
+      }
       if (focused.section === "developer") {
         companyStatus.textContent = "";
         find("#projects").hidden = true;
@@ -6929,13 +7103,16 @@ async function showProfile() {
   }
   profile.hidden = false;
   const workspaceLink = find("[data-workspace-link]");
-  const options = new URLSearchParams(location.hash.slice(1));
-  const hash = options.size === 1 ? options.get("return") : null;
-  const origin = companyReturn(hash, true);
-  if (origin && account.organizations.some(organization => organization.id === origin.organization)) {
-    workspaceLink.href = `/mission-control${hash}`;
-    workspaceLink.textContent = "Return to company workspace";
+  function updateWorkspaceLink() {
+    const options = new URLSearchParams(location.hash.slice(1));
+    const hash = options.size === 1 ? options.get("return") : null;
+    const origin = companyReturn(hash, true);
+    const scoped = origin && account.organizations.some(organization => organization.id === origin.organization);
+    workspaceLink.href = scoped ? `/mission-control${hash}` : "/mission-control";
+    workspaceLink.textContent = scoped ? "Return to project workspace" : "Back to Mission Control";
   }
+  updateWorkspaceLink();
+  addEventListener("hashchange", updateWorkspaceLink);
   workspaceLink.hidden = false;
   status.textContent = "";
 }

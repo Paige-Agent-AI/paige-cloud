@@ -106,8 +106,11 @@ if (typeof productionDeployments?.discover === "function") {
         detail: "Find an authorized project and registered environment. Check its service availability before using it." },
       { id: "submit", name: "Submit application source", status: "unavailable", operationIds: ["repository.binding.read"],
         detail: "Read the existing repository binding. Self-service repository activation, source submission, and source admission are unavailable." },
-      { id: "deploy", name: "Build and deploy", status: "unavailable", operationIds: [],
-        detail: "The standard customer interface cannot start a build or promote a release." },
+      { id: "deploy", name: "Build and deploy", status: byId.has("deployment.production.reviews.list") ? "readback" : "unavailable",
+        operationIds: ["deployment.production.reviews.list", "deployment.production.work.read"].filter(id => byId.has(id)),
+        detail: byId.has("deployment.production.reviews.list")
+          ? "GitHub starts production work from the protected release. Read reviewed revisions and their deployment here."
+          : "The standard customer interface cannot start a build or promote a release." },
       { id: "verify", name: "Verify a release", status: verification.length ? "readback" : "unavailable", operationIds: verification,
         detail: verificationDetail || "Release evidence readback is unavailable on this installation." },
       { id: "operate", name: "Operate an environment", status: "readback",
@@ -136,7 +139,7 @@ if (typeof productionDeployments?.discover === "function") {
     pending: [
       ...(!legacyIssuanceAvailable && !renewableAgentsAvailable ? [{ id: "engineering-identity", name: "Qualified Engineering Agent connections" }] : []),
       { id: "repository-activation", name: "Self-service repository activation and source admission" },
-      { id: "deployment-lifecycle", name: "Self-service builds, deployments and deployment recovery" },
+      ...(!byId.has("deployment.production.reviews.list") ? [{ id: "deployment-lifecycle", name: "Self-service builds, deployments and deployment recovery" }] : []),
       { id: "service-entitlements", name: "Entitlement decisions and service activation" }
     ]
   };
