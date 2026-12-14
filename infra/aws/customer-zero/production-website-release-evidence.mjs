@@ -69,8 +69,10 @@ function attested(policy, artifact) {
 // Re-reads the exact completed attempt through the protected App token and
 // returns only the signed upload facts. The caller's policy must already bind
 // the repository, run and admitted artifact digest.
-export function createSignedAttemptVerifier({ openEvidenceReader, clock = Date.now }) {
-  if (typeof openEvidenceReader !== "function") throw new TypeError("Protected release evidence reader required");
+export function createSignedAttemptVerifier({ openEvidenceReader, verifyAttestation, clock = Date.now }) {
+  if ([openEvidenceReader, verifyAttestation].some(port => typeof port !== "function")) {
+    throw new TypeError("Protected release evidence reader and attestation verifier required");
+  }
   return async function verifyAttemptUpload(policy, signal) {
     const site = policy?.artifacts?.site;
     const digestValue = typeof site?.digest === "string" && /^sha256:([a-f0-9]{64})$/.exec(site.digest);
@@ -85,6 +87,9 @@ export function createSignedAttemptVerifier({ openEvidenceReader, clock = Date.n
     if (!read || read.run.path !== policy.workflowPath || signal.aborted || !(Date.parse(policy.validUntil) > clock())) {
       return null;
     }
+    const attestation = await verifyAttestation({ repository: policy.repository, repositoryId: policy.repositoryId,
+      source: policy, artifact, workflowPath: read.run.path, signal });
+    if (attestation?.status !== "verified" || attestation.workflowPath !== policy.workflowPath) return null;
     return attested(policy, artifact);
   };
 }
@@ -93,9 +98,9 @@ export function createSignedAttemptVerifier({ openEvidenceReader, clock = Date.n
 // verifies the same attempt upload GitHub signs. The artifact digest was fixed
 // by independent admission; this read never widens it.
 export function createProductionWebsiteReleaseEvidence({ readPolicyRecord, readInstallation, openEvidenceReader,
-  clock = Date.now }) {
-  if ([readPolicyRecord, readInstallation, openEvidenceReader].some(port => typeof port !== "function")) {
-    throw new TypeError("Authoritative policy, installation and release evidence ports required");
+  verifyAttestation, clock = Date.now }) {
+  if ([readPolicyRecord, readInstallation, openEvidenceReader, verifyAttestation].some(port => typeof port !== "function")) {
+    throw new TypeError("Authoritative policy, installation, release evidence and attestation ports required");
   }
   let cached;
   async function readPolicy(source, artifact, signal) {
@@ -119,6 +124,9 @@ export function createProductionWebsiteReleaseEvidence({ readPolicyRecord, readI
     const request = await openEvidenceReader(preliminary, signal);
     const read = await readAttempt(request, { ...preliminary }, artifact, record.limits.archiveBytes, signal);
     if (!read) return null;
+    const attestation = await verifyAttestation({ repository: preliminary.repository,
+      repositoryId: preliminary.repositoryId, source: preliminary, artifact, workflowPath: read.run.path, signal });
+    if (attestation?.status !== "verified" || attestation.workflowPath !== read.run.path) return null;
 
     const policy = Object.freeze({ ...preliminary, workflowPath: read.run.path });
     cached = Object.freeze({ key: policyKey(policy), policy, attested: attested(policy, artifact) });

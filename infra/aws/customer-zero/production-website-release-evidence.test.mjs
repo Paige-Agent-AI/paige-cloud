@@ -31,7 +31,7 @@ function metadata(overrides = {}) {
 }
 
 function fixture({ policy = record(), runRead = run(), upload = metadata(), installation = "192556814",
-  clock = () => now } = {}) {
+  attestation = ({ workflowPath }) => ({ status: "verified", workflowPath }), clock = () => now } = {}) {
   const reads = [];
   const evidence = createProductionWebsiteReleaseEvidence({
     async readPolicyRecord(actualSource, actualArtifact) {
@@ -54,6 +54,7 @@ function fixture({ policy = record(), runRead = run(), upload = metadata(), inst
       };
     },
     clock,
+    verifyAttestation: attestation,
   });
   return { evidence, reads };
 }
@@ -94,6 +95,14 @@ test("denies a different installation, expired policy, foreign artifact or scope
     .evidence.readPolicy(source, artifact, AbortSignal.timeout(5_000)), null);
   assert.equal(await fixture({ policy: record({ commit: "c".repeat(40) }) })
     .evidence.readPolicy(source, artifact, AbortSignal.timeout(5_000)), null);
+});
+
+test("denies a release whose signed attestation is absent or names another workflow", async () => {
+  for (const attestation of [() => null, () => ({ status: "verified", workflowPath: "elsewhere" }),
+    () => ({ status: "unavailable" })]) {
+    const { evidence } = fixture({ attestation });
+    assert.equal(await evidence.readPolicy(source, artifact, AbortSignal.timeout(5_000)), null);
+  }
 });
 
 test("withholds the upload attestation when no policy was read or a different policy is supplied", async () => {

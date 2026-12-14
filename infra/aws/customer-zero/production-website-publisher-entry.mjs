@@ -6,6 +6,7 @@ import { ExecuteStatementCommand, RDSDataClient } from "@aws-sdk/client-rds-data
 import { createManagedGitHubReleaseApp } from "../../../owner-view/aws-accounts/github-release-evidence-aws.mjs";
 import { createProductionWebsiteAwsPorts } from "./production-website-aws.mjs";
 import { createProductionWebsiteReleaseEvidence } from "./production-website-release-evidence.mjs";
+import { createManagedGitHubAttestationVerifier } from "./production-website-attestation-aws.mjs";
 import { createProductionWebsitePublisherRuntime } from "./production-website-publisher-runtime.mjs";
 
 const region = "us-east-2";
@@ -60,7 +61,8 @@ export async function handler(event, context) {
     const releaseEvidence = Object.freeze({ ...managedReleaseEvidence,
       ...createProductionWebsiteReleaseEvidence({ readPolicyRecord,
         readInstallation: managedReleaseEvidence.readInstallation,
-        openEvidenceReader: managedReleaseEvidence.openEvidenceReader }) });
+        openEvidenceReader: managedReleaseEvidence.openEvidenceReader,
+        verifyAttestation: createManagedGitHubAttestationVerifier() }) });
 
     worker ??= createProductionWebsitePublisherRuntime(
       { functionArn: `arn:aws:lambda:${region}:${account}:function:paige-cloud-production-website-publisher:${version}`,

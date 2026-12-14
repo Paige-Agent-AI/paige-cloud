@@ -1,0 +1,14 @@
+{
+  "name": "paige-cloud-production-website-publisher",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "dependencies": {
+    "@sigstore/bundle": "5.0.1",
+    "@sigstore/verify": "4.1.5",
+    "snappyjs": "0.7.0",
+    "yauzl": "3.4.0"
+  }
+}
