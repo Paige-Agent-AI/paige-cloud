@@ -1494,11 +1494,11 @@ function readCompanyRoute(hash) {
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
-const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "domains", "infrastructure", "configuration", "observability"];
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "domains", "infrastructure", "configuration", "observability", "security", "overview", ...commercialFamilies.keys()];
 
 function companyReturn(hash, allowDeveloper = false) {
   const scope = typeof hash === "string" && readCompanyRoute(hash);
-  if (!scope || !(Object.hasOwn(companySections, scope.section) || scope.section === "preview-setup" ||
+  if (!scope || !(Object.hasOwn(companySections, scope.section) || scope.section === "preview-setup" || commercialFamilies.has(scope.section) ||
       (!["organization", "account", "projects"].includes(scope.section) && missionCatalog.some(group => group.some(([route]) => route === scope.section))))) return null;
   const query = scope.registeredTarget;
   if (query && allowDeveloper && scope.section === "developer") {
@@ -1522,9 +1522,11 @@ function projectWorkspaceRoute() {
     ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
     : ["repositories", "deployments", "infrastructure"];
   if (configurationWorkbenchReady) scopedSections.push("configuration");
-  if (serviceWorkbenchReady) scopedSections.push("observability", "domains");
+  if (serviceWorkbenchReady) scopedSections.push("observability", "domains", "security");
   if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
-  if (!recognized || (registeredTarget && !scopedSections.includes(section))) return null;
+  if (commercialReady) scopedSections.push("overview", ...commercialFamilies.keys());
+  if (!recognized || (registeredTarget && (!scopedSections.includes(section) ||
+      (commercialReady && !companyReturn(location.hash, true))))) return null;
   return scope;
 }
 
