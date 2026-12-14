@@ -1,6 +1,18 @@
 # Independent reviewer commissioning - preparation only
 
-**Status:** PREPARED. No IAM role, workflow or route exists in AWS. This directory contains the exact contract derived from the recovered receiver source (`github-production-review-receiver.mjs`, sha256 prefix `e5b7a391`) and the Owner's recorded supported commissioning path (ANT-169, 2026-12-14 03:18 UTC).
+**Status:** COMMISSIONED (Dec 14, 2026) - roles and protected environments created under the Owner decision recorded in ANT-183. The review route and receiver are still not mounted, so no review can yet be delivered.
+
+## Commissioned resources
+
+| Resource | Value |
+|---|---|
+| IAM role `paige-cloud-reviewer-coder` | `AROA5KD33UEOSMX4IBDG5` |
+| IAM role `paige-cloud-reviewer-ria` | `AROA5KD33UEO4J2CZIXKF` |
+| Policy on both roles | `execute-api:Invoke` only on `arn:aws:execute-api:us-east-2:915087794461:lvil8bz0xh/$default/POST/v1/github-production-review` |
+| GitHub environment `reviewer-coder` | Required reviewer `mrmogulmaker-bot`, prevent self review, main branch only |
+| GitHub environment `reviewer-ria` | Required reviewer `mrmogulmaker-bot`, prevent self review, main branch only |
+| Repository variable `PAIGE_ACCOUNTS_API_ID` | `lvil8bz0xh` |
+| Workflow templates | Merged to main via PR #151 (`8113e1e2`) |
 
 ## Verified prerequisites in AWS (us-east-2, account 915087794461)
 
