@@ -1,0 +1,74 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private source-first PostgreSQL primary for original PAIGE Cloud runtime services
+
+Parameters:
+  PrivateDatabaseSubnetGroup:
+    Type: String
+    Description: Existing Cloud-owned database subnet group spanning at least two availability zones.
+  DataApiDatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Existing Cloud-owned database security group with zero ingress.
+  OperatingMode:
+    Type: String
+    Default: bootstrap
+    AllowedValues: [bootstrap, serving]
+    Description: Bootstrap can auto-pause. Serving keeps capacity warm for synchronous Cloud operations.
+  FinancialAdmissionReference:
+    Type: String
+    MinLength: 1
+    MaxLength: 128
+    AllowedPattern: '[A-Za-z0-9][A-Za-z0-9._:/-]*'
+    Description: Existing workload-specific financial admission record for this primary.
+
+Conditions:
+  Serving: !Equals [!Ref OperatingMode, serving]
+
+Resources:
+  RuntimePrimary:
+    Type: AWS::RDS::DBCluster
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: aurora-postgresql
+      EngineMode: provisioned
+      EngineVersion: '16.14'
+      # The existing Accounts bootstrap and its CONNECT grant use this name.
+      DatabaseName: paige_cloud
+      DBSubnetGroupName: !Ref PrivateDatabaseSubnetGroup
+      VpcSecurityGroupIds: [!Ref DataApiDatabaseSecurityGroup]
+      EnableHttpEndpoint: true
+      StorageEncrypted: true
+      ManageMasterUserPassword: true
+      MasterUsername: runtimebootstrap
+      BackupRetentionPeriod: 7
+      CopyTagsToSnapshot: true
+      DeletionProtection: !If [Serving, true, false]
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: !If [Serving, 0.5, 0]
+        MaxCapacity: 1
+        SecondsUntilAutoPause: !If [Serving, !Ref 'AWS::NoValue', 300]
+      Tags:
+        - Key: Workload
+          Value: paige-cloud-native-runtime
+        - Key: FinancialAdmission
+          Value: !Ref FinancialAdmissionReference
+
+  RuntimeWriter:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBClusterIdentifier: !Ref RuntimePrimary
+      DBInstanceClass: db.serverless
+      Engine: aurora-postgresql
+      PubliclyAccessible: false
+      Tags:
+        - Key: Workload
+          Value: paige-cloud-native-runtime
+        - Key: FinancialAdmission
+          Value: !Ref FinancialAdmissionReference
+
+Outputs:
+  ClusterArn:
+    Description: Target for original SQL installation and runtime-scoped Data API grants.
+    Value: !GetAtt RuntimePrimary.DBClusterArn
+  DatabaseName:
+    Value: paige_cloud

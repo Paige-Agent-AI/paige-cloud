@@ -103,6 +103,25 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
+  EngineeringAgentsEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  EngineeringAgentConnectionsEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable the scoped owner connection directory and revocation.
+  EngineeringAgentRenewalEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable renewal only after the durable connection schema and authoritative admission qualify.
+  SourcePreparationWorkerVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-9][0-9]*)'
+    Description: Published version of the separately qualified source preparation worker.
   ReleaseInventoryEnabled:
     Type: String
     Default: 'false'
@@ -194,6 +213,16 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref PrivatePreviewGrants, '']]
         AssertDescription: Private Preview requires explicitly approved account grants.
+  ConnectionsRequireEngineeringAgents:
+    RuleCondition: !Equals [!Ref EngineeringAgentConnectionsEnabled, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EngineeringAgentsEnabled, 'true']
+        AssertDescription: Renewable connection management requires the existing scoped Engineering Agent runtime.
+  RenewalRequiresEngineeringAgents:
+    RuleCondition: !Equals [!Ref EngineeringAgentRenewalEnabled, 'true']
+    Assertions:
+      - Assert: !Equals [!Ref EngineeringAgentConnectionsEnabled, 'true']
+        AssertDescription: Renewable credentials require an active owner directory for inspection and revocation.
   SesDeliveryRequiresReceipts:
     RuleCondition: !Not [!Equals [!Ref VerifiedEmailSenderDomain, '']]
     Assertions:
@@ -262,6 +291,7 @@ Conditions:
   EnableAuthenticatorMfa: !Equals [!Ref AuthenticatorMfaMode, OPTIONAL]
   PublishEvaluatorRoutes: !Equals [!Ref EvaluatorApiEnabled, 'true']
   EnableInspection: !Not [!Equals [!Ref InspectionAliasArn, '']]
+  EnableSourcePreparation: !Not [!Equals [!Ref SourcePreparationWorkerVersion, '']]
   EnableReleaseInventory: !And [!Condition EnableInspection, !Equals [!Ref ReleaseInventoryEnabled, 'true']]
   EnableProductionGitHubConnection: !And
     - !Equals [!Ref AWS::Region, us-east-2]
@@ -451,6 +481,13 @@ Resources:
           CLOUD_DB_CLUSTER_ARN: !GetAtt AccountDatabase.DBClusterArn
           CLOUD_DB_RUNTIME_SECRET_ARN: !Ref RuntimeLogin
           CLOUD_DB_NAME: paige_cloud
+          CLOUD_ENGINEERING_AGENTS_ENABLED: !Ref EngineeringAgentsEnabled
+          CLOUD_ENGINEERING_AGENT_CONNECTIONS_ENABLED: !Ref EngineeringAgentConnectionsEnabled
+          CLOUD_ENGINEERING_AGENT_RENEWAL_ENABLED: !Ref EngineeringAgentRenewalEnabled
+          CLOUD_SOURCE_PREPARATION_FUNCTION_ARN: !If
+            - EnableSourcePreparation
+            - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-source-preparation:${SourcePreparationWorkerVersion}'
+            - !Ref AWS::NoValue
           CLOUD_INSPECTION_SCOPE: !Ref InspectionScope
           CLOUD_INSPECTION_ALIAS: !Ref InspectionAliasArn
           CLOUD_INSPECTION_RECOVERY_POINT: !Ref InspectionRecoveryPoint
@@ -553,6 +590,12 @@ Resources:
                 - Effect: Allow
                   Action: lambda:InvokeFunction
                   Resource: !Ref InspectionAliasArn
+                - !Ref AWS::NoValue
+              - !If
+                - EnableSourcePreparation
+                - Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-source-preparation:${SourcePreparationWorkerVersion}'
                 - !Ref AWS::NoValue
               - !If
                 - EnableReleaseInventory

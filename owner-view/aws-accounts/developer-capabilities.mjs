@@ -12,6 +12,9 @@ export function developerCapabilities(observation, productionDeployments, detect
       access: "Active project grant" },
     { id: "repository.binding.read", name: "Read the repository binding", method: "GET", path: environment + "/repository-binding",
       access: "Active project grant for the registered environment" },
+    { id: "services.catalog.read", name: "Read the scoped service catalog", method: "GET", path: environment + "/services",
+      access: engineeringAgentsAvailable ? "Active project grant or current credential for this exact environment"
+        : "Active project grant for the registered environment" },
     { id: "configuration.read", name: "Read saved configuration", method: "GET", path: environment + "/configuration",
       access: "Active project grant for the registered environment" }
   ];

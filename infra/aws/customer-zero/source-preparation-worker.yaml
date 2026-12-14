@@ -1,0 +1,184 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private, versioned PAIGE Cloud protected source preparation
+
+Parameters:
+  AccountsStackName:
+    Type: String
+    AllowedPattern: '[A-Za-z][A-Za-z0-9-]{0,39}'
+  WorkerArtifactBucket:
+    Type: String
+  WorkerArtifactKey:
+    Type: String
+  WorkerArtifactVersion:
+    Type: String
+    MinLength: 1
+    AllowedPattern: '(?!null$).+'
+  WorkerArtifactSha256:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9+/]{43}='
+  WorkerConfigurationRevision:
+    Type: String
+    AllowedPattern: '[a-f0-9]{64}'
+    Description: Digest of the reviewed worker configuration for this immutable version.
+  PreparationClusterArn:
+    Type: String
+    AllowedPattern: 'arn:aws(?:-[a-z0-9-]+)?:rds:[a-z0-9-]+:[0-9]{12}:cluster:[A-Za-z0-9-]+'
+  PreparationReaderSecretArn:
+    Type: String
+    AllowedPattern: 'arn:aws(?:-[a-z0-9-]+)?:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+'
+    Description: Dedicated function-only PostgreSQL login for the source binding reader.
+  PreparationDatabase:
+    Type: String
+    Default: paige_cloud
+    AllowedPattern: '[a-z][a-z0-9_]{0,62}'
+  ProtectedEvidenceVersionArn:
+    Type: String
+    AllowedPattern: 'arn:aws(?:-[a-z0-9-]+)?:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]{1,64}:[1-9][0-9]*'
+  ProtectedArchiveBucket:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  ProtectedArchivePrefix:
+    Type: String
+    AllowedPattern: '(?:[A-Za-z0-9_-]+/)+'
+  ProtectedArchiveOwner:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+
+  PriorPreparationClusterArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '|arn:aws(?:-[a-z0-9-]+)?:rds:[a-z0-9-]+:[0-9]{12}:cluster:[A-Za-z0-9-]+'
+  PriorPreparationReaderSecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '|arn:aws(?:-[a-z0-9-]+)?:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+'
+  PriorProtectedEvidenceVersionArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '|arn:aws(?:-[a-z0-9-]+)?:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]{1,64}:[1-9][0-9]*'
+  PriorProtectedArchiveBucket:
+    Type: String
+    Default: ''
+    AllowedPattern: '|[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  PriorProtectedArchivePrefix:
+    Type: String
+    Default: ''
+    AllowedPattern: '|(?:[A-Za-z0-9_-]+/)+'
+
+Rules:
+  PriorArchiveScopeIsComplete:
+    Assertions:
+      - Assert: !Or
+          - !And [!Equals [!Ref PriorProtectedArchiveBucket, ''], !Equals [!Ref PriorProtectedArchivePrefix, '']]
+          - !And [!Not [!Equals [!Ref PriorProtectedArchiveBucket, '']], !Not [!Equals [!Ref PriorProtectedArchivePrefix, '']]]
+        AssertDescription: Preserve both the prior archive bucket and prefix during rollout.
+
+Conditions:
+  KeepPriorCluster: !Not [!Equals [!Ref PriorPreparationClusterArn, '']]
+  KeepPriorReaderSecret: !Not [!Equals [!Ref PriorPreparationReaderSecretArn, '']]
+  KeepPriorEvidenceVersion: !Not [!Equals [!Ref PriorProtectedEvidenceVersionArn, '']]
+  KeepPriorArchive: !Not [!Equals [!Ref PriorProtectedArchiveBucket, '']]
+
+Resources:
+  SourcePreparationLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AccountsStackName}-source-preparation'
+      RetentionInDays: 14
+  SourcePreparationExecution:
+    Type: AWS::IAM::Role
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: source-preparation-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: logs:CreateLogStream
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AccountsStackName}-source-preparation:log-stream:*'
+              - Effect: Allow
+                Action: logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AccountsStackName}-source-preparation:log-stream:*'
+              - Effect: Allow
+                Action: rds-data:ExecuteStatement
+                Resource: !Ref PreparationClusterArn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref PreparationReaderSecretArn
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Ref ProtectedEvidenceVersionArn
+              - Effect: Allow
+                Action: s3:GetObjectVersion
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ProtectedArchiveBucket}/${ProtectedArchivePrefix}*'
+              - !If
+                - KeepPriorCluster
+                - Effect: Allow
+                  Action: rds-data:ExecuteStatement
+                  Resource: !Ref PriorPreparationClusterArn
+                - !Ref AWS::NoValue
+              - !If
+                - KeepPriorReaderSecret
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref PriorPreparationReaderSecretArn
+                - !Ref AWS::NoValue
+              - !If
+                - KeepPriorEvidenceVersion
+                - Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource: !Ref PriorProtectedEvidenceVersionArn
+                - !Ref AWS::NoValue
+              - !If
+                - KeepPriorArchive
+                - Effect: Allow
+                  Action: s3:GetObjectVersion
+                  Resource: !Sub 'arn:${AWS::Partition}:s3:::${PriorProtectedArchiveBucket}/${PriorProtectedArchivePrefix}*'
+                - !Ref AWS::NoValue
+  SourcePreparationWorker:
+    Type: AWS::Lambda::Function
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    DependsOn: SourcePreparationLogs
+    Properties:
+      FunctionName: !Sub '${AccountsStackName}-source-preparation'
+      Role: !GetAtt SourcePreparationExecution.Arn
+      Runtime: nodejs24.x
+      Handler: index.handler
+      MemorySize: 256
+      Timeout: 5
+      Code:
+        S3Bucket: !Ref WorkerArtifactBucket
+        S3Key: !Ref WorkerArtifactKey
+        S3ObjectVersion: !Ref WorkerArtifactVersion
+      Environment:
+        Variables:
+          SOURCE_PREPARATION_DB_CLUSTER_ARN: !Ref PreparationClusterArn
+          SOURCE_PREPARATION_DB_SECRET_ARN: !Ref PreparationReaderSecretArn
+          SOURCE_PREPARATION_DB_NAME: !Ref PreparationDatabase
+          SOURCE_PREPARATION_EVIDENCE_ARN: !Ref ProtectedEvidenceVersionArn
+          SOURCE_PREPARATION_ARCHIVE_BUCKET: !Ref ProtectedArchiveBucket
+          SOURCE_PREPARATION_ARCHIVE_PREFIX: !Ref ProtectedArchivePrefix
+          SOURCE_PREPARATION_ARCHIVE_OWNER: !Ref ProtectedArchiveOwner
+  SourcePreparationVersion:
+    Type: AWS::Lambda::Version
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      FunctionName: !Ref SourcePreparationWorker
+      CodeSha256: !Ref WorkerArtifactSha256
+      Description: !Join [' ', ['Protected source preparation', !Ref WorkerConfigurationRevision]]
+
+Outputs:
+  WorkerVersion:
+    Description: Numeric version for the existing Accounts source preparation parameter
+    Value: !GetAtt SourcePreparationVersion.Version

@@ -26,6 +26,8 @@ jobs:
     if: github.repository_id == '1465755482' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      pages_export_sha256: ${{ steps.pages-export.outputs.sha256 }}
     env:
       APP_REPO: Paige-Agent-AI/Paige-Agent-AI
       IMAGE_REPO: ghcr.io/paige-agent-ai/paige-agent-ai-pr-preview
@@ -82,6 +84,7 @@ jobs:
           path: ${{ runner.temp }}/paige-pr-preview.json
           if-no-files-found: error
       - name: Export verified static preview assets
+        id: pages-export
         if: vars.PAIGE_PREVIEW_PUBLISH_PROVIDER == 'cloudflare-pages'
         run: |
           set -euo pipefail
@@ -94,6 +97,9 @@ jobs:
             echo "The static preview contains a symbolic link or special filesystem entry." >&2
             exit 1
           fi
+          sha256="$(node scripts/prepare-pages-preview.mjs hash "$RUNNER_TEMP/paige-preview-assets")"
+          [[ "$sha256" =~ ^[a-f0-9]{64}$ ]]
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
       - name: Retain the static preview assets
         if: vars.PAIGE_PREVIEW_PUBLISH_PROVIDER == 'cloudflare-pages'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -150,6 +156,7 @@ jobs:
       PAIGE_PREVIEW_PAGES_PROJECT: ${{ vars.PAIGE_PREVIEW_PAGES_PROJECT }}
       PAIGE_PREVIEW_PULL_REQUEST: ${{ inputs.pull_request }}
       PAIGE_PREVIEW_HEAD: ${{ inputs.head_sha }}
+      PAIGE_PREVIEW_EXPORT_SHA256: ${{ needs.build.outputs.pages_export_sha256 }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -161,12 +168,17 @@ jobs:
       - name: Validate exact source and static-only contents
         run: |
           set -euo pipefail
-          node scripts/prepare-pages-preview.mjs "$RUNNER_TEMP/paige-preview-assets"
+          nonce="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
+          echo "::add-mask::$nonce"
+          sha256="$(PAIGE_PREVIEW_SCOPE_NONCE="$nonce" node scripts/prepare-pages-preview.mjs stage "$RUNNER_TEMP/paige-preview-assets")"
+          [[ "$sha256" =~ ^[a-f0-9]{64}$ ]]
+          echo "PAIGE_PREVIEW_SCOPE_NONCE=$nonce" >> "$GITHUB_ENV"
+          echo "PAIGE_PREVIEW_STAGED_SHA256=$sha256" >> "$GITHUB_ENV"
       - name: Install the pinned Pages uploader
         run: |
           npm install --prefix "$RUNNER_TEMP/paige-preview-tools" --ignore-scripts --no-save --no-audit --no-fund wrangler@4.166.0
       - name: Recheck the open PR head before publishing
-        run: node scripts/verify-pages-preview.mjs before
+        run: node scripts/verify-pages-preview.mjs before "$RUNNER_TEMP/paige-preview-assets"
       - name: Publish to the isolated Pages project
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.PAIGE_PREVIEW_CLOUDFLARE_ACCOUNT_ID }}
@@ -181,4 +193,4 @@ jobs:
       - name: Verify the live preview and record its URL
         run: |
           set -euo pipefail
-          node scripts/verify-pages-preview.mjs live | tee -a "$GITHUB_STEP_SUMMARY"
+          node scripts/verify-pages-preview.mjs live "$RUNNER_TEMP/paige-preview-assets" | tee -a "$GITHUB_STEP_SUMMARY"

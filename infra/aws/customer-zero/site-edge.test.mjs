@@ -171,6 +171,13 @@ test("private Preview is opt-in and routes only the exact authenticated surface"
   assert.equal(request(enabled, ip, path, "POST", "a.b.c").uri, path);
   assert.equal(request(enabled, ip, path + "/content", "GET", "a.b.c").uri, path + "/content");
   assert.equal(request(enabled, ip, path + "/content", "POST", "a.b.c").statusCode, 404);
+  const check = path + "/check";
+  assert.equal(request(handler("route-governed"), ip, check, "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(enabled, ip, check).statusCode, 401);
+  assert.equal(request(enabled, ip, check, "GET", "a.b.c").uri, check);
+  assert.equal(request(enabled, ip, check, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(enabled, ip, check, "HEAD", "a.b.c").statusCode, 404);
+  assert.equal(request(enabled, ip, check, "GET", undefined, "paigecloud.tech", {}, {"x-paige-preview-assertion": {value: "assertion"}}).statusCode, 401);
   assert.equal(request(enabled, ip, path.replace("/environments/preview/", "/environments/production/"), "GET", "a.b.c").statusCode, 404);
   const contentPolicy = template.split("  PrivatePreviewSecurity:\n")[1].split("\n  Edge:")[0];
   assert.match(contentPolicy, /sandbox allow-scripts; default-src 'none'/);
@@ -328,4 +335,113 @@ test("developer discovery uses the protected account origin in route-governed mo
   assert.equal(request(governed, externalIps[0], path, "GET", "a.b.c").uri, path);
   assert.equal(request(governed, externalIps[0], path, "POST", "a.b.c").statusCode, 404);
   assert.equal(request(handler("marketing-public"), externalIps[0], path, "GET", "a.b.c").statusCode, 403);
+});
+
+test("source admission preparation admits only the exact signed-in preparation route", () => {
+  const route = registry + "/platform/applications/independent/environments/development/source-admission/prepare";
+  const governed = handler("route-governed");
+  const ip = externalIps[0];
+  assert.equal(request(governed, ip, route, "POST").statusCode, 401);
+  assert.equal(request(governed, ip, route, "POST", "a.b.c").uri, route);
+  assert.equal(request(governed, ip, route, "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(governed, ip, route + "/revisions/1", "POST", "a.b.c").statusCode, 404);
+  const headers = { "x-paige-engineering-agent": { value: "read-only-fixture" } };
+  assert.equal(request(governed, ip, route, "POST", null, "paigecloud.tech", {}, headers).statusCode, 401);
+  assert.equal(request(handler("marketing-public"), ip, route, "POST", "a.b.c").statusCode, 403);
+});
+
+test("environment service catalog stays behind account ingress", () => {
+  const route = registry + "/platform/applications/independent/environments/development/services";
+  const governed = handler("route-governed");
+  const ip = externalIps[0];
+  assert.equal(request(governed, ip, route).statusCode, 401);
+  assert.equal(request(governed, ip, route, "GET", "a.b.c").uri, route);
+  assert.equal(request(governed, ip, route + "/revisions/1", "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(governed, ip, registry + "/platform/services", "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(governed, ip, route, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(handler("marketing-public"), ip, route, "GET", "a.b.c").statusCode, 403);
+});
+
+test("Engineering Agent ingress admits credentials only for a scoped catalog read", () => {
+  const base = registry + "/platform/applications/independent/environments/development";
+  const site = handler("route-governed");
+  const ip = externalIps[0];
+  const headers = { "x-paige-engineering-agent": { value: "credential-only-for-origin" } };
+  const agent = (path, method = "GET") => request(site, ip, base + path, method, null, "paigecloud.tech", {}, headers);
+  assert.equal(agent("/services").uri, base + "/services");
+  assert.equal(agent("/services", "POST").statusCode, 404);
+  assert.equal(agent("/repository-binding").statusCode, 401);
+  assert.equal(agent("/engineering-agents", "POST").statusCode, 401);
+  assert.equal(request(site, ip, base + "/engineering-agents", "POST", "a.b.c").uri, base + "/engineering-agents");
+  const grant = base + "/engineering-agents/00000000-0000-4000-8000-000000000002";
+  assert.equal(request(site, ip, grant, "DELETE", "a.b.c").uri, grant);
+});
+
+test("renewal ingress opens only the exact owner and Agent operations when enabled", () => {
+  const url = registry + "/platform/applications/independent/environments/development/engineering-agent-connections";
+  const connection = url + "/00000000-0000-4000-8000-000000000002";
+  const token = connection + "/token";
+  const denied = connectionHandler("route-governed");
+  const open = connectionHandler("route-governed", "true", "test-certificate");
+  const viewer = externalIps[0];
+  assert.equal(request(denied, viewer, url, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(denied, viewer, token, "POST").statusCode, 404);
+  assert.equal(request(open, viewer, url, "POST").statusCode, 401);
+  assert.equal(request(open, viewer, url, "POST", "a.b.c").uri, url);
+  assert.equal(request(open, viewer, url, "GET").statusCode, 401);
+  assert.equal(request(open, viewer, url, "GET", "a.b.c").uri, url);
+  assert.equal(request(open, viewer, connection, "DELETE").statusCode, 401);
+  assert.equal(request(open, viewer, connection, "DELETE", "a.b.c").uri, connection);
+  assert.equal(request(open, viewer, token, "POST").uri, token);
+  const paused = connectionHandler("route-governed", "false", "", "true");
+  assert.equal(request(paused, viewer, url, "GET", "a.b.c").uri, url);
+  assert.equal(request(paused, viewer, connection, "DELETE", "a.b.c").uri, connection);
+  assert.equal(request(paused, viewer, url, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(paused, viewer, token, "POST").statusCode, 404);
+  assert.equal(request(open, viewer, token, "POST", "a.b.c").statusCode, 401);
+  for (const name of ["origin", "x-paige-engineering-agent", "x-paige-preview-assertion"]) {
+    assert.equal(request(open, viewer, token, "POST", undefined, "paigecloud.tech", {},
+      { [name]: { value: "synthetic-mixed-credential" } }).statusCode, 401);
+  }
+  for (const [path, method] of [[url, "PUT"], [connection, "GET"], [connection, "POST"], [token, "DELETE"], [token + "/nested", "POST"],
+    [url + "/" + "-".repeat(36) + "/token", "POST"]]) {
+    assert.equal(request(open, viewer, path, method).statusCode, 404);
+  }
+  assert.equal(request(connectionHandler("marketing-public", "true"), viewer, token, "POST").statusCode, 403);
+  assert.equal(request(open, viewer, token, "POST", undefined, "alternate.example").statusCode, 403);
+  const rejected = request(denied, viewer, token, "POST");
+  assert.equal(rejected.headers["cache-control"].value, "no-store");
+  assert.equal(request(open, viewer, token, "POST").headers["x-paige-viewer-ip"].value, viewer);
+  assert.equal(request(handler("route-governed"), viewer, token, "POST").statusCode, 404);
+});
+
+function connectionHandler(mode, enabled = "false", certificate = "", management = enabled) {
+  const functionCode = connectionCode.replaceAll("${EvaluatorIp}", evaluatorIp)
+    .replaceAll("${SiteAccessMode}", mode)
+    .replaceAll("${PublicCertificateArn}", certificate)
+    .replaceAll("${EngineeringAgentRenewalEnabled}", enabled)
+    .replaceAll("${EngineeringAgentConnectionsEnabled}", management);
+  return runInNewContext(functionCode + "\nhandler");
+}
+
+test("connection ingress uses the uncached protected Accounts origin and is off by default", () => {
+  const accounts = readFileSync(new URL("accounts.yaml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  for (const source of [template, accounts]) {
+    assert.match(source, /EngineeringAgentRenewalEnabled:\n    Type: String\n    Default: 'false'/);
+  }
+  assert.match(accounts, /CLOUD_ENGINEERING_AGENT_RENEWAL_ENABLED: !Ref EngineeringAgentRenewalEnabled/);
+  assert.match(accounts, /ConnectionsRequireEngineeringAgents:[\s\S]*?Assert: !Equals \[!Ref EngineeringAgentsEnabled, 'true'\]/);
+  assert.match(accounts, /RenewalRequiresEngineeringAgents:[\s\S]*?Assert: !Equals \[!Ref EngineeringAgentConnectionsEnabled, 'true'\]/);
+  const path = "PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/*/engineering-agent-connections*";
+  const specific = template.indexOf(path);
+  const fallback = template.indexOf("PathPattern: /api/cloud/v1/*");
+  assert.ok(specific >= 0 && specific < fallback);
+  const behavior = template.slice(specific, fallback);
+  assert.match(behavior, /TargetOriginId: accounts/);
+  assert.match(behavior, /ViewerProtocolPolicy: https-only/);
+  assert.match(behavior, /CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad/);
+  assert.match(behavior, /OriginRequestPolicyId: !Ref EngineeringAgentConnectionRequestPolicy/);
+  const policy = template.split("  EngineeringAgentConnectionRequestPolicy:\n")[1].split("  PreviewReleaseRequestPolicy:")[0];
+  assert.match(policy, /QueryStringBehavior: whitelist\n\s+QueryStrings: \[after\]/);
+  assert.match(behavior, /FunctionARN: !GetAtt EngineeringAgentConnectionAccess.FunctionARN/);
 });

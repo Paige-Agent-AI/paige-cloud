@@ -3,8 +3,6 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { BeginTransactionCommand, CommitTransactionCommand, ExecuteStatementCommand, RDSDataClient, RollbackTransactionCommand } from "@aws-sdk/client-rds-data";
-import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 
 function migrationParts(raw) {
   const migration = raw.trim().match(/^BEGIN;([\s\S]+)COMMIT;$/)?.[1];
@@ -56,7 +54,93 @@ async function applyAdditiveMigration(version, raw, execute) {
   return true;
 }
 
-async function bootstrap(previewOnly) {
+export async function applySourceAdmissionMigrations({ admission, bindingRead, preparationReader }, execute) {
+  const admissionApplied = await applyAdditiveMigration("013", admission, execute);
+  const bindingReadApplied = await applyAdditiveMigration("015", bindingRead, execute);
+  const preparationReaderApplied = await applyAdditiveMigration("020", preparationReader, execute);
+  return admissionApplied || bindingReadApplied || preparationReaderApplied;
+}
+
+const bindingTransitionTable = "cloud_accounts.repository_binding_operations";
+const bindingTransitionWriter = "cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)";
+const bindingTransitionAbsent = `to_regclass('${bindingTransitionTable}') IS NULL
+      AND to_regprocedure('${bindingTransitionWriter}') IS NULL`;
+const bindingTransitionPresent = `EXISTS (SELECT 1 FROM pg_catalog.pg_class
+        WHERE oid = to_regclass('${bindingTransitionTable}') AND relkind = 'r')
+      AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('${bindingTransitionWriter}') AND prokind = 'f' AND NOT prosecdef)`;
+
+function bindingTransitionDenied(role) {
+  return `NOT has_table_privilege(${role}, to_regclass('${bindingTransitionTable}'), 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+      AND NOT has_function_privilege(${role}, to_regprocedure('${bindingTransitionWriter}'), 'EXECUTE')`;
+}
+
+export async function verifyAgentBindingTransitionBaseline(raw, execute) {
+  const checksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = '011'");
+  if (checksum !== undefined && checksum !== migrationParts(raw).hash) {
+    throw new Error("Repository binding migration differs from reviewed source");
+  }
+  const expected = checksum === undefined
+    ? bindingTransitionAbsent
+    : `${bindingTransitionPresent} AND ${bindingTransitionDenied("'paige_cloud_app'")}`;
+  const matches = await execute(`SELECT (${expected})::text`);
+  if (matches !== "true") throw new Error("Repository binding catalog differs from its migration receipt");
+  return checksum !== undefined;
+}
+
+const renewalPrivileges = `
+      AND NOT EXISTS (
+        SELECT 1 FROM unnest(ARRAY[
+          'cloud_accounts.engineering_agent_connections', 'cloud_accounts.engineering_agent_doctrine',
+          'cloud_accounts.engineering_agent_admissions', 'cloud_accounts.engineering_agent_assertions'
+        ]) AS protected_relation(name)
+        WHERE has_table_privilege(current_user, to_regclass(protected_relation.name),
+          'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') IS DISTINCT FROM false
+          OR has_any_column_privilege(current_user, to_regclass(protected_relation.name),
+            'SELECT, INSERT, UPDATE, REFERENCES') IS DISTINCT FROM false
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM unnest(ARRAY[
+          'cloud_accounts.list_engineering_agent_connections(uuid, uuid, text, text, text, uuid)',
+          'cloud_accounts.accept_engineering_agent_connection(uuid, uuid, text, text, text, uuid, text)',
+          'cloud_accounts.revoke_engineering_agent_connection(uuid, uuid, text, text, text, uuid)',
+          'cloud_accounts.read_engineering_agent_connection_key(uuid, text, text, text, uuid)',
+          'cloud_accounts.renew_engineering_agent(uuid, text, text, text, uuid, text, uuid, timestamptz, uuid, text)'
+        ]) AS runtime_function(signature)
+        WHERE has_function_privilege(current_user, to_regprocedure(runtime_function.signature), 'EXECUTE')
+          IS DISTINCT FROM true
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM unnest(ARRAY[
+          'cloud_accounts.project_engineering_agent_doctrine(bigint, text)',
+          'cloud_accounts.project_engineering_agent_admission(uuid, bigint, bigint, text, uuid, timestamptz)',
+          'cloud_accounts.project_scoped_engineering_agent_admission(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)',
+          'cloud_accounts.has_engineering_agent_admission_receipt(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)'
+        ]) AS evidence_function(signature)
+        WHERE has_function_privilege(current_user, to_regprocedure(evidence_function.signature), 'EXECUTE')
+          IS DISTINCT FROM false
+      )`;
+
+export async function applyAgentRenewalMigration(grants, renewal, directory, scopedAdmission, admissionReceipt, execute) {
+  const grantsChecksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = '014'");
+  if (grantsChecksum !== migrationParts(grants).hash) {
+    throw new Error("Engineering Agent grants baseline differs from reviewed source");
+  }
+  const applied = await applyAdditiveMigration("016", renewal, execute);
+  const directoryApplied = await applyAdditiveMigration("017", directory, execute);
+  const scopedAdmissionApplied = await applyAdditiveMigration("018", scopedAdmission, execute);
+  const admissionReceiptApplied = await applyAdditiveMigration("019", admissionReceipt, execute);
+  const privilegeCheck = renewalPrivileges.replaceAll("current_user", "'paige_cloud_app'::name");
+  const matches = await execute(`SELECT (true ${privilegeCheck})::text`);
+  if (matches !== "true") throw new Error("Engineering Agent renewal privileges differ from reviewed source");
+  return applied || directoryApplied || scopedAdmissionApplied || admissionReceiptApplied;
+}
+
+async function bootstrap(mode) {
+  const previewOnly = mode === "--private-preview-only";
+  const engineeringAgentOnly = mode === "--engineering-agent-only";
+  const renewalOnly = mode === "--engineering-agent-renewal-only";
+  const verifiesAgentGrants = engineeringAgentOnly || renewalOnly;
   const {
     CLOUD_DB_CLUSTER_ARN: resourceArn, CLOUD_DB_ADMIN_SECRET_ARN: secretArn,
     CLOUD_DB_RUNTIME_SECRET_ARN: runtimeSecretArn
@@ -85,6 +169,8 @@ async function bootstrap(previewOnly) {
     ["009", accountEmailProviderWindow], ["010", repositoryBinding]
   ];
   const connection = { resourceArn, secretArn, database: "paige_cloud" };
+  const { BeginTransactionCommand, CommitTransactionCommand, ExecuteStatementCommand, RDSDataClient,
+    RollbackTransactionCommand } = await import("@aws-sdk/client-rds-data");
   const data = new RDSDataClient({});
   const { transactionId } = await data.send(new BeginTransactionCommand(connection));
   if (!transactionId) throw new Error("Database migration transaction was not created");
@@ -97,15 +183,21 @@ async function bootstrap(previewOnly) {
   }
 
   let applied;
+  let bindingTransitionApplied = !previewOnly;
   try {
-    if (previewOnly) {
+    if (previewOnly || verifiesAgentGrants) {
       await execute("DO $cloud_lock$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('paige-cloud-account-migration', 0)); END $cloud_lock$");
-      for (const [version, source] of baseline) {
+      const required = verifiesAgentGrants ? [...baseline, ["012", privatePreviewSetup]] : baseline;
+      for (const [version, source] of required) {
         const checksum = await execute("SELECT checksum FROM cloud_account_migrations.applied WHERE version = :version", { version });
-        if (checksum !== migrationParts(source).hash) throw new Error("Private Preview baseline differs from reviewed source");
+        if (checksum !== migrationParts(source).hash) throw new Error("Accounts baseline differs from reviewed source");
+      }
+      if (verifiesAgentGrants) {
+        bindingTransitionApplied = await verifyAgentBindingTransitionBaseline(repositoryBindingTransitions, execute);
       }
     } else {
       applied = await applyAccountMigration(raw, execute, async () => {
+        const { GetSecretValueCommand, SecretsManagerClient } = await import("@aws-sdk/client-secrets-manager");
         const secrets = new SecretsManagerClient({});
         const secret = await secrets.send(new GetSecretValueCommand({ SecretId: runtimeSecretArn }));
         return JSON.parse(secret.SecretString ?? "{}");
@@ -161,8 +253,9 @@ async function bootstrap(previewOnly) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  const previewOnly = args.length === 1 && args[0] === "--private-preview-only";
-  const run = args.length === 0 || previewOnly ? bootstrap(previewOnly) : Promise.reject(new Error("Unknown migration option"));
+  const allowed = args.length === 0 ||
+    (args.length === 1 && ["--private-preview-only", "--engineering-agent-only", "--engineering-agent-renewal-only"].includes(args[0]));
+  const run = allowed ? bootstrap(args[0]) : Promise.reject(new Error("Unknown migration option"));
   run.catch(() => {
     console.error("Cloud account database readiness was not confirmed. Check the migration ledger and application credential.");
     process.exitCode = 1;

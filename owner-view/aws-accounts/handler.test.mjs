@@ -737,10 +737,81 @@ test("private Preview registration uses the existing scoped registry and rejects
   assert.equal(JSON.parse(result.body).privatePreview.blueprint, "hosted-private-preview-v1");
 });
 
+test("only a signed-in customer can prepare exact repository source for review", async () => {
+  const received = [];
+  const { handle, register } = fixture({ config: {
+    sourceAdmissionPreparation: {
+      async prepare(request) {
+        received.push(request);
+        return { status: 200, result: {
+          state: "source_intent_prepared",
+          operationId: request.operationId,
+          sourceCommit: request.sourceCommit,
+          artifactSha256: "c".repeat(64),
+          intentSha256: "d".repeat(64)
+        }};
+      }
+    }
+  }});
+  await register(allowedEmails[0]);
+  const scope = { organization: ids[0], project: "project", application: "app", environment: "preview" };
+  const base = "/api/cloud/v1/organizations/" + scope.organization + "/projects/project/applications/app/environments/preview";
+  const route = base + "/source-admission/prepare";
+  const body = { operationId: ids[1], sourceCommit: "b".repeat(40) };
+  const request = (options = {}, headers = {}, method = "POST", rawPath = route) => {
+    const outgoing = event(method, "", { token: tokens[0], body, ...options });
+    return handle({ ...outgoing, rawPath, headers: { ...outgoing.headers, ...headers } });
+  };
+  assert.equal((await request({ token: undefined })).statusCode, 401);
+  assert.equal((await request({}, { "x-paige-engineering-agent": "read-only-fixture" })).statusCode, 401);
+  assert.equal((await request({ from: "https://foreign.example.test" })).statusCode, 403);
+  assert.equal((await request({ body: { ...body, bindingId: ids[0] } })).statusCode, 400);
+  assert.equal((await request({ body: { ...body, sourceCommit: "main" } })).statusCode, 400);
+  assert.equal((await request({}, {}, "GET")).statusCode, 404);
+  assert.equal((await request({}, {}, "POST", route + "/revisions/1")).statusCode, 404);
+  assert.equal((await request({}, {}, "POST", route + "/" + ids[1])).statusCode, 404);
+  assert.equal(received.length, 0);
+  const response = await request();
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.deepEqual(JSON.parse(response.body), {
+    state: "source_intent_prepared", ...body, artifactSha256: "c".repeat(64), intentSha256: "d".repeat(64)
+  });
+  assert.deepEqual({ actor: received[0].actor, scope: received[0].scope, operationId: received[0].operationId },
+    { actor: "actor-0", scope, operationId: ids[1] });
+  const capabilities = JSON.parse((await request({}, {}, "GET", "/api/cloud/v1/developer/capabilities")).body);
+  assert.ok(capabilities.operations.some(operation => operation.id === "source-admission.prepare"));
+  assert.equal(capabilities.onboarding.delivery.find(step => step.id === "submit").status, "unavailable");
+});
+
+test("a session revoked during source preparation cannot observe the provider outcome", async () => {
+  const path = `/api/cloud/v1/organizations/${ids[0]}/projects/project/applications/app/environments/preview/source-admission/prepare`;
+  const body = { operationId: ids[1], sourceCommit: "b".repeat(40) };
+  for (const providerStatus of [404, 409, 503]) {
+    const { handle, register, request } = fixture({ config: {
+      sourceAdmissionPreparation: {
+        async prepare() {
+          assert.equal((await request("POST", "/sign-out", { token: tokens[0] })).statusCode, 204);
+          return { status: providerStatus };
+        }
+      }
+    } });
+    await register(allowedEmails[0]);
+    const response = await handle({ ...event("POST", "", { token: tokens[0], body }), rawPath: path });
+    assert.equal(response.statusCode, 401, `after provider status ${providerStatus}`);
+    assert.deepEqual(JSON.parse(response.body), { error: "sign_in_required" });
+    assert.equal(response.headers["cache-control"], "no-store");
+  }
+});
+
 test("the developer capability reference is versioned, no-store, and session-gated", async () => {
   const developerPath = "/api/cloud/v1/developer/capabilities";
-  for (const observation of [undefined, { releasesAvailable: false }, { releasesAvailable: true }]) {
-    const { handle, register, request } = fixture({ config: { workloadObservation: observation } });
+  const cases = [
+    {}, { observation: { releasesAvailable: false } }, { observation: { releasesAvailable: true } },
+    { preview: {} }, { observation: { releasesAvailable: true }, preview: {} }
+  ];
+  for (const { observation, preview } of cases) {
+    const { handle, register, request } = fixture({ config: { workloadObservation: observation, privatePreviewRelease: preview } });
     const catalog = (method, token) => handle({ ...event(method, "", { token }), rawPath: developerPath });
     assert.equal((await catalog("GET")).statusCode, 401);
     await register(allowedEmails[0]);
@@ -751,11 +822,46 @@ test("the developer capability reference is versioned, no-store, and session-gat
     const reference = JSON.parse(result.body);
     assert.equal(reference.schema, "paige.cloud.developer-capabilities.v1");
     assert.equal(reference.authentication, "cloud-account-session");
-    assert.deepEqual(Object.keys(reference).sort(), ["authentication", "operations", "schema"]);
-    assert.deepEqual(reference.operations.map(operation => operation.id), [
-      "registry.projects.list", "registry.applications.list", "repository.binding.read", "configuration.read",
-      ...(observation ? ["workload.inspection.read"] : []),
+    assert.deepEqual(Object.keys(reference).sort(), ["authentication", "onboarding", "operations", "schema"]);
+    assert.deepEqual(reference.onboarding.steps.map(({ id, method, path }) => [id, method, path]), [
+      ["account.read", "GET", "/api/cloud/auth/account"],
+      ["organization.create", "POST", "/api/cloud/auth/organizations"],
+      ["registry.projects.list", "GET", "/api/cloud/v1/organizations/{organization}/projects"],
+      ["registry.projects.create", "POST", "/api/cloud/v1/organizations/{organization}/projects"],
+      ["registry.applications.register", "POST", "/api/cloud/v1/organizations/{organization}/projects/{project}/applications"],
+      ["registry.applications.list", "GET", "/api/cloud/v1/organizations/{organization}/projects/{project}/applications"],
+      ["services.catalog.read", "GET", "/api/cloud/v1/organizations/{organization}/projects/{project}/applications/{application}/environments/{environment}/services"],
+      ["repository.binding.read", "GET", "/api/cloud/v1/organizations/{organization}/projects/{project}/applications/{application}/environments/{environment}/repository-binding"]
+    ]);
+    assert.deepEqual(reference.onboarding.steps.filter(step => step.method === "POST").map(step => step.example), [
+      { name: "Example company" }, { id: "workspace", name: "Workspace" },
+      { id: "sample-app", name: "Sample app", kind: "application", environment: "development" }
+    ]);
+    assert.deepEqual(reference.onboarding.pending.map(item => item.id), [
+      "engineering-identity", "repository-activation", "deployment-lifecycle", "service-entitlements"
+    ]);
+    assert.equal(result.body.includes(allowedEmails[0]), false);
+    assert.deepEqual(reference.onboarding.delivery.map(({ id, status }) => [id, status]), [
+      ["scope", "readback"], ["submit", "unavailable"], ["deploy", "unavailable"],
+      ["verify", preview || observation?.releasesAvailable ? "readback" : "unavailable"],
+      ["operate", "readback"], ["recover", "unavailable"]
+    ]);
+    assert.deepEqual(reference.onboarding.delivery.find(stage => stage.id === "submit").operationIds, ["repository.binding.read"]);
+    const verification = reference.onboarding.delivery.find(stage => stage.id === "verify");
+    assert.deepEqual(verification.operationIds, [
+      ...(preview ? ["workload.preview.observation.read"] : []),
       ...(observation?.releasesAvailable ? ["workload.releases.read"] : [])
+    ]);
+    assert.equal(verification.detail.includes("Private Preview"), Boolean(preview));
+    assert.equal(verification.detail.includes("version listing"), Boolean(observation?.releasesAvailable));
+    assert.deepEqual(reference.onboarding.delivery.find(stage => stage.id === "recover").operationIds, []);
+    assert.equal(reference.onboarding.delivery.every(stage => stage.operationIds.every(id =>
+      reference.operations.some(operation => operation.id === id))), true);
+    assert.deepEqual(reference.operations.map(operation => operation.id), [
+      "registry.projects.list", "registry.applications.list", "repository.binding.read", "services.catalog.read", "configuration.read",
+      ...(observation ? ["workload.inspection.read"] : []),
+      ...(observation?.releasesAvailable ? ["workload.releases.read"] : []),
+      ...(preview ? ["workload.preview.observation.read"] : [])
     ]);
     assert.equal(reference.operations.find(row => row.id === "repository.binding.read").path.endsWith("/{environment}/repository-binding"), true);
     assert.equal((await request("POST", "/sign-out", { token: tokens[0] })).statusCode, 204);

@@ -47,7 +47,7 @@ export function parseInspectionRecoveryPoint(value) {
 }
 
 // Projects one trusted Lambda invocation into the existing Cloud observation contract.
-export function readRuntimeWorkloadObservation(result, scope, now) {
+export function readRuntimeWorkloadObservation(result, scope, now, expectedObjectVersion) {
   if (result?.StatusCode !== 200 || result.FunctionError ||
       typeof result.ExecutedVersion !== "string" || !/^[1-9]\d*$/.test(result.ExecutedVersion) ||
       (typeof result.Payload !== "string" && !(result.Payload instanceof Uint8Array)) ||
@@ -70,7 +70,8 @@ export function readRuntimeWorkloadObservation(result, scope, now) {
       !["a", "b", "drill"].includes(observed.release.candidate) ||
       !Number.isFinite(elapsed) || elapsed < -3000 || elapsed > 30000 ||
       (observed.state === "healthy" && (typeof observed.objectVersion !== "string" ||
-      !observed.objectVersion || observed.objectVersion === "null"))) return null;
+      !observed.objectVersion || observed.objectVersion === "null" ||
+      (expectedObjectVersion !== undefined && observed.objectVersion !== expectedObjectVersion)))) return null;
   const invocation = readInvocationReport(result.LogResult, result.ExecutedVersion);
   const observation = {
     schema: inspectionCapability,

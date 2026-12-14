@@ -7,7 +7,7 @@ const profile = find('[data-account-form="profile"]');
 const workspace = find("[data-workspace]");
 const links = find("[data-account-links]");
 const publicReturn = new URLSearchParams(location.search).get("from");
-const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-sign-in"]);
+const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-sign-in", "integrations"]);
 const entrySource = publicEntryControls.has(publicReturn) ? publicReturn : "";
 const accountRoute = path => entrySource ? path + "?from=" + entrySource : path;
 const hostedAccountReturn = document.body?.dataset.hostedAccountReturn;
@@ -15,7 +15,10 @@ const hostedReturn = hostedAccountReturn === "/account.html" ||
   /^\/app\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]*(?:\?entry=[a-zA-Z0-9_-]+)?$/.test(hostedAccountReturn ?? "")
   ? hostedAccountReturn : "";
 const homeLink = find("[data-account-home]");
-if (homeLink && entrySource) homeLink.href = "/#" + entrySource;
+if (homeLink && location.pathname !== "/account") {
+  if (entrySource) homeLink.href = "/#" + entrySource;
+  homeLink.hidden = false;
+}
 const sessionUpdates = typeof BroadcastChannel === "function" ? new BroadcastChannel("paige-cloud-session") : null;
 
 const screens = {
@@ -300,6 +303,11 @@ const companyDirectory = find("[data-company-directory]");
 const companyDashboard = find("[data-company-dashboard]");
 const companyStatus = find("[data-company-status]");
 const companySections = { overview: "Overview", applications: "Applications", repositories: "Repository connections", environments: "Environments" };
+const companyRegistryHeadings = {
+  overview: "Applications", "preview-setup": "Applications", applications: "Application registry",
+  environments: "Environment registry", repositories: "Repository records", deployments: "Release records",
+  infrastructure: "Registered workloads", configuration: "Configuration records", observability: "Project evidence"
+};
 const commandDialog = find("[data-mission-command-dialog]");
 const commandFilter = find("[data-mission-command-filter]");
 const railSetup = find("[data-mission-setup-entry]");
@@ -337,6 +345,652 @@ const missionCatalog = [
   [["execution", "Agent execution", "Agent execution is unavailable in this workspace."], ["observability", "Observability"], ["recovery", "Incidents & recovery", "Recovery controls are unavailable in this workspace. Use Deployments to review release evidence."], ["backups", "Backups & restore", "Application backup and restore is unavailable in this workspace."], ["usage", "Usage & costs", "Scoped resource and cost readback is unavailable in this workspace."]],
   [["developer", "Developer Platform"], ["security", "Security & access", "Organization access management is unavailable in this workspace. Use Account & sessions for your own sign-in settings."], ["account", "Account & sessions"]]
 ];
+
+const commercialReady = Boolean(serviceWorkbenchReady && companyDirectory &&
+  getComputedStyle(workspace).getPropertyValue("--mission-commercial-experience").trim() === "1");
+const commercialFamilies = new Map([
+  ["service-build", ["Build & Deploy", "Engineering workspaces, source and releases.", ["workspaces", "repositories", "deployments"]]],
+  ["service-backend", ["Backend Services", "Databases, storage and application interfaces.", ["databases", "storage", "functions"]]],
+  ["service-edge", ["Edge & Network", "Domains, certificates and traffic.", ["domains"]]],
+  ["service-infrastructure", ["Infrastructure", "Workloads, health and configuration.", ["infrastructure", "configuration"]]],
+  ["service-intelligence", ["Intelligence & Automation", "Agents, events, queues and scheduled work.", ["events", "execution"]]],
+  ["service-governance", ["Security & Governance", "Access, policy and credential references.", ["secrets", "security"]]],
+  ["service-operations", ["Operations", "Reliability, recovery and cost evidence.", ["observability", "recovery", "backups", "usage"]]]
+]);
+const commercialDestinations = new Map(missionCatalog.flat().map(row => [row[0], row]));
+const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", "security"]);
+let commercial;
+let commercialAccount;
+
+function commercialPreference() {
+  if (!commercialAccount) return {};
+  try { return JSON.parse(sessionStorage.getItem("paige-cloud-workspace-" + commercialAccount)) ?? {}; }
+  catch { return {}; }
+}
+function setCommercialPreference(value) {
+  if (!commercialAccount) return;
+  try { sessionStorage.setItem("paige-cloud-workspace-" + commercialAccount, JSON.stringify(value)); }
+  catch { /* Availability of browser session storage is optional. */ }
+}
+function rememberCommercialRoute(scope) {
+  if (!commercialReady || !scope || ["developer", "preview-setup"].includes(scope.section) || !companyReturn(location.hash)) return;
+  const current = commercialPreference();
+  if (current.restore && current.last !== location.hash) {
+    setCommercialPreference({ restore: true, last: location.hash });
+  }
+}
+function commercialSelection(target, records) {
+  if (!target) return null;
+  const application = records.find(record => record.id === target.get("application"));
+  const environment = target.get("environment");
+  return application && (!environment || application.environments.includes(environment))
+    ? { application, environment } : null;
+}
+function scopeResourceQuery(scope, destination) {
+  if (!scope) return null;
+  const origin = scope.section === "developer" ? companyReturn(scope.registeredTarget?.get("return")) : scope;
+  if (!origin || origin.organization !== scope.organization || origin.project !== scope.project) return null;
+  const target = origin.registeredTarget;
+  const requiresPair = commercialPairSections.has(destination);
+  return target?.has("application") && (!requiresPair || target.has("environment")) ? target : null;
+}
+function commercialLink(route, title = commercialDestinations.get(route)?.[1]) {
+  const anchor = commandElement("a", "", title);
+  anchor.dataset.missionRoute = route;
+  anchor.href = "#" + route;
+  return anchor;
+}
+function commercialGroup(title) {
+  const group = commandElement("div", "mission-nav-group");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", title);
+  group.append(commandElement("p", "", title));
+  return group;
+}
+function installCommercialWorkspace() {
+  workspace.classList.add("commercial-workspace");
+  missionNavigation.classList.add("commercial-navigation");
+  projectBack.textContent = "Organization Headquarters";
+  const heading = companyDirectory.querySelector("h2");
+  heading.textContent = "Projects";
+  const oldGroups = missionNavigation.querySelectorAll(".mission-nav-group");
+  const existing = new Map([...missionNavigation.querySelectorAll("[data-mission-route]")].map(a => [a.dataset.missionRoute, a]));
+  const account = find("[data-mission-account]");
+  const headquarters = commercialLink("hq", "Organization Headquarters");
+  headquarters.href = "#overview";
+  const projectNav = existing.get("overview");
+  const projectDirectory = existing.get("projects");
+  const usage = commercialLink("usage", "Usage & billing");
+  usage.dataset.commercialOrganization = "";
+  const activity = commercialLink("observability", "Activity & evidence");
+  activity.dataset.commercialOrganization = "";
+  const orgGroup = commercialGroup("Organization");
+  orgGroup.append(headquarters, projectDirectory, existing.get("organization"), usage, activity);
+  const projectGroup = commercialGroup("Project workspace");
+  const projectRegistry = commercialLink("projects");
+  projectGroup.append(projectNav, projectRegistry, existing.get("environments"));
+  const services = commercialGroup("Services");
+  const families = [];
+  const catalog = commandElement("section", "commercial-catalog");
+  catalog.setAttribute("aria-labelledby", "commercial-catalog-heading");
+  const catalogTitle = commandElement("h2", "", "Service catalog");
+  catalogTitle.id = "commercial-catalog-heading";
+  const cards = commandElement("div", "commercial-family-grid");
+  catalog.append(catalogTitle, cards);
+  for (const [route, [title, description, routes]] of commercialFamilies) {
+    const menu = commandElement("details", "commercial-family-menu");
+    menu.append(commandElement("summary", "", title), commercialLink(route, title + " overview"),
+      ...routes.map(key => existing.get(key)));
+    services.append(menu);
+    const card = commercialLink(route, "");
+    card.className = "commercial-family-card";
+    card.append(commandElement("strong", "", title), commandElement("span", "", description));
+    cards.append(card);
+    families.push({ route, routes, menu });
+  }
+  const access = commercialGroup("Access");
+  access.append(existing.get("developer") ?? developerLink, account);
+  oldGroups.forEach(group => group.remove());
+  missionNavigation.append(orgGroup, projectGroup, services, access);
+  const home = commandElement("div", "commercial-hq");
+  const portfolio = commandElement("div", "commercial-portfolio");
+  const settings = commandElement("section", "mission-panel commercial-preferences");
+  const choice = commandElement("label", "commercial-restore", "Restore the last authorized workspace in this tab");
+  const restore = document.createElement("input");
+  restore.type = "checkbox";
+  choice.prepend(restore);
+  restore.addEventListener("change", () => {
+    const previous = commercialPreference();
+    setCommercialPreference(restore.checked ? { restore: true, last: previous.last } : {});
+  });
+  const message = commandElement("p", "mission-state");
+  message.setAttribute("role", "status");
+  const manage = commercialLink("projects", "Manage projects");
+  manage.className = "mission-link";
+  settings.append(commandElement("h2", "", "Workspace preferences"),
+    commandElement("p", "", "Choose a project to work with its applications and environments."),
+    manage, choice, message);
+  companyDirectory.before(home);
+  portfolio.append(companyDirectory, settings);
+  home.append(portfolio, catalog);
+  return { home, headquarters, orgGroup, projectGroup, services, families, restore, message };
+}
+function showCommercialNavigation(view, scope) {
+  if (!commercial) return;
+  const current = scope?.section ?? view;
+  commercial.orgGroup.hidden = Boolean(scope);
+  commercial.projectGroup.hidden = !scope;
+  commercial.services.hidden = !scope && !commercialFamilies.has(view);
+  commercial.home.hidden = view !== "overview";
+  workspace.toggleAttribute("data-commercial-family", commercialFamilies.has(current));
+  commercial.restore.checked = commercialPreference().restore === true;
+  if (view === "overview") commercial.headquarters.setAttribute("aria-current", "page");
+  else commercial.headquarters.removeAttribute("aria-current");
+  for (const { route, routes, menu } of commercial.families) menu.open = current === route || routes.includes(current);
+}
+function scopedEnvironmentPath(scope) {
+  return "/api/cloud/v1/organizations/" + encodeURIComponent(scope.organization) +
+    "/projects/" + encodeURIComponent(scope.project) + "/applications/" + encodeURIComponent(scope.application) +
+    "/environments/" + encodeURIComponent(scope.environment);
+}
+
+function addScopedWorkbenchCheck(item, scope, {label, path, schema, waiting, signIn, retry, render, onRead}) {
+  const base = scopedEnvironmentPath(scope);
+  const button = commandElement("button", "plain-button", label);
+  button.type = "button";
+  const status = commandElement("p");
+  status.setAttribute("role", "status");
+  button.addEventListener("click", async () => {
+    const route = location.hash;
+    const current = () => !workspaceClosed && item.isConnected && location.hash === route;
+    if (button.getAttribute("aria-disabled") === "true") return;
+    button.setAttribute("aria-disabled", "true");
+    status.textContent = waiting;
+    try {
+      onRead?.();
+      const result = await requestJson(base + path, "GET");
+      if (!current()) return;
+      if (schema && (result?.schema !== schema || !Object.entries(scope).every(([key, value]) => result.scope?.[key] === value))) {
+        throw new Error("Unexpected service scope");
+      }
+      render(status, result);
+    } catch (error) {
+      if (!current()) return;
+      status.textContent = error.status === 401 ? signIn
+        : [403, 404].includes(error.status) ? "Service evidence is unavailable in this environment."
+        : error.status === 409 ? "The serving release changed. Check again."
+        : retry;
+    } finally {
+      if (current()) button.removeAttribute("aria-disabled");
+    }
+  });
+  item.append(button, status);
+}
+
+function workbenchCheckTime(value) {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return null;
+  const time = commandElement("time", "", new Date(value).toLocaleString());
+  time.dateTime = value;
+  return time;
+}
+
+const engineeringGrantId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const engineeringCredentialFormat = /^pcag_v1\.[a-f0-9-]{36}\.[a-zA-Z0-9_-]{43}\.[a-zA-Z0-9_-]{43}$/;
+const pendingEngineeringGrants = new Map();
+
+function validEngineeringGrant(grant) {
+  return typeof grant?.id === "string" && engineeringGrantId.test(grant.id) &&
+    typeof grant.issuedAt === "string" && typeof grant.expiresAt === "string" &&
+    Number.isFinite(Date.parse(grant.issuedAt)) && Date.parse(grant.expiresAt) > Date.parse(grant.issuedAt);
+}
+
+function addRenewableAgentControls(section, scope) {
+  const path = scopedEnvironmentPath(scope) + "/engineering-agent-connections";
+  const route = location.hash;
+  const current = () => section.isConnected && !workspaceClosed && location.hash === route;
+  const heading = commandElement("h4", "", "Renewable connections");
+  const status = commandElement("p");
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  const form = commandElement("form", "registry-editor");
+  const label = commandElement("label", "", "Connection request");
+  const request = commandElement("textarea", "agent-credential-field");
+  request.required = true;
+  request.maxLength = 512;
+  request.rows = 3;
+  request.spellcheck = false;
+  request.setAttribute("autocomplete", "off");
+  const approve = commandElement("button", "button button-dark", "Approve connection");
+  approve.type = "submit";
+  label.append(request);
+  form.append(commandElement("p", "account-note", "Paste the request from your Agent client. It contains the connection ID and public key. The client keeps its private key."), label, approve);
+  const list = commandElement("ul", "agent-grant-list");
+  list.setAttribute("aria-label", "Renewable Engineering Agent connections");
+  const actions = commandElement("div", "registry-actions");
+  const refresh = commandElement("button", "plain-button", "Refresh connections");
+  const next = commandElement("button", "plain-button", "Next connections");
+  refresh.type = next.type = "button";
+  form.hidden = next.hidden = true;
+  actions.append(refresh, next);
+  section.append(heading, status, form, list, actions);
+  let pageAfter;
+  let nextCursor;
+  let busy = false;
+
+  const states = {
+    eligible: "Eligible for renewal",
+    pending_admission: "Awaiting qualification",
+    revoked: "Revoked"
+  };
+
+  async function load(after, announcement) {
+    status.textContent = "Checking connections…";
+    form.hidden = true;
+    list.replaceChildren();
+    next.hidden = true;
+    nextCursor = undefined;
+    const page = await requestJson(path + (after ? "?after=" + encodeURIComponent(after) : ""), "GET");
+    if (!current()) return;
+    const entries = page?.connections;
+    if (!Array.isArray(entries) || entries.length > 30 || typeof page.approvalsAvailable !== "boolean" ||
+        (page.nextCursor !== null && (typeof page.nextCursor !== "string" ||
+          !entries.length || page.nextCursor !== entries[entries.length - 1]?.id)) ||
+        entries.some(connection => typeof connection?.id !== "string" ||
+          !engineeringGrantId.test(connection.id) || !Object.hasOwn(states, connection.state) ||
+          !Number.isFinite(Date.parse(connection.acceptedAt)))) {
+      throw new Error("The connection list could not be verified.");
+    }
+    pageAfter = after;
+    nextCursor = page.nextCursor;
+    next.hidden = !nextCursor;
+    form.hidden = !page.approvalsAvailable;
+    const message = page.approvalsAvailable
+      ? (entries.length ? "" : "No renewable connections in this environment.")
+      : "New approvals and renewal are paused. Existing connections can still be revoked.";
+    status.textContent = announcement || message;
+    for (const connection of entries) {
+      const row = commandElement("li");
+      const id = commandElement("span", "agent-grant-id");
+      id.append(commandElement("code", "", connection.id));
+      const state = commandElement("span", "",
+        !page.approvalsAvailable && connection.state === "eligible" ? "Renewal paused" : states[connection.state]);
+      row.append(id, state);
+      if (connection.state !== "revoked") {
+        const revoke = commandElement("button", "plain-button", "Revoke");
+        revoke.type = "button";
+        revoke.setAttribute("aria-label", "Revoke connection " + connection.id);
+        revoke.addEventListener("click", () => perform(async () => {
+          await change("DELETE", path + "/" + encodeURIComponent(connection.id), undefined, pageAfter, "Connection revoked.");
+        }, revoke));
+        row.append(revoke);
+      }
+      list.append(row);
+    }
+  }
+
+  async function perform(operation, control) {
+    if (busy || !current()) return;
+    busy = true;
+    control.disabled = true;
+    try {
+      await operation();
+    } catch (error) {
+      if (current()) {
+        status.textContent = error.status === 404 ? "Renewable connections are unavailable in this environment."
+          : error.status === 401 ? "Sign in again to manage connections."
+          : error.message;
+      }
+    } finally {
+      busy = false;
+      control.disabled = false;
+    }
+  }
+
+  async function change(method, destination, payload, after, confirmation) {
+    try {
+      await requestJson(destination, method, payload);
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500) throw error;
+      if (current()) {
+        status.textContent = "The change outcome is unknown. Refresh connections before retrying.";
+        form.hidden = next.hidden = true;
+        list.replaceChildren();
+        nextCursor = undefined;
+      }
+      return;
+    }
+    if (!current()) return;
+    if (method === "POST") form.reset();
+    try {
+      await load(after, confirmation);
+    } catch {
+      if (current()) status.textContent = confirmation + " The connection list could not be refreshed. Try refreshing it.";
+    }
+  }
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void perform(async () => {
+      let intent;
+      try { intent = JSON.parse(request.value); } catch { throw new Error("Paste a valid connection request from your Agent client."); }
+      if (!intent || Object.keys(intent).length !== 2 || typeof intent.connectionId !== "string" ||
+          !engineeringGrantId.test(intent.connectionId) || typeof intent.publicKey !== "string" ||
+          !/^[A-Za-z0-9_-]{43}$/.test(intent.publicKey)) {
+        throw new Error("Use a request containing a connection ID and an Ed25519 public key.");
+      }
+      await change("POST", path, { connectionId: intent.connectionId, publicKey: intent.publicKey },
+        undefined, "Connection approved. Qualification determines when the Agent can renew.");
+    }, approve);
+  });
+  refresh.addEventListener("click", () => perform(() => load(undefined), refresh));
+  next.addEventListener("click", () => perform(() => load(nextCursor), next));
+  queueMicrotask(() => void perform(() => load(undefined), refresh));
+}
+
+function addEngineeringGrantControls(section, scope) {
+  const environmentPath = scopedEnvironmentPath(scope);
+  const grantsPath = environmentPath + "/engineering-agents";
+  const catalogPath = environmentPath + "/services";
+  const route = location.hash;
+  const current = () => !workspaceClosed && section.isConnected && location.hash === route;
+  const actions = commandElement("div", "agent-grant-actions");
+  const status = commandElement("p");
+  const handoff = commandElement("div", "agent-grant-handoff");
+  const records = commandElement("div");
+  const button = label => {
+    const control = commandElement("button", "plain-button", label);
+    control.type = "button";
+    return control;
+  };
+  const refresh = button("Manage Agent access");
+  const issue = button("Connect Engineering Agent");
+  let busy = false;
+  let ready = false;
+  let credential;
+  let shownGrant;
+  let credentialLifetime;
+  let credentialExpiry;
+  status.setAttribute("role", "status");
+  issue.hidden = true;
+  actions.append(refresh, issue);
+  section.append(commandElement("p", "", "View and manage Agent access for this environment."),
+    actions, status, handoff, records);
+
+  function forgetCredential() {
+    credentialLifetime?.abort();
+    clearTimeout(credentialExpiry);
+    handoff.replaceChildren();
+    credential = undefined;
+    shownGrant = undefined;
+    issue.disabled = busy || !ready;
+  }
+
+  function showCredential(grant) {
+    credential = grant.token;
+    shownGrant = grant.id;
+    const heading = commandElement("h4", "", "Connection details");
+    heading.tabIndex = -1;
+    const field = commandElement("input", "agent-credential-field");
+    field.id = "engineering-agent-credential";
+    field.setAttribute("aria-label", "Engineering Agent credential");
+    field.readOnly = true;
+    field.spellcheck = false;
+    field.autocomplete = "off";
+    field.hidden = true;
+    const show = button("Show credential");
+    const copy = button("Copy credential");
+    const done = button("Close connection details");
+    const sharing = commandElement("div", "agent-grant-actions");
+    credentialLifetime = new AbortController();
+    const lifecycle = { once: true, signal: credentialLifetime.signal };
+    window.addEventListener("pagehide", forgetCredential, lifecycle);
+    window.addEventListener("hashchange", forgetCredential, lifecycle);
+    credentialExpiry = setTimeout(forgetCredential, Math.max(0, Date.parse(grant.expiresAt) - Date.now()));
+    done.addEventListener("click", () => {
+      forgetCredential();
+      issue.focus();
+    });
+    copy.addEventListener("click", async () => {
+      if (!current() || !credential) return;
+      if (Date.parse(grant.expiresAt) <= Date.now()) return forgetCredential();
+      try {
+        await navigator.clipboard.writeText(credential);
+        if (copy.isConnected) status.textContent = "Credential copied.";
+      } catch {
+        if (copy.isConnected) status.textContent = "Could not copy the credential. Show it to select it manually.";
+      }
+    });
+    show.setAttribute("aria-expanded", "false");
+    show.setAttribute("aria-controls", field.id);
+    show.addEventListener("click", () => {
+      if (!current()) return forgetCredential();
+      if (Date.parse(grant.expiresAt) <= Date.now()) {
+        forgetCredential();
+        status.textContent = "The credential expired. Connect the agent again if it still needs access.";
+        issue.focus();
+        return;
+      }
+      const visible = show.getAttribute("aria-expanded") === "true";
+      field.value = visible ? "" : credential;
+      field.hidden = visible;
+      show.setAttribute("aria-expanded", String(!visible));
+      show.textContent = visible ? "Show credential" : "Hide credential";
+      if (!visible) {
+        field.focus();
+        field.select();
+      }
+    });
+    const endpoint = commandElement("code", "", location.origin + catalogPath);
+    const expires = commandElement("p");
+    expires.append("Expires ", workbenchCheckTime(grant.expiresAt), ".");
+    sharing.append(show, copy, done);
+    handoff.replaceChildren(heading, expires,
+      commandElement("p", "", "Give the credential to the intended agent through its private credential input. It is shown only here."),
+      commandElement("p", "", "The agent sends it in the X-Paige-Engineering-Agent header to:"),
+      endpoint, sharing, field);
+    return heading;
+  }
+
+  function renderGrants(grants) {
+    const list = commandElement("ul", "agent-grant-list");
+    list.setAttribute("aria-label", "Recorded Engineering Agent grants");
+    for (const grant of grants) {
+      const row = commandElement("li");
+      const unexpired = Date.parse(grant.expiresAt) > Date.now();
+      const identity = commandElement("div", "agent-grant-id");
+      identity.append("Grant ID ", commandElement("code", "", grant.id));
+      const detail = commandElement("div");
+      if (grant.revokedAt !== null) detail.append("Revoked ", workbenchCheckTime(grant.revokedAt));
+      else detail.append(unexpired ? "Expires " : "Expired ", workbenchCheckTime(grant.expiresAt));
+      row.append(identity, detail);
+      if (grant.revokedAt === null && unexpired) {
+        const revoke = button("Revoke");
+        revoke.setAttribute("aria-label", "Revoke grant " + grant.id);
+        revoke.addEventListener("click", () => changeAccess(async () => {
+          await requestJson(grantsPath + "/" + grant.id, "DELETE");
+          if (current()) status.textContent = "Agent access revoked.";
+        }, "Could not confirm revocation. Refresh access to check this grant."));
+        row.append(revoke);
+      }
+      list.append(row);
+    }
+    records.replaceChildren(grants.length ? list : commandElement("p", "", "No Agent grants for this environment."));
+  }
+
+  async function readGrants() {
+    const result = await requestJson(grantsPath, "GET");
+    if (!current()) return;
+    const grants = result?.agents;
+    if (!Array.isArray(grants) || grants.length > 32 || grants.some(grant => !validEngineeringGrant(grant) ||
+        (grant.revokedAt !== null && (typeof grant.revokedAt !== "string" || !Number.isFinite(Date.parse(grant.revokedAt)))))) {
+      throw new Error("Unexpected Engineering Agent grant records");
+    }
+    renderGrants(grants);
+    if (shownGrant && !grants.some(grant => grant.id === shownGrant && grant.revokedAt === null)) forgetCredential();
+    const pending = pendingEngineeringGrants.get(grantsPath);
+    const recorded = grants.find(grant => grant.id === pending);
+    const canIssue = result.canIssue !== false;
+    ready = canIssue;
+    issue.hidden = !canIssue;
+    refresh.textContent = "Refresh access";
+    if (!canIssue) {
+      pendingEngineeringGrants.delete(grantsPath);
+      if (status.textContent === "Checking Agent access…") status.textContent = "New Agent connections require qualified admission.";
+      return;
+    }
+    if (pending && !recorded) {
+      status.textContent = "The previous request is unconfirmed. Connect to retry the same request.";
+    } else if (recorded?.revokedAt === null && Date.parse(recorded.expiresAt) > Date.now()) {
+      ready = false;
+      status.textContent = "The previous grant was recorded. Its credential cannot be recovered. Revoke it before connecting again.";
+    } else if (recorded) {
+      pendingEngineeringGrants.delete(grantsPath);
+    }
+  }
+
+  async function changeAccess(action, retry) {
+    if (busy || !current()) return;
+    busy = true;
+    section.setAttribute("aria-busy", "true");
+    for (const control of section.querySelectorAll("button")) control.disabled = true;
+    status.textContent = "Checking Agent access…";
+    let completed = false;
+    try {
+      await action();
+      completed = true;
+      if (current()) await readGrants();
+      if (current() && status.textContent === "Checking Agent access…") status.textContent = "Agent access is up to date.";
+    } catch (error) {
+      if (!current()) return;
+      ready = false;
+      records.replaceChildren();
+      if ([401, 403, 404].includes(error.status)) forgetCredential();
+      if (error.code === "agent_admission_required") issue.hidden = true;
+      status.textContent = error.status === 401 ? "Sign in again to manage Agent access."
+        : error.code === "agent_admission_required" ? "New Agent connections require qualified admission."
+        : [403, 404].includes(error.status) ? "Agent access is unavailable in this environment."
+        : error.status === 429 ? "Too many connection requests. Wait, then refresh access."
+        : completed ? "Refresh access to update the grant list." : retry;
+    } finally {
+      busy = false;
+      if (current()) {
+        section.removeAttribute("aria-busy");
+        for (const control of section.querySelectorAll("button")) control.disabled = false;
+        issue.disabled = !ready || Boolean(credential);
+        if (!handoff.childElementCount && document.activeElement === document.body) refresh.focus();
+      }
+    }
+  }
+
+  refresh.addEventListener("click", () => changeAccess(async () => {}, "Could not check Agent access. Try again."));
+  issue.addEventListener("click", () => {
+    if (!ready || busy || credential || !current()) return;
+    let heading;
+    void changeAccess(async () => {
+      const prior = pendingEngineeringGrants.get(grantsPath);
+      const id = prior ?? crypto.randomUUID();
+      pendingEngineeringGrants.set(grantsPath, id);
+      let grant;
+      try {
+        grant = await requestJson(grantsPath, "POST", { id });
+      } catch (error) {
+        if (!prior && [400, 401, 403, 404, 429].includes(error.status)) pendingEngineeringGrants.delete(grantsPath);
+        throw error;
+      }
+      if (!current()) return;
+      if (!validEngineeringGrant(grant) || grant.id !== id || typeof grant.token !== "string" ||
+          !engineeringCredentialFormat.test(grant.token) || !grant.token.startsWith("pcag_v1." + id + ".")) {
+        throw new Error("Unexpected Engineering Agent credential");
+      }
+      pendingEngineeringGrants.delete(grantsPath);
+      heading = showCredential(grant);
+      status.textContent = "One-hour Agent access created.";
+    }, "Could not confirm the connection. Refresh access before trying again.").then(() => {
+      if (current() && heading?.isConnected) heading.focus();
+    });
+  });
+}
+
+function addScopedServiceRecordCheck(item, serviceId, scope) {
+  addScopedWorkbenchCheck(item, scope, {
+    label: "Check service record", path: "/services", schema: "paige.cloud.environment-service-catalog.v1",
+    waiting: "Checking this environment…",
+    signIn: "Sign in again to check this record.", retry: "Could not check the record. Try again.",
+    render(status, catalog) {
+      if (!Array.isArray(catalog.services)) throw new Error("Unexpected service catalog");
+      const record = catalog.services.find(service => service?.id === serviceId)?.recordEvidence;
+      const time = workbenchCheckTime(record?.recordedAt);
+      if (record?.state === "recorded" && time) status.replaceChildren("Record saved ", time, ".");
+      else if (record?.state === "not_recorded") status.textContent = "No record is saved in this environment.";
+      else status.textContent = "Record status is unknown.";
+    }
+  });
+}
+
+function addPrivatePreviewCheck(item, scope) {
+  addScopedWorkbenchCheck(item, scope, {
+    label: "Check serving Preview", path: "/private-preview/check", schema: "paige.cloud.service-observation.v1",
+    waiting: "Verifying the serving Private Preview…",
+    signIn: "Sign in again to check Private Preview.", retry: "Could not verify Private Preview. Try again.",
+    render(status, observation) {
+      const time = workbenchCheckTime(observation.observedAt);
+      if (!time || observation.service !== "cloud.deployment" || observation.source !== "private_preview_serving_artifact") {
+        throw new Error("Unexpected Preview observation");
+      }
+      if (observation.state === "no_release") {
+        status.replaceChildren("No Private Preview release was serving at ", time, ".");
+      } else if (observation.state === "verified" &&
+          typeof observation.evidence?.sha256 === "string" && /^[a-f0-9]{64}$/.test(observation.evidence.sha256) &&
+          Number.isSafeInteger(observation.evidence.bytes) && observation.evidence.bytes > 0) {
+        status.replaceChildren("Serving Private Preview artifact verified at ", time, ".");
+      } else {
+        throw new Error("Unexpected Preview evidence");
+      }
+    }
+  });
+}
+
+function showCommercialFamily(panel, heading, message, family, organization, project, selection) {
+  const [, description, routes] = family;
+  heading.textContent = "Workbenches";
+  message.textContent = description;
+  const list = commandElement("div", "service-workbench commercial-service-list");
+  if (organization) {
+    const scopeLabel = [organization.name, project?.name, selection?.application?.name, selection?.environment].filter(Boolean);
+    list.append(commandElement("p", "commercial-scope-label", scopeLabel.join(" / ")));
+  }
+  for (const key of routes) {
+    const [, label, unavailable] = commercialDestinations.get(key);
+    const item = commandElement("div", "commercial-service-row");
+    const link = commercialLink(key, label);
+    link.className = "mission-link";
+    link.href = scopeNavigationHref(key, project ? projectWorkspaceRoute() : null);
+    item.append(link, commandElement("p", "", unavailable ?? "Open the workbench to check availability and evidence in this scope."));
+    const recordId = key === "repositories" ? "cloud.repository-binding"
+      : key === "configuration" ? "cloud.configuration" : null;
+    if (organization && project && selection?.environment) {
+      const scope = { organization: organization.id, project: project.id,
+        application: selection.application.id, environment: selection.environment };
+      if (recordId) addScopedServiceRecordCheck(item, recordId, scope);
+      if (key === "deployments" && scope.environment === "preview" &&
+          selection.application.privatePreviewActions?.includes("content")) addPrivatePreviewCheck(item, scope);
+    }
+    list.append(item);
+  }
+  message.after(list);
+  panel.hidden = false;
+}
+
+let pendingCommercialRestore;
+function settleCommercialRestore(valid) {
+  if (!pendingCommercialRestore || pendingCommercialRestore !== location.hash) return;
+  pendingCommercialRestore = undefined;
+  if (valid) return;
+  setCommercialPreference({ restore: true });
+  if (commercial) commercial.message.textContent = "The last workspace is unavailable. Choose an authorized project.";
+  location.replace("#overview");
+}
+
 const unavailablePages = new Map(missionCatalog.flat().filter(([, , state]) => state).map(([route, , state]) => [route, state]));
 const serviceWorkbenches = {
   workspaces: {
@@ -877,6 +1531,7 @@ function showCompanyDashboard(scope, status = "") {
 
 function companySectionForRoute(route) {
   if (route === "projects") return "applications";
+  if (commercialReady && commercialFamilies.has(route)) return route;
   if (Object.hasOwn(companySections, route)) return route;
   if (route === "developer" && serviceWorkbenchReady && developerReady) return route;
   if (topologyReady && (["deployments", "infrastructure", "configuration", "observability"].includes(route) ||
@@ -895,7 +1550,13 @@ function scopeNavigationHref(route, scope) {
 }
 
 function companySectionLabel(section) {
-  return companySections[section] ?? missionCatalog.flat().find(([route]) => route === section)?.[1];
+  return companySections[section] ?? commercialFamilies.get(section)?.[0] ?? commercialDestinations.get(section)?.[1];
+}
+
+function projectWorkspaceHeading(section, projectName = "Company dashboard") {
+  if (section === "overview") return commercialReady ? "Mission Control" : projectName;
+  if (section === "preview-setup") return "First application";
+  return companySectionLabel(section) ?? projectName;
 }
 
 const setupFields = {
@@ -1166,7 +1827,7 @@ function resetAtlasInspector(message = "") {
 
 function showWorkspaceChoices(projects = [], selected = "") {
   if (!commandReady) return;
-  activeProject.replaceChildren(new Option("All workspaces", ""), ...projects.map(project => new Option(project.name, project.id)));
+  activeProject.replaceChildren(new Option(commercialReady ? "Choose a project" : "All workspaces", ""), ...projects.map(project => new Option(project.name, project.id)));
   activeProject.value = projects.some(project => project.id === selected) ? selected : "";
   activeProject.disabled = !projects.length;
   refreshDashboardScope();
@@ -1177,6 +1838,12 @@ function showEnvironmentChoices(records = []) {
   mapEnvironments = records.flatMap(application => application.environments.map(environment => ({ application, environment })));
   activeEnvironment.replaceChildren(new Option("All environments", ""), ...mapEnvironments.map(({ application, environment }, index) =>
     new Option(`${application.name} / ${environment}`, String(index))));
+  if (commercialReady) {
+    const scope = projectWorkspaceRoute();
+    const selected = scope?.section === "overview" && commercialSelection(scope.registeredTarget, records);
+    const index = selected ? mapEnvironments.findIndex(option => option.application === selected.application && option.environment === selected.environment) : -1;
+    if (index >= 0) activeEnvironment.value = String(index);
+  }
   activeEnvironment.disabled = !mapEnvironments.length;
   find("[data-environment-picker]").hidden = workspace.dataset.missionView !== "project" ||
     (catalogReady && workspace.dataset.companyView !== "overview");
@@ -1883,6 +2550,14 @@ if (commandReady) {
   activeEnvironment.addEventListener("change", () => {
     if (!mapProject || mapProject.revision !== projectRevision || workspace.dataset.missionView !== "project") return;
     const selected = environmentTarget();
+    if (commercialReady) {
+      const scope = projectWorkspaceRoute();
+      if (scope?.section === "overview") {
+        const base = projectWorkspaceHash(scope.organization, scope.project);
+        const next = selected ? base + "?" + new URLSearchParams({ application: selected.application.id, environment: selected.environment }) : base;
+        if (next !== location.hash) { location.hash = next; return; }
+      }
+    }
     if (selected) paintEnvironmentAtlas(selected);
     else paintAtlas(mapProject.organization, [], mapProject.path, mapProject.revision, mapProject.project, mapProject.applications);
     filterCommandActivity();
@@ -1935,11 +2610,15 @@ if (catalogReady) {
       destination.append(link);
     }
   }
-  if (topologyReady) commandActivity.after(companyDirectory);
+  if (commercialReady) commercial = installCommercialWorkspace();
+  else if (topologyReady) commandActivity.after(companyDirectory);
   const results = find("[data-mission-command-results]");
   function filterPages() {
     const query = commandFilter.value.trim().toLowerCase();
-    const matches = missionCatalog.flat().filter(([, label]) => label.toLowerCase().includes(query));
+    const destinations = commercialReady ? [
+      ...missionCatalog.flat(), ...[...commercialFamilies].map(([route, [title]]) => [route, title])
+    ] : missionCatalog.flat();
+    const matches = destinations.filter(([, label]) => label.toLowerCase().includes(query));
     results.replaceChildren(...matches.map(([route, label, state]) => {
       const row = document.createElement("li");
       const link = pageLink(route, label);
@@ -2736,6 +3415,7 @@ function showServiceView(route, organization, project) {
 
 function renderMissionRoute(moveFocus = false) {
   if (!missionViewsReady || workspaceClosed) return;
+  if (pendingCommercialRestore && pendingCommercialRestore !== location.hash) pendingCommercialRestore = undefined;
   resetDashboardInspector();
   const requested = location.hash.slice(1);
   const targetProject = projectWorkspaceRoute();
@@ -2746,7 +3426,7 @@ function renderMissionRoute(moveFocus = false) {
   const atlasTarget = legacyAtlasNavigation;
   pendingReleaseEvidence = undefined;
   legacyAtlasNavigation = undefined;
-  const [label, description] = targetProject ? ["Company dashboard", ""] : missionViews[view];
+  const [label, description] = targetProject ? [projectWorkspaceHeading(targetProject.section), ""] : missionViews[view];
   workspace.dataset.missionView = view;
   observabilityTarget = undefined;
   if (dashboard) dashboard.summary.hidden = !dashboard.summary.childElementCount || (view !== "overview" && targetProject?.section !== "overview");
@@ -2779,6 +3459,7 @@ function renderMissionRoute(moveFocus = false) {
     if (current) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  showCommercialNavigation(view, targetProject);
   if (developerReady) {
     developerPage.hidden = view !== "developer";
     setDeveloperScope(null);
@@ -5837,10 +6518,20 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       if (focused && commandReady) {
         mapProject = { organization: activeOrganization(), path: registryPath, revision, project, applications: records };
         showEnvironmentChoices(records);
-        paintAtlas(mapProject.organization, [], registryPath, revision, project, records);
+        const selection = commercialReady && scope?.section === "overview" && environmentTarget();
+        if (selection) paintEnvironmentAtlas(selection);
+        else paintAtlas(mapProject.organization, [], registryPath, revision, project, records);
+        if (commercialReady && scope?.registeredTarget) {
+          const admitted = Boolean(commercialSelection(scope.registeredTarget, records)) &&
+            (!commercialPairSections.has(scope.section) || scope.registeredTarget.has("environment"));
+          if (admitted) rememberCommercialRoute(scope);
+          settleCommercialRestore(admitted);
+        }
         if (catalogReady) {
           const environments = records.reduce((total, app) => total + app.environments.length, 0);
-          companyStatus.textContent = dashboard && focused.section === "overview" ? "" : records.length ? `${records.length} registered ${records.length === 1 ? "application" : "applications"} · ${environments} registered ${environments === 1 ? "environment" : "environments"}`
+          companyStatus.textContent = commercialReady && scope?.section === "overview" && scope.registeredTarget &&
+            (!scope.registeredTarget.has("environment") || !commercialSelection(scope.registeredTarget, records))
+            ? "The linked application or environment is unavailable. Select an authorized environment." : dashboard && focused.section === "overview" ? "" : records.length ? `${records.length} registered ${records.length === 1 ? "application" : "applications"} · ${environments} registered ${environments === 1 ? "environment" : "environments"}`
             : "No applications or environments registered for this company.";
         }
       }
@@ -5887,6 +6578,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
             paintAtlas();
             commandSetup.hidden = true;
           }
+          settleCommercialRestore(false);
           missionHeading.textContent = "Company dashboard";
           document.title = "Company dashboard · PAIGE Cloud";
           projectList.replaceChildren();
@@ -5956,8 +6648,9 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   if (catalogReady) railSetup.textContent = "Choose a project";
   const focusWasInSetup = setupPanel?.contains(document.activeElement);
   if (focused) {
-    missionHeading.textContent = "Company dashboard";
-    document.title = "Company dashboard · PAIGE Cloud";
+    const heading = projectWorkspaceHeading(focused.section);
+    missionHeading.textContent = heading;
+    document.title = `${heading} · PAIGE Cloud`;
     if (focusWasInSetup) missionHeading.focus();
   }
   resetProjectSetup();
@@ -5979,6 +6672,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
   showMissionScope(selected, selected ? "Checking projects in this organization…" : "Create an organization to get started.",
     selected ? "" : "Set up organization");
   if (focused && focused.organization !== organization) {
+    settleCommercialRestore(false);
     if (commandReady) paintAtlas();
     projectStatus.textContent = "This project is unavailable in your account.";
     return;
@@ -5995,12 +6689,13 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
     if (focused) {
       const project = projects.find(entry => entry.id === focused.project);
       if (!project) {
+        settleCommercialRestore(false);
         if (commandReady) paintAtlas();
         projectStatus.textContent = "This project is unavailable in your account.";
         return;
       }
-      missionHeading.textContent = focused.section === "overview" ? project.name
-        : focused.section === "preview-setup" ? "First application" : companySectionLabel(focused.section) ?? project.name;
+      const heading = projectWorkspaceHeading(focused.section, project.name);
+      missionHeading.textContent = heading;
       if (topologyReady) find("[data-mission-scope]").textContent = `${selected.name} / ${project.name}`;
       document.title = `${project.name} · PAIGE Cloud`;
       const accountLink = find("[data-mission-account]");
@@ -6074,7 +6769,10 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       location.replace("/sign-in");
     } else {
       const denied = error.status === 403 || error.status === 404;
-      if (denied) dashboard?.presence.denyOrganization(organization);
+      if (denied) {
+        dashboard?.presence.denyOrganization(organization);
+        settleCommercialRestore(false);
+      }
       if (denied && commandReady) paintAtlas();
       projectStatus.textContent = denied ? "This organization is no longer available to you."
         : `${announcement ? announcement + " " : ""}Projects are temporarily unavailable.`;
@@ -6158,6 +6856,15 @@ async function showWorkspace() {
   initializeDeliveryRecovery(account.number);
   find("[data-account-number]").textContent = account.number;
   find("[data-account-email]").textContent = account.email;
+  if (commercialReady) {
+    commercialAccount = account.number;
+    const saved = commercialPreference();
+    const last = !location.hash && saved.restore && companyReturn(saved.last);
+    if (last && last.section !== "preview-setup" && account.organizations.some(organization => organization.id === last.organization)) {
+      pendingCommercialRestore = saved.last;
+      history.replaceState(null, "", saved.last);
+    }
+  }
   renderOrganizations(account.organizations);
   if (developerReady) developerLink.dataset.missionRoute = "developer";
   renderMissionRoute();

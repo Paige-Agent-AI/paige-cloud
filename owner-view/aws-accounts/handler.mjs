@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { developerCapabilities, developerCapabilitiesPath } from "./developer-capabilities.mjs";
+import { environmentServiceCatalog } from "./service-catalog.mjs";
 import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
 import { previewAgentHeader } from "./private-preview-agent.mjs";
 import { githubDeliverySetupPath, githubDeliveryCallbackPath, githubDeliveryReturnEnvironment } from "./github-delivery-authorization.mjs";
@@ -33,6 +34,8 @@ const codeEnrollmentPosts = new Set(["/sign-up", "/verify-email", "/resend-code"
 const hostedApplicationPages = new Set(["/app", "/app/new"]);
 const hostedApplicationAsset = /^\/app\/assets\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,179}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const gitCommit = /^[a-f0-9]{40}$/;
+const sha256 = /^[a-f0-9]{64}$/;
 const jwt = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const noCodeRecipient = new Set(["NotAuthorizedException", "UserNotFoundException", "InvalidParameterException"]);
 const unusableEnrollmentCode = new Set([...noCodeRecipient, "CodeMismatchException", "ExpiredCodeException", "AliasExistsException"]);
@@ -368,6 +371,104 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, result.inventory);
   }
 
+  async function handleServiceCatalog(event, method, [, organization, project, application, environment]) {
+    if (method !== "GET" || !uuid.test(organization)) throw new RequestError(404, "not_found");
+    const scope = Object.freeze({ organization, project, application, environment });
+    if (event.headers?.[engineeringAgentHeader] !== undefined) {
+      if (!engineeringAgentAccess || sessionToken(event) || event.headers?.origin !== undefined ||
+          event.headers?.[previewAgentHeader] !== undefined) throw new RequestError(401, "sign_in_required");
+      const result = await engineeringAgentAccess.readCatalog(event.headers[engineeringAgentHeader], scope);
+      if (result.status === 401) throw new RequestError(401, "agent_credential_required");
+      if (result.status === 403) throw new RequestError(403, "agent_access_denied");
+      if (result.status !== 200 || !result.catalog) throw new Error("Invalid Agent catalog result");
+      return reply(200, result.catalog);
+    }
+    const actor = await requireAccount(event);
+    const configuration = await records.readWorkloadConfiguration(actor, scope);
+    if (configuration === null) throw new RequestError(404, "not_found");
+    if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
+    // The existing binding read rechecks the current grant and complete target before returning any evidence.
+    const repository = await records.readRepositoryBinding(actor, scope);
+    if (repository === null) throw new RequestError(404, "not_found");
+    return reply(200, environmentServiceCatalog(scope, configuration, repository));
+  }
+
+  async function handleEngineeringAgentConnection(event, method, [, organization, project, application, environment, id, tokenPath]) {
+    const list = method === "GET" && !id;
+    const expectedMethod = id && !tokenPath ? "DELETE" : "POST";
+    const requiresRenewal = Boolean(tokenPath) || (!id && method === "POST");
+    if (!engineeringAgentAccess || !engineeringAgentConnectionsEnabled || (requiresRenewal && !engineeringAgentRenewal) ||
+        (!list && method !== expectedMethod) || !uuid.test(organization) ||
+        (id && !engineeringAgentId.test(id))) throw new RequestError(404, "not_found");
+    if (event.headers?.[engineeringAgentHeader] !== undefined || event.headers?.[previewAgentHeader] !== undefined) {
+      throw new RequestError(401, "sign_in_required");
+    }
+    const scope = Object.freeze({ organization, project, application, environment });
+    if (tokenPath) {
+      if (event.cookies?.length || event.headers?.origin !== undefined) throw new RequestError(401, "agent_credential_required");
+      const { assertion } = readJson(event, ["assertion"], 3072);
+      const grant = await engineeringAgentRenewal(scope, id, assertion);
+      if (!grant) throw new RequestError(401, "agent_credential_required");
+      return reply(200, grant);
+    }
+
+    if (!list && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    if (list) {
+      const after = event.queryStringParameters?.after;
+      if (after !== undefined && (typeof after !== "string" || !engineeringAgentId.test(after))) {
+        throw new RequestError(400, "invalid_cursor");
+      }
+      const page = await records.listEngineeringAgentConnections(actor, scope, after);
+      if (page === null) throw new RequestError(404, "not_found");
+      return reply(200, { ...page, approvalsAvailable: Boolean(engineeringAgentRenewal) });
+    }
+    if (id) {
+      if (!await records.revokeEngineeringAgentConnection(actor, scope, id)) throw new RequestError(404, "not_found");
+      return reply(204);
+    }
+    const { connectionId, publicKey } = readJson(event, ["connectionId", "publicKey"], 512);
+    if (typeof connectionId !== "string" || !engineeringAgentId.test(connectionId) || connectionId === actor ||
+        !isEngineeringAgentPublicKey(publicKey)) throw new RequestError(400, "invalid_grant");
+    if (!await records.acceptEngineeringAgentConnection(actor, scope, connectionId, publicKey)) {
+      throw new RequestError(404, "not_found");
+    }
+    return reply(201, { id: connectionId });
+  }
+
+  async function handleEngineeringAgents(event, method, [, organization, project, application, environment, , , grantId]) {
+    if (!engineeringAgentAccess || !uuid.test(organization) ||
+        !(grantId ? method === "DELETE" && engineeringAgentId.test(grantId) : method === "GET" || method === "POST")) {
+      throw new RequestError(404, "not_found");
+    }
+    if (method !== "GET" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    if (event.headers?.[engineeringAgentHeader] !== undefined || event.headers?.[previewAgentHeader] !== undefined) {
+      throw new RequestError(401, "sign_in_required");
+    }
+    const actor = await requireAccount(event);
+    const scope = { organization, project, application, environment };
+    if (method === "GET") {
+      const agents = await records.listEngineeringAgents(actor, scope);
+      if (agents === null) throw new RequestError(404, "not_found");
+      return reply(200, { agents, canIssue: !publicAccounts });
+    }
+    if (method === "DELETE") {
+      if (!await records.revokeEngineeringAgent(actor, scope, grantId)) throw new RequestError(404, "not_found");
+      return reply(204);
+    }
+    if (publicAccounts) throw new RequestError(403, "agent_admission_required");
+    const { id } = readJson(event, ["id"], 256);
+    if (typeof id !== "string" || !engineeringAgentId.test(id) || id === actor) throw new RequestError(400, "invalid_grant");
+    const { token, digest } = engineeringAgentAccess.issue(id);
+    const result = await records.issueEngineeringAgent(actor, scope, id, digest);
+    if (result === null) throw new RequestError(404, "not_found");
+    if (result.error === "agent_grant_conflict") throw new RequestError(409, result.error);
+    if (result.error === "agent_issuance_limited") throw new RequestError(429, result.error);
+    if (result.id !== id || !Number.isFinite(Date.parse(result.issuedAt)) ||
+        !Number.isFinite(Date.parse(result.expiresAt))) throw new Error("Invalid issued Agent grant");
+    return reply(201, { id, issuedAt: result.issuedAt, expiresAt: result.expiresAt, token });
+  }
+
   async function handleRepositoryBinding(event, method, [, organization, project, application, environment]) {
     if (method !== "GET" || !uuid.test(organization)) throw new RequestError(404, "not_found");
     const actor = await requireAccount(event);
@@ -700,7 +801,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       actor,
       scope: { organization, project, application, environment },
       kind: agentRequest ? "agent" : "account",
-      action: intent?.action ?? (submissionId ? "review-content" : content ? "content" : "metadata"),
+      action: intent?.action ?? (submissionId ? "review-content" : content === "check" ? "observe" : content ? "content" : "metadata"),
       intent, submissionId,
       async registeredApplications() {
         const currentActor = agentRequest ? privatePreviewAgent.authenticate(event, method) : await requireAccount(event);
@@ -766,7 +867,11 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
         body: consoleHtml
       };
     }
+    const agentConnection = typeof path === "string" && path.match(engineeringAgentConnectionPath);
+    if (agentConnection) return handleEngineeringAgentConnection(event, method, agentConnection);
     const workload = typeof path === "string" && path.match(workloadPath);
+    if (workload?.[7] && workload[5] !== "engineering-agents") throw new RequestError(404, "not_found");
+    if (workload?.[5] === "engineering-agents" && !workload[6]) return handleEngineeringAgents(event, method, workload);
     if (workload?.[5] === "configuration") return handleConfiguration(event, method, workload);
     if (workload?.[5] === "inspection" && !workload[6]) return handleObservation(event, method, workload);
     if (workload?.[5] === "published-releases" && !workload[6]) return handleReleaseInventory(event, method, workload);

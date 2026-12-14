@@ -19,6 +19,13 @@ DECLARE
     'cloud_accounts.record_repository_source_admission_v1(uuid, uuid, uuid, text, text, text, uuid, uuid, text, jsonb)'::regprocedure
   ];
   internal_configuration regprocedure := 'cloud_accounts.save_workload_configuration_revision(uuid, uuid, text, text, text, integer, text, integer, boolean)'::regprocedure;
+  internal_agent_sponsor regprocedure := 'cloud_accounts.is_engineering_agent_sponsor(uuid, uuid, text)'::regprocedure;
+  internal_agent_revocation regprocedure := 'cloud_accounts.revoke_agents_on_sponsor_loss()'::regprocedure;
+  internal_agent_doctrine regprocedure := 'cloud_accounts.project_engineering_agent_doctrine(bigint, text)'::regprocedure;
+  internal_agent_admission regprocedure := 'cloud_accounts.project_engineering_agent_admission(uuid, bigint, bigint, text, uuid, timestamptz)'::regprocedure;
+  internal_agent_scoped_admission regprocedure := 'cloud_accounts.project_scoped_engineering_agent_admission(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)'::regprocedure;
+  preparation_binding regprocedure := 'cloud_accounts.read_source_admission_binding_v1(uuid, uuid, text, text, text)'::regprocedure;
+  internal_agent_admission_receipt regprocedure := 'cloud_accounts.has_engineering_agent_admission_receipt(uuid, uuid, text, text, text, uuid, text, bigint, bigint, text, uuid, timestamptz)'::regprocedure;
 BEGIN
   IF EXISTS (
     SELECT 1

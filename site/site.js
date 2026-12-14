@@ -129,9 +129,10 @@ preview.addEventListener("keydown", event => {
 });
 
 document.querySelector(".j-public").addEventListener("click", event => {
-  const link = event.target.closest('a[href^="#j-"]');
+  const link = event.target.closest('a[href^="#j-"], a[href="#integrations"]');
   if (!link) return;
-  const heading = document.getElementById(link.hash.slice(1))?.querySelector("h2");
+  const target = document.getElementById(link.hash.slice(1));
+  const heading = target?.matches("h2") ? target : target?.querySelector("h2");
   if (!heading) return;
   menu.open = false;
   heading.focus({ preventScroll: true });

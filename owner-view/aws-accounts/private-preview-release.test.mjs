@@ -21,6 +21,8 @@ const approved = ["Business room", "Files home"].map(title => {
 
 function setup({ intake = false } = {}) {
   const blobs = new Map();
+  const readCounts = { state: 0, artifact: 0 };
+  let artifactHook;
   const active = new Set([publisher, reviewer, ungranted]);
   let tag = 0;
   let state;
@@ -37,12 +39,12 @@ function setup({ intake = false } = {}) {
     configuration: JSON.stringify({ id: agent, sponsor: publisher, publicKey: publicKey.export({ format: "jwk" }).x, expiresAt }) });
   grants.push({ ...grants[0], kind: "agent", account: agent, actions: ["metadata", "publish", "rollback"] });
   const storage = {
-    async readState() { return state ? { state, tag } : null; },
+    async readState() { readCounts.state++; return state ? { state, tag } : null; },
     async putArtifact(scope, digest, content) {
       if (!blobs.has(digest)) blobs.set(digest, content);
       return digest;
     },
-    async readArtifact(scope, digest) { return blobs.get(digest); },
+    async readArtifact(scope, digest) { readCounts.artifact++; artifactHook?.(); return blobs.get(digest); },
     async compareAndSetState(scope, expected, next) {
       if (expected !== (state ? tag : undefined)) return false;
       state = next;
@@ -71,7 +73,7 @@ function setup({ intake = false } = {}) {
   }
   const signRequest = (method, body, overrides) => signPreviewAgentRequest(privateKey,
     { agent, origin, method, path: route, body: body && JSON.stringify(body), seconds: now.getTime() / 1000, ...overrides });
-  return { request, blobs, state: () => state, signRequest,
+  return { request, blobs, readCounts, onArtifactRead: callback => { artifactHook = callback; }, state: () => state, signRequest,
     revoke: account => active.delete(account), expire: () => { now = new Date(expiresAt); } };
 }
 
@@ -216,4 +218,52 @@ test("an agent grant expires independently of freshly generated assertions", asy
   const { request, signRequest, expire } = setup();
   expire();
   assert.equal((await request("GET", null, route, undefined, null, signRequest("GET"))).statusCode, 401);
+});
+
+test("Preview check reads the exact serving artifact and returns only scoped evidence", async () => {
+  const { request, readCounts, blobs } = setup();
+  const check = route + "/check";
+  assert.equal((await request("GET", null, check)).statusCode, 401);
+  assert.equal((await request("GET", publisher, check)).statusCode, 404);
+  assert.equal((await request("POST", reviewer, check)).statusCode, 404);
+  assert.equal(readCounts.state, 0);
+  const empty = await request("GET", reviewer, check);
+  assert.equal(empty.statusCode, 200);
+  assert.equal(JSON.parse(empty.body).state, "no_release");
+  assert.equal(readCounts.artifact, 0);
+  assert.equal((await request("POST", publisher, route, publish(approved[0], 51, null))).statusCode, 200);
+  const result = await request("GET", reviewer, check);
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.headers["cache-control"], "no-store");
+  assert.deepEqual(JSON.parse(result.body), {
+    schema: "paige.cloud.service-observation.v1",
+    service: "cloud.deployment",
+    source: "private_preview_serving_artifact",
+    scope: { organization, project: "example", application: "design", environment: "preview" },
+    state: "verified",
+    observedAt: "2026-12-01T06:00:00.000Z",
+    evidence: { sha256: approved[0].digest, bytes: approved[0].bytes }
+  });
+  assert.equal(readCounts.artifact, 1);
+  assert.doesNotMatch(result.body, /<html|Business room|version|operation|actor/i);
+  blobs.set(approved[0].digest, Buffer.alloc(approved[0].bytes, 1));
+  const bad = await request("GET", reviewer, check);
+  assert.equal(bad.statusCode, 503);
+  assert.deepEqual(JSON.parse(bad.body), { error: "preview_integrity_unverified" });
+});
+
+test("Preview check discards evidence after a deployment change or grant loss", async () => {
+  const { request, onArtifactRead, revoke, state, signRequest } = setup();
+  assert.equal((await request("POST", publisher, route, publish(approved[0], 52, null))).statusCode, 200);
+  const check = route + "/check";
+  const assertion = signRequest("GET", undefined, { path: check });
+  assert.equal((await request("GET", null, check, undefined, null, assertion)).statusCode, 401);
+  onArtifactRead(() => { state().serving = { ...state().serving, version: "another" }; });
+  const changed = await request("GET", reviewer, check);
+  assert.equal(changed.statusCode, 409);
+  assert.deepEqual(JSON.parse(changed.body), { error: "preview_changed" });
+  onArtifactRead(() => revoke(reviewer));
+  const denied = await request("GET", reviewer, check);
+  assert.equal(denied.statusCode, 404);
+  assert.deepEqual(JSON.parse(denied.body), { error: "not_found" });
 });
