@@ -16,6 +16,7 @@
 | Cognito pool `us-east-2_7GELbwTCI` | provisioned | `cognito-idp list-user-pools` |
 | Observer Lambda `paige-cloud-production-website-observer` | Active, version **1**, revision `b5539ed0` | `list-versions-by-function` |
 | Publisher Lambda `paige-cloud-production-website-publisher` | **DOES NOT EXIST** | `list-functions` |
+| Review receiver Lambda `paige-cloud-production-github-review` | **DOES NOT EXIST** (`ResourceNotFoundException`) | `get-function` |
 | State machine `paige-cloud-production-website` | **DOES NOT EXIST** | `stepfunctions list-state-machines` |
 | Stack `paige-cloud-production-website` | REVIEW_IN_PROGRESS, change set `review-823e80ecf3b48806` AVAILABLE | `list-change-sets` |
 | Secrets `paige-cloud/github-production-website-{admission,observer,publisher}` | exist (Dec 13) | `secretsmanager list-secrets` |
@@ -73,6 +74,8 @@ These are local qualifications. They are not managed activation.
 ## 6. Reviewer identity dependency (open)
 
 Two independent reviewer workloads are required (coder + final RIA) with separately controlled, short-lived credentials. Current AWS contains no Roles Anywhere trust anchor/profile, and the existing OIDC providers do not issue separate reviewer credentials. The GitHub Actions OIDC path is the supported commissioning route (two isolated protected workflows at immutable refs, each with its own role restricted to the exact review POST). Until two actual reviewer subjects exist, protected pre-merge review cannot be satisfied and no self-approval is permitted.
+
+The exact receiver contract and the least-privilege reviewer role templates are recorded in `infra/aws/customer-zero/production-reviewer-commissioning/README.md`. The receiver Lambda `paige-cloud-production-github-review` and its `POST /v1/github-production-review` IAM route are verified absent.
 
 ## 7. What this package does NOT claim
 

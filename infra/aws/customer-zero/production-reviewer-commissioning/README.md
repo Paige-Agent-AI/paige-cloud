@@ -1,0 +1,37 @@
+# Independent reviewer commissioning - preparation only
+
+**Status:** PREPARED. No IAM role, workflow or route exists in AWS. This directory contains the exact contract derived from the recovered receiver source (`github-production-review-receiver.mjs`, sha256 prefix `e5b7a391`) and the Owner's recorded supported commissioning path (ANT-169, 2026-12-14 03:18 UTC).
+
+## Verified prerequisites in AWS (us-east-2, account 915087794461)
+
+| Prerequisite | Verified state |
+|---|---|
+| Review receiver Lambda `paige-cloud-production-github-review` | **ABSENT** (`ResourceNotFoundException`) |
+| HTTP API AWS_IAM route `POST /v1/github-production-review` | **ABSENT** on `lvil8bz0xh` |
+| Publisher Lambda `paige-cloud-production-website-publisher` | **ABSENT** |
+| Observer Lambda `paige-cloud-production-website-observer` | Present, version 1 |
+| GitHub Actions OIDC provider | Present (`token.actions.githubusercontent.com`) |
+| Two reviewer IAM roles with distinct `AROA...` IDs | **ABSENT** |
+| Runtime DB logins (`paige_cloud_website_admit_runtime`, `paige_cloud_website_publish_runtime`) | NOLOGIN / not mounted |
+| Credentials (`...website-admission`, `-observer`, `-publisher` secrets) | Present |
+
+## Receiver identity contract (from source)
+
+- Function ARN must match `arn:aws:lambda:us-east-2:915087794461:function:paige-cloud-production-github-review:<numeric version>`.
+- API Gateway: exact `apiId`, stage `$default`, route key `POST /v1/github-production-review`, AWS_IAM authorization, no raw query string, body <= 2048 bytes.
+- Two seats, `coder` and `ria`, each with a distinct IAM role ID (`AROA...`), role name and actor UUID. The IAM authorizer must present `assumed-role/<roleName>/<sessionName>` and `userId == roleId:sessionName`.
+- The request body is exactly `{reviewId, repositoryId, pullNumber, head, tree, decision}` where decision is `approve` or `withdraw`.
+- The original Trust grant must be current and is re-locked by the authoring port before writing.
+
+## Reviewer role templates (not deployed)
+
+`coder-role-trust.json` and `coder-role-policy.json` (and the equivalent `ria-` files) define the least-privilege pattern:
+
+- Trust: only the existing GitHub Actions OIDC provider, with `aud = sts.amazonaws.com` and an exact fixed `sub` for a protected workflow in an immutable environment.
+- Permission: only `execute-api:Invoke` on the exact POST route of the exact API ID.
+
+`<API_ID>` and the final workflow refs remain parameters to be filled when the route is mounted. Each reviewer workflow must run in its own protected environment, present `id-token: write`, assume only its own role, and post one reviewed decision. A shared workflow or shared role would not satisfy the two-seat requirement.
+
+## Remaining Owner / Identity & Access decision
+
+An approved issuer/runtime and two separately controlled short-lived reviewer identities. This is the genuine reserved dependency recorded in ANT-169; everything else in the chain is engineerable.
