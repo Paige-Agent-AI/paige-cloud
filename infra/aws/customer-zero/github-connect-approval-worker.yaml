@@ -1,0 +1,228 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private Ohio approval worker with an immutable callable version and separately isolated mutable head.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+Parameters:
+  ArtifactBucket:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  WorkerArtifactKey:
+    Type: String
+  WorkerArtifactVersion:
+    Type: String
+    MinLength: 1
+  WorkerCodeSha256:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9+/]{43}='
+  InertArtifactKey:
+    Type: String
+  InertArtifactVersion:
+    Type: String
+    MinLength: 1
+  AccountsClusterIdentifier:
+    Type: String
+    AllowedPattern: '[A-Za-z][A-Za-z0-9-]{0,62}'
+  ApprovalSecretResourceName:
+    Type: String
+    AllowedPattern: 'paige-cloud-github-connect-approval-runtime-[A-Za-z0-9]{6}'
+  SigningSecretResourceName:
+    Type: String
+    AllowedPattern: 'paige-cloud-github-app-signing-[A-Za-z0-9]{6}'
+  AccountsRolePathAndName:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9_+=,.@/-]{1,128}'
+  GitHubAppId:
+    Type: String
+    AllowedPattern: '[1-9][0-9]{0,19}'
+  GitHubAppClientId:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9_.-]{8,100}'
+  Phase:
+    Type: String
+    Default: publish
+    AllowedValues: [publish, isolate, enable]
+Conditions:
+  Ohio: !Equals [!Ref AWS::Region, us-east-2]
+  Isolated: !Not [!Equals [!Ref Phase, publish]]
+  DataEnabled: !And [!Condition Ohio, !Equals [!Ref Phase, enable]]
+Resources:
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Condition: Ohio
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Retain private approval worker diagnostics.
+        must: Keep raw requests, keys, and GitHub tokens out of logs.
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}'
+      RetentionInDays: 14
+  VersionRole:
+    Type: AWS::IAM::Role
+    Condition: Ohio
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Keep the immutable worker execution identity separate from the mutable head.
+        must: Start log-only and attach data access only after isolation is verified.
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: worker-log
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:us-east-2:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}:log-stream:*'
+  MutableRole:
+    Type: AWS::IAM::Role
+    Condition: Ohio
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Run the inert mutable head.
+        must: Allow only exact function diagnostics, never database or Secrets Manager.
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: worker-log
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:us-east-2:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}:log-stream:*'
+  Worker:
+    Type: AWS::Lambda::Function
+    Condition: Ohio
+    DependsOn: Logs
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Publish the real code under a numeric version and isolate the mutable head.
+        must: Apply publish, isolate, and enable as discrete verified changes. Keep the numeric artifact and configuration immutable.
+    Properties:
+      FunctionName: !Ref AWS::StackName
+      Runtime: nodejs24.x
+      Handler: runtime.handler
+      Role: !If [Isolated, !GetAtt MutableRole.Arn, !GetAtt VersionRole.Arn]
+      Timeout: 12
+      MemorySize: 256
+      ReservedConcurrentExecutions: 2
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !If [Isolated, !Ref InertArtifactKey, !Ref WorkerArtifactKey]
+        S3ObjectVersion: !If [Isolated, !Ref InertArtifactVersion, !Ref WorkerArtifactVersion]
+      Environment:
+        Variables: !If
+          - Isolated
+          - {}
+          - CONNECT_ACCOUNTS_CLUSTER_ARN: !Sub 'arn:${AWS::Partition}:rds:us-east-2:${AWS::AccountId}:cluster:${AccountsClusterIdentifier}'
+            CONNECT_CREDENTIAL_ARN: !Sub 'arn:${AWS::Partition}:secretsmanager:us-east-2:${AWS::AccountId}:secret:${ApprovalSecretResourceName}'
+            CONNECT_SIGNING_ARN: !Sub 'arn:${AWS::Partition}:secretsmanager:us-east-2:${AWS::AccountId}:secret:${SigningSecretResourceName}'
+            CONNECT_GITHUB_APP_ID: !Ref GitHubAppId
+            CONNECT_GITHUB_APP_CLIENT_ID: !Ref GitHubAppClientId
+  Version:
+    Type: AWS::Lambda::Version
+    Condition: Ohio
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Freeze the exact code and prepared configuration.
+        must: Create at publish phase and never replace in an existing mount.
+    Properties:
+      FunctionName: !Ref Worker
+      CodeSha256: !Ref WorkerCodeSha256
+  UnqualifiedPolicy:
+    Type: AWS::Lambda::ResourcePolicy
+    Condition: Ohio
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Deny unqualified calls before data privileges are considered.
+        must: Attach only to the exact unqualified function ARN.
+    Properties:
+      ResourceArn: !GetAtt Worker.Arn
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: { AWS: '*' }
+            Action: lambda:InvokeFunction
+            Resource: !GetAtt Worker.Arn
+  LatestPolicy:
+    Type: AWS::Lambda::ResourcePolicy
+    Condition: Ohio
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Deny explicit mutable-head calls independently of unqualified calls.
+        must: Keep the inert log-only mutable configuration after isolation.
+    Properties:
+      ResourceArn: !Sub '${Worker.Arn}:$LATEST'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: { AWS: '*' }
+            Action: lambda:InvokeFunction
+            Resource: !Sub '${Worker.Arn}:$LATEST'
+  VersionPolicy:
+    Type: AWS::Lambda::ResourcePolicy
+    Condition: Ohio
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Admit only the original Accounts Lambda execution role.
+        must: Use an exact numeric version and exact same-account IAM role.
+    Properties:
+      ResourceArn: !Ref Version
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: { AWS: '*' }
+            Action: lambda:InvokeFunction
+            Resource: !Ref Version
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AccountsRolePathAndName}'
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AccountsRolePathAndName}'
+            Action: lambda:InvokeFunction
+            Resource: !Ref Version
+  VersionDataAccess:
+    Type: AWS::IAM::Policy
+    Condition: DataEnabled
+    DependsOn: [UnqualifiedPolicy, LatestPolicy, VersionPolicy]
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Bind the verified immutable worker to its two existing data dependencies.
+        must: Enable only when latest is confirmed inert and log-only. No source mutation or build permissions.
+    Properties:
+      PolicyName: approval-data
+      Roles: [!Ref VersionRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: rds-data:ExecuteStatement
+            Resource: !Sub 'arn:${AWS::Partition}:rds:us-east-2:${AWS::AccountId}:cluster:${AccountsClusterIdentifier}'
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:us-east-2:${AWS::AccountId}:secret:${ApprovalSecretResourceName}'
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:us-east-2:${AWS::AccountId}:secret:${SigningSecretResourceName}'
+Outputs:
+  ApprovalWorkerVersion:
+    Condition: Ohio
+    Value: !Ref Version

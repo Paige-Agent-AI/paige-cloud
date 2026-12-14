@@ -1,0 +1,14 @@
+{
+  "name": "paige-cloud-production-website-observer",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.18.0"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudformation": "3.1178.0",
+    "@aws-sdk/client-cloudfront": "3.1178.0",
+    "@aws-sdk/client-rds-data": "3.1178.0",
+    "@aws-sdk/client-sfn": "3.1178.0"
+  }
+}

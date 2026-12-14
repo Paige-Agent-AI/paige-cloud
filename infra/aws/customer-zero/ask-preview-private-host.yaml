@@ -1,0 +1,260 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One private, read-only Ask PAIGE Preview, served at an isolated AWS HTTPS origin.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  AccountsVersionArn:
+    Type: String
+    AllowedPattern: 'arn:aws:lambda:us-east-2:915087794461:function:paige-cloud-customer-zero-accounts-api:[1-9][0-9]*'
+  PreviewArtifactVersion:
+    Type: String
+    AllowedPattern: '(?!null$)[A-Za-z0-9][A-Za-z0-9_./+=:@-]{0,1023}'
+
+Mappings:
+  VerifiedRelease:
+    AskPreview:
+      Bucket: paige-cloud-customer-zero-artifacts-artifacts-ncciq1oiqdup
+      RuntimeKey: managed-builds/ask-paige/preview/host/56c524a0d7783023aba556aeedda866f3e7845669a910b3bee91404e12deb9e3/runtime.zip
+      RuntimeCode: VsUkoNd4MCOrpVau7dqGbz54RWaakQs77pFAThLeueM=
+
+Resources:
+  PreviewApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: paige-cloud-ask-preview-private
+      ProtocolType: HTTP
+      DisableExecuteApiEndpoint: false
+      Tags:
+        Application: ask-paige
+        Environment: preview
+
+  PreviewLog:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: /aws/lambda/paige-cloud-ask-private-preview-site
+      RetentionInDays: 7
+
+  PreviewRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Serve the eight verified files without runtime access to AWS data or credentials.
+        must: Only permit writes to this host's short-retention Lambda log.
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: write-exact-preview-log
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${PreviewLog}:log-stream:*'
+
+  PreviewFunction:
+    Type: AWS::Lambda::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Deliver the exact build files after the original PAIGE Accounts service authorizes the requested Preview scope.
+        must: Serve from embedded verified bytes with no runtime storage, model, database, or source permissions.
+    Properties:
+      FunctionName: paige-cloud-ask-private-preview-site
+      Runtime: nodejs24.x
+      Handler: runtime.handler
+      Role: !GetAtt PreviewRole.Arn
+      MemorySize: 256
+      Timeout: 4
+      Code:
+        S3Bucket: !FindInMap [VerifiedRelease, AskPreview, Bucket]
+        S3Key: !FindInMap [VerifiedRelease, AskPreview, RuntimeKey]
+        S3ObjectVersion: !Ref PreviewArtifactVersion
+      Environment:
+        Variables:
+          PREVIEW_API_ID: !Ref PreviewApi
+
+  PreviewVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref PreviewFunction
+      CodeSha256: !FindInMap [VerifiedRelease, AskPreview, RuntimeCode]
+      Description: Immutable private artifact from approved Ask PAIGE commit 30672853.
+
+  PreviewGetPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PreviewVersion
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PreviewApi}/$default/GET/*'
+
+  PreviewHeadPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PreviewVersion
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PreviewApi}/$default/HEAD/*'
+
+  AccountsSignInPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AccountsVersionArn
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PreviewApi}/$default/POST/api/cloud/auth/sign-in'
+
+  AccountsSignOutPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AccountsVersionArn
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PreviewApi}/$default/POST/api/cloud/auth/sign-out'
+
+  PreviewAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref PreviewApi
+      Name: paige-accounts-preview-scope
+      AuthorizerType: REQUEST
+      AuthorizerPayloadFormatVersion: '2.0'
+      EnableSimpleResponses: true
+      AuthorizerResultTtlInSeconds: 10
+      IdentitySource: ['$request.header.Cookie']
+      AuthorizerUri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AccountsVersionArn}/invocations'
+
+  PreviewAuthorizerPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AccountsVersionArn
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${PreviewApi}/authorizers/${PreviewAuthorizer}'
+
+  PreviewIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref PreviewApi
+      IntegrationType: AWS_PROXY
+      IntegrationMethod: POST
+      IntegrationUri: !Ref PreviewVersion
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 5000
+
+  AccountsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref PreviewApi
+      IntegrationType: AWS_PROXY
+      IntegrationMethod: POST
+      IntegrationUri: !Ref AccountsVersionArn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 19000
+
+  RootGet:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref PreviewApi
+      RouteKey: 'GET /'
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref PreviewAuthorizer
+      Target: !Sub 'integrations/${PreviewIntegration}'
+
+  RootHead:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref PreviewApi
+      RouteKey: 'HEAD /'
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref PreviewAuthorizer
+      Target: !Sub 'integrations/${PreviewIntegration}'
+
+  AssetGet:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref PreviewApi
+      RouteKey: 'GET /{proxy+}'
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref PreviewAuthorizer
+      Target: !Sub 'integrations/${PreviewIntegration}'
+
+  AssetHead:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref PreviewApi
+      RouteKey: 'HEAD /{proxy+}'
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref PreviewAuthorizer
+      Target: !Sub 'integrations/${PreviewIntegration}'
+
+  SignInPage:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref PreviewApi
+      RouteKey: 'GET /sign-in'
+      AuthorizationType: NONE
+      Target: !Sub 'integrations/${PreviewIntegration}'
+
+  SignInScript:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref PreviewApi
+      RouteKey: 'GET /preview-sign-in.js'
+      AuthorizationType: NONE
+      Target: !Sub 'integrations/${PreviewIntegration}'
+
+  SignInPost:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref PreviewApi
+      RouteKey: 'POST /api/cloud/auth/sign-in'
+      AuthorizationType: NONE
+      Target: !Sub 'integrations/${AccountsIntegration}'
+
+  SignOutPost:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref PreviewApi
+      RouteKey: 'POST /api/cloud/auth/sign-out'
+      AuthorizationType: NONE
+      Target: !Sub 'integrations/${AccountsIntegration}'
+
+  PreviewStage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: [PreviewGetPermission, PreviewHeadPermission, AccountsSignInPermission, AccountsSignOutPermission,
+      PreviewAuthorizerPermission, RootGet, RootHead, AssetGet, AssetHead, SignInPage, SignInScript, SignInPost, SignOutPost]
+    Properties:
+      ApiId: !Ref PreviewApi
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 15
+        ThrottlingRateLimit: 4
+      RouteSettings:
+        'POST /api/cloud/auth/sign-in':
+          ThrottlingBurstLimit: 3
+          ThrottlingRateLimit: 1
+
+Outputs:
+  ApiId:
+    Value: !Ref PreviewApi
+  Origin:
+    Value: !GetAtt PreviewApi.ApiEndpoint
+  SignInUrl:
+    Value: !Sub '${PreviewApi.ApiEndpoint}/sign-in'
+  SiteVersion:
+    Value: !Ref PreviewVersion

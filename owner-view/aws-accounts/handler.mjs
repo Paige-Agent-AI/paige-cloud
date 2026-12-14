@@ -5,10 +5,20 @@ import { setTimeout as delay } from "node:timers/promises";
 import { developerCapabilities, developerCapabilitiesPath } from "./developer-capabilities.mjs";
 import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
 import { previewAgentHeader } from "./private-preview-agent.mjs";
+import { githubDeliverySetupPath, githubDeliveryCallbackPath, githubDeliveryReturnEnvironment } from "./github-delivery-authorization.mjs";
+import { githubDeploymentWebhookPath } from "./github-deployment-events.mjs";
+import { projectProductionDeliveries, projectProductionLifecycle, projectProductionReviews, validProductionCommit } from "./production-deployments.mjs";
+import { normalizeDomainHostname } from "./domain-dns-provider.mjs";
+import { createProductionConversationSubject } from "./production-conversation-subject.mjs";
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
-const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding)(?:\/revisions\/([1-9][0-9]{0,9}))?$/;
+const registrySourcePath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/source-repository$/;
+const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|dns-records|dns-provider|https-status)(?:\/revisions\/([1-9][0-9]{0,9}))?$/;
+const deliverySetupPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/preview\/delivery\/setup$/;
+const productionDeliverySetupPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/production\/delivery\/setup$/;
+const productionConnectReviewPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/production\/delivery\/connection-review$/;
+const productionDeploymentPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/production\/deployments(?:\/([a-f0-9-]{36}|saved|lifecycle))?$/;
 const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content)|\/review\/([a-f0-9-]{36}))?$/;
 const maxConfigurationRevision = 2147483647;
 const resourceId = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -16,9 +26,16 @@ const repositoryName = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/;
 const cookieName = "__Host-paige_cloud_session";
 const cookieAttributes = "Path=/; Secure; HttpOnly; SameSite=Lax";
 const clearSessionCookies = [cookieName + "=; " + cookieAttributes + "; Max-Age=0"];
+const hostedAccountPosts = new Set(["/sign-up", "/verify-email", "/resend-code", "/sign-in", "/sign-out",
+  "/recover", "/reset-password"]);
+const linkEnrollmentPosts = new Set(["/register", "/register/resend", "/register/complete"]);
+const codeEnrollmentPosts = new Set(["/sign-up", "/verify-email", "/resend-code"]);
+const hostedApplicationPages = new Set(["/app", "/app/new"]);
+const hostedApplicationAsset = /^\/app\/assets\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,179}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const jwt = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const noCodeRecipient = new Set(["NotAuthorizedException", "UserNotFoundException", "InvalidParameterException"]);
+const unusableEnrollmentCode = new Set([...noCodeRecipient, "CodeMismatchException", "ExpiredCodeException", "AliasExistsException"]);
 const providerErrors = new Map([
   ["NotAuthorizedException", [401, "invalid_credentials"]],
   ["UserNotFoundException", [401, "invalid_credentials"]],
@@ -120,17 +137,29 @@ function requireResourceId(value) {
 }
 
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
-  privatePreviewRelease, privatePreviewAgent, enrollmentMode = "evaluator-only" }) {
+  privatePreviewRelease, privatePreviewAgent, deliverySetup, githubDeliveryAuthorization, githubDeploymentEvents,
+  productionGitHubWorkflowReceiver, dnsRecords, readHttpsStatus,
+  productionDeployments, productionGitHubDeliveryAuthorization, productionRepositoryConnect, detectDnsProvider,
+  enrollmentMode = "evaluator-only", hostedAccountOrigins = [], readHostedApplication, productionConversation, hostedEnrollment }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
   if (typeof edgeKey !== "string" || Buffer.byteLength(edgeKey) < 32) throw new Error("A private edge key is required");
   const expectedKey = Buffer.from(edgeKey);
+  const hostedOrigins = new Set(hostedAccountOrigins.filter(value => {
+    const host = typeof value === "string" && value.startsWith("https://") ? value.slice(8) : "";
+    return value !== origin && normalizeDomainHostname(host) === host && host !== "paigecloud.tech" &&
+      !host.endsWith(".paigecloud.tech");
+  }));
   if (!["evaluator-only", "members", "public"].includes(enrollmentMode)) throw new Error("Invalid account enrollment mode");
   const publicAccounts = enrollmentMode !== "evaluator-only";
   const eligible = new Set(publicAccounts ? [] : evaluatorEmails.map(requireEmail));
   if (!publicAccounts && !eligible.size) throw new Error("An evaluator allowlist is required for the private pilot");
   if (typeof records.reserveAccountEmail !== "function") throw new Error("Account email admission is required");
   const allowsAccount = email => publicAccounts || eligible.has(email);
+
+  function allowsLinkEnrollment(hostedOrigin) {
+    return publicAccounts && hostedOrigins.has(hostedOrigin) && hostedEnrollment?.allows(hostedOrigin) === true;
+  }
 
   async function reserveEmail(event, lane, email) {
     const address = event.headers?.["x-paige-viewer-ip"];
@@ -156,6 +185,18 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     const account = await records.findIdentity(user);
     if (!account) throw new RequestError(401, "sign_in_required");
     return account;
+  }
+
+  let authorizeProduction;
+  if (hostedOrigins.has(productionConversation?.origin)) {
+    try {
+      authorizeProduction = createProductionConversationSubject({ ...productionConversation,
+        resolveAccount: requireAccount, sessionToken,
+        reportDenial: reason => console.warn("Production Conversation authorization denied", reason),
+        readApplications: (actor, organization, project) => records.registryApplications(actor, organization, project) });
+    } catch {
+      console.error("Production Conversation subject configuration is unavailable");
+    }
   }
 
   async function openVerifiedSession(email, password, code) {
@@ -231,6 +272,32 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       });
     }
     return reply(200, result);
+  }
+
+  async function handleRegistrySource(event, method, [, organization, project, application]) {
+    if (method !== "PATCH" || !uuid.test(organization)) {
+      throw new RequestError(404, "not_found");
+    }
+    if (event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    const { expectedSourceRepository, sourceRepository, environment } = readJson(event,
+      ["expectedSourceRepository", "sourceRepository", "environment"]);
+    if ((environment !== undefined && environment !== "production") ||
+        typeof sourceRepository !== "string" || !repositoryName.test(sourceRepository) ||
+        (expectedSourceRepository !== null && (typeof expectedSourceRepository !== "string" ||
+          !repositoryName.test(expectedSourceRepository)))) throw new RequestError(400, "invalid_repository");
+    const operation = environment === "production" ? "registryReplaceUnboundProductionRepository" : "registryReplaceUnboundRepository";
+    if (typeof records[operation] !== "function") throw new RequestError(404, "not_found");
+    const result = await records[operation](actor, organization, project, application,
+      expectedSourceRepository, sourceRepository);
+    if (!result) throw new RequestError(404, "not_found");
+    if (["repository_changed", "repository_already_bound"].includes(result.error)) throw new RequestError(409, result.error);
+    if (result.error === "invalid_repository") throw new RequestError(400, result.error);
+    if (result.id !== application || typeof result.sourceRepository !== "string" ||
+        result.sourceRepository.toLowerCase() !== sourceRepository.toLowerCase()) {
+      throw new RequestError(503, "repository_update_unavailable");
+    }
+    return reply(200, { id: result.id, sourceRepository: result.sourceRepository });
   }
 
   async function handleConfiguration(event, method, [, organization, project, application, environment, , revision]) {
@@ -309,6 +376,306 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, result);
   }
 
+  async function handleDnsRecords(event, method, [, organization, project, application, environment]) {
+    if (typeof dnsRecords !== "function" || !["GET", "POST"].includes(method) || !uuid.test(organization) || event.rawQueryString) {
+      throw new RequestError(404, "not_found");
+    }
+    if (method === "POST" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    const scope = Object.freeze({ organization, project, application, environment });
+    const change = method === "POST" ? readJson(event, ["action", "name", "type", "expectedVersion", "ttl", "values"]) : undefined;
+    let result;
+    try {
+      result = await dnsRecords({ actor, scope, reading: method === "GET", change });
+    } catch {
+      throw new RequestError(503, method === "GET" ? "dns_read_unavailable" : "dns_change_unconfirmed");
+    }
+    return reply(result.status, result.body);
+  }
+
+  async function handleDnsProvider(event, method, [, organization, project, application, environment]) {
+    if (method !== "POST" || typeof detectDnsProvider !== "function" || !uuid.test(organization) || event.rawQueryString) {
+      throw new RequestError(404, "not_found");
+    }
+    if (event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    const registered = async () => (await records.registryApplications(actor, organization, project))
+      ?.some(entry => entry.id === application && entry.environments?.includes(environment)) === true;
+    if (!await registered()) throw new RequestError(404, "not_found");
+    const hostname = normalizeDomainHostname(readJson(event, ["hostname"], 1024).hostname);
+    if (!hostname) throw new RequestError(400, "invalid_domain_hostname");
+    const result = await detectDnsProvider(hostname);
+    if (await requireAccount(event) !== actor || !await registered()) throw new RequestError(404, "not_found");
+    const zone = normalizeDomainHostname(result?.zone);
+    const nameservers = result?.nameservers;
+    if (result?.status !== "detected" || result.hostname !== hostname || !zone ||
+        (zone !== hostname && !hostname.endsWith("." + zone)) || !Array.isArray(nameservers) ||
+        !nameservers.length || nameservers.length > 16 || !nameservers.every(name => normalizeDomainHostname(name) === name) ||
+        !["namecheap", "other"].includes(result.provider) ||
+        (result.provider === "namecheap" && !["basic", "free", "premium", "hosting"].includes(result.profile))) {
+      throw new RequestError(503, "dns_provider_unavailable");
+    }
+    const target = normalizeDomainHostname(result.routing?.target);
+    const routing = result.routing?.state === "cname" && target && target !== hostname
+      ? { state: "cname", target }
+      : { state: ["address", "missing"].includes(result.routing?.state) ? result.routing.state : "unknown" };
+    return reply(200, { scope: { organization, project, application, environment }, hostname, zone, nameservers,
+      provider: result.provider, ...(result.provider === "namecheap" && { profile: result.profile }), routing });
+  }
+
+  async function handleHttpsStatus(event, method, [, organization, project, application, environment]) {
+    if (method !== "GET" || typeof readHttpsStatus !== "function" || !uuid.test(organization) ||
+        environment !== "production" || event.rawQueryString) throw new RequestError(404, "not_found");
+    const actor = await requireAccount(event);
+    const scope = Object.freeze({ organization, project, application, environment });
+    const result = await readHttpsStatus({ actor, scope });
+    if (await requireAccount(event) !== actor || result.status === 404) throw new RequestError(404, "not_found");
+    if (result.status !== 200) throw new RequestError(503, "https_status_unavailable");
+    return reply(200, result.body);
+  }
+
+  function deliverySessionBinding(event) {
+    return createHmac("sha256", expectedKey).update("github-delivery-session\0" + sessionToken(event)).digest("hex");
+  }
+
+  async function handleGitHubDeliveryReturn(event, method, stage) {
+    if ((!githubDeliveryAuthorization && !productionGitHubDeliveryAuthorization) || method !== "GET") {
+      throw new RequestError(404, "not_found");
+    }
+    const actor = await requireAccount(event);
+    if (typeof event.rawQueryString !== "string" || event.rawQueryString.length > 2048) {
+      throw new RequestError(400, "invalid_github_return");
+    }
+    const query = new URLSearchParams(event.rawQueryString);
+    const authorization = githubDeliveryReturnEnvironment(query) === "production"
+      ? productionGitHubDeliveryAuthorization : githubDeliveryAuthorization;
+    if (!authorization) throw new RequestError(404, "not_found");
+    const location = await authorization.resume({
+      stage, actor, query, sessionBinding: deliverySessionBinding(event),
+      currentSession: async () => await requireAccount(event) === actor,
+    });
+    if (!location) throw new RequestError(409, "github_authorization_unconfirmed");
+    const response = reply(303);
+    response.headers.location = location;
+    response.headers["referrer-policy"] = "no-referrer";
+    return response;
+  }
+
+  async function handleProductionDeliverySetup(event, method, [, organization, project, application]) {
+    const authorization = productionGitHubDeliveryAuthorization;
+    if (!authorization || !uuid.test(organization) || !["GET", "POST"].includes(method)) {
+      throw new RequestError(404, "not_found");
+    }
+    if (method === "POST" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    const scope = Object.freeze({ organization, project, application, environment: "production" });
+    const registered = async () => {
+      const apps = await records.registryApplications(actor, organization, project);
+      return Boolean(apps?.some(app => app.id === application && app.environments?.includes(scope.environment)));
+    };
+    if (!await registered()) throw new RequestError(404, "not_found");
+    if (method === "GET") {
+      const setup = await authorization.readProductionSetup?.({ actor, scope });
+      if (!setup || await requireAccount(event) !== actor || !await registered()) throw new RequestError(404, "not_found");
+      const { phase, repository, connection } = setup;
+      if (!["authorization_required", "review_required", "connected"].includes(phase) ||
+          !repositoryName.test(repository?.name ?? "") ||
+          (phase === "authorization_required" ? repository.id !== null : !/^[1-9][0-9]{0,19}$/.test(repository.id ?? ""))) {
+        throw new RequestError(503, "delivery_setup_unavailable");
+      }
+      if (phase === "connected" && (connection?.repositoryId !== repository.id ||
+          typeof connection.operationId !== "string" || !uuid.test(connection.operationId) ||
+          typeof connection.ref !== "string" || !connection.ref.startsWith("refs/heads/"))) {
+        throw new RequestError(503, "delivery_setup_unavailable");
+      }
+      return reply(200, { contract: "paige.cloud.delivery.setup.v1", scope, phase,
+        repository: { id: repository.id, name: repository.name },
+        ...(phase === "connected" && { connection: {
+          operationId: connection.operationId, repositoryId: connection.repositoryId, ref: connection.ref,
+        } }) });
+    }
+    const intent = readJson(event, ["action"]);
+    if (intent.action !== "authorize") throw new RequestError(400, "invalid_delivery_setup_operation");
+    const authorizationUrl = await authorization.begin({ scope, actor, sessionBinding: deliverySessionBinding(event) });
+    if (!authorizationUrl || await requireAccount(event) !== actor || !await registered()) {
+      throw new RequestError(404, "not_found");
+    }
+    return reply(200, { contract: "paige.cloud.delivery.setup.v1", scope, authorizationUrl });
+  }
+
+  async function handleDeliverySetup(event, method, [, organization, project, application]) {
+    if (!deliverySetup || !uuid.test(organization) || !["GET", "POST"].includes(method)) throw new RequestError(404, "not_found");
+    if (method === "POST" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    const scope = Object.freeze({ organization, project, application, environment: "preview" });
+    const registered = async () => {
+      const apps = await records.registryApplications(actor, organization, project);
+      return Boolean(apps?.some(app => app.id === application && app.environments?.includes(scope.environment)));
+    };
+    if (!await registered()) throw new RequestError(404, "not_found");
+    let intent;
+    if (method === "POST") {
+      intent = readJson(event, ["action", "operationId", "repositoryId", "ref", "expectedOperation", "targetOperationId"]);
+      if (intent.action === "authorize" && Object.keys(intent).length === 1) {
+        intent = { action: "authorize" };
+      } else if (intent.action === "connect" && Object.keys(intent).length === 4 &&
+          typeof intent.operationId === "string" && uuid.test(intent.operationId) &&
+          typeof intent.repositoryId === "string" && /^[1-9][0-9]{0,19}$/.test(intent.repositoryId) &&
+          typeof intent.ref === "string" && /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(intent.ref) &&
+          !/\/\/|\/$|\/-/.test(intent.ref)) {
+        intent = { action: "connect", operationId: intent.operationId, repositoryId: intent.repositoryId, ref: intent.ref };
+      } else if (intent.action === "rollback" && Object.keys(intent).length === 4 &&
+          [intent.operationId, intent.expectedOperation, intent.targetOperationId].every(value => typeof value === "string" && uuid.test(value))) {
+        intent = { action: "rollback", operationId: intent.operationId,
+          expectedOperation: intent.expectedOperation, targetOperationId: intent.targetOperationId };
+      } else {
+        throw new RequestError(400, "invalid_delivery_setup_operation");
+      }
+    }
+
+    if (intent?.action === "authorize" && githubDeliveryAuthorization) {
+      const authorizationUrl = await githubDeliveryAuthorization.begin({ scope, actor, sessionBinding: deliverySessionBinding(event) });
+      if (!authorizationUrl) throw new RequestError(404, "not_found");
+      return reply(200, { contract: "paige.cloud.delivery.setup.v1", scope, authorizationUrl });
+    }
+
+    const revalidate = async () => await requireAccount(event) === actor && await registered();
+    // The protected port owns project administrator authority and checks it at
+    // the original repository/Work effect. This route never elevates a member.
+    const result = await deliverySetup.execute({ actor, scope, intent, revalidate });
+    if (result?.status === 404 || !await revalidate()) throw new RequestError(404, "not_found");
+    if (result?.status === 409) throw new RequestError(409, "delivery_setup_changed");
+    const setup = result?.setup;
+    if (result?.status !== 200 || setup?.contract !== "paige.cloud.delivery.setup.v1" ||
+        !Object.entries(scope).every(([key, value]) => setup.scope?.[key] === value)) {
+      throw new RequestError(503, "delivery_setup_unavailable");
+    }
+    const { phase, repository, eligibleRefs, actions, workflow, serving, rollback, authorizationUrl, connection } = setup;
+    const connectionReceipt = connection && typeof connection.operationId === "string" && uuid.test(connection.operationId) &&
+      typeof connection.repositoryId === "string" && /^[1-9][0-9]{0,19}$/.test(connection.repositoryId) &&
+      connection.repositoryId === repository?.id && typeof connection.ref === "string" &&
+      /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(connection.ref) && !/\/\/|\/$|\/-/.test(connection.ref)
+      ? { operationId: connection.operationId, repositoryId: connection.repositoryId, ref: connection.ref }
+      : undefined;
+    return reply(200, {
+      contract: setup.contract, scope, phase, eligibleRefs,
+      repository: repository && { id: repository.id, name: repository.name },
+      ...(connectionReceipt && { connection: connectionReceipt }),
+      actions: actions && { authorize: actions.authorize === true, connect: actions.connect === true, rollback: actions.rollback === true },
+      workflow: workflow && { yaml: workflow.yaml, reviewUrl: workflow.reviewUrl },
+      serving: serving && { url: serving.url, commit: serving.commit, operationId: serving.operationId },
+      rollback: rollback && { commit: rollback.commit, operationId: rollback.operationId },
+      ...(intent?.action === "authorize" && { authorizationUrl }),
+    });
+  }
+
+  async function handleProductionConnectReview(event, method, [, organization, project, application]) {
+    if (method !== "POST" || !productionRepositoryConnect || !uuid.test(organization)) {
+      throw new RequestError(404, "not_found");
+    }
+    if (event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    const scope = Object.freeze({ organization, project, application, environment: "production" });
+    const revalidate = async () => await requireAccount(event) === actor &&
+      (await records.registryApplications(actor, organization, project))?.some(
+        entry => entry.id === application && entry.environments?.includes(scope.environment)) === true;
+    if (!await revalidate()) throw new RequestError(404, "not_found");
+    const { action, operationId, repositoryId, ref, reviewedCommit, reviewToken } = readJson(event,
+      ["action", "operationId", "repositoryId", "ref", "reviewedCommit", "reviewToken"], 4608);
+    const prepare = action === "prepare" && reviewedCommit === undefined && reviewToken === undefined;
+    const confirm = (action === "approve" || action === "connect") &&
+      validProductionCommit(reviewedCommit) && typeof reviewToken === "string" && reviewToken.length <= 4096;
+    if ((!prepare && !confirm) || typeof operationId !== "string" || !uuid.test(operationId) ||
+        typeof repositoryId !== "string" || !/^[1-9][0-9]{0,19}$/.test(repositoryId) ||
+        typeof ref !== "string" || !/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(ref) || /\/\/|\/$|\/-/.test(ref)) {
+      throw new RequestError(400, "invalid_connection_review");
+    }
+    const perform = productionRepositoryConnect[action];
+    if (typeof perform !== "function") throw new RequestError(404, "not_found");
+    const result = await perform({ actor, scope, operationId, repositoryId, ref, reviewedCommit, reviewToken,
+      sessionBinding: deliverySessionBinding(event), revalidate });
+    if (!await revalidate() || result?.status === 404) throw new RequestError(404, "not_found");
+    if (result?.status === 409) throw new RequestError(409, "connection_review_changed");
+    if (result?.status !== 200) throw new RequestError(503, "connection_review_unavailable");
+    if (prepare) return reply(200, { scope, repository: result.repository, ref: result.ref,
+      commit: result.commit, expiresAt: result.expiresAt, reviewToken: result.reviewToken });
+    if (action === "approve") return reply(200, { scope, operationId: result.operationId, approvalId: result.approvalId });
+    return reply(200, { scope, connection: result.connection });
+  }
+
+  async function handleProductionDeployment(event, method, [, organization, project, application, reviewId]) {
+    const collection = !reviewId ? "discover" : ["saved", "lifecycle"].includes(reviewId) ? reviewId : null;
+    const action = collection === "lifecycle" && method === "POST" ? "rollback" : collection;
+    if (!productionDeployments || !uuid.test(organization) || !["GET", "POST"].includes(method) ||
+        (collection ? (method !== "GET" && action !== "rollback") || typeof productionDeployments[action] !== "function" : !uuid.test(reviewId))) {
+      throw new RequestError(404, "not_found");
+    }
+    if (!collection && typeof productionDeployments[method === "POST" ? "start" : "read"] !== "function") {
+      throw new RequestError(404, "not_found");
+    }
+    if (method === "POST" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    const scope = Object.freeze({ organization, project, application, environment: "production" });
+    const registered = async () => {
+      const apps = await records.registryApplications(actor, organization, project);
+      return apps?.some(app => app.id === application && app.environments?.includes(scope.environment)) === true;
+    };
+    if (!await registered()) throw new RequestError(404, "not_found");
+    const revalidate = async () => await requireAccount(event) === actor && await registered();
+    if (collection) {
+      const options = { actor, scope, revalidate };
+      if (action === "rollback") {
+        const intent = readJson(event, ["operationId", "expectedReleaseId", "targetReleaseId"], 512);
+        if (![intent.operationId, intent.expectedReleaseId, intent.targetReleaseId].every(id => typeof id === "string" && uuid.test(id)) ||
+            intent.expectedReleaseId === intent.targetReleaseId) throw new RequestError(400, "invalid_rollback");
+        Object.assign(options, intent);
+      }
+      const result = await productionDeployments[action](Object.freeze(options));
+      if (!await revalidate() || result?.status === 404) throw new RequestError(404, "not_found");
+      if (action === "rollback") {
+        if (result?.status === 409) throw new RequestError(409, "deployment_rollback_changed");
+        if ([200, 202].includes(result?.status) && result.operationId === options.operationId &&
+            typeof result.workId === "string" && uuid.test(result.workId)) {
+          return reply(result.status, { scope, operationId: result.operationId, workId: result.workId });
+        }
+      }
+      if (result?.status === 200 && action === "lifecycle") {
+        const deployment = projectProductionLifecycle(result.deployment);
+        if (deployment) return reply(200, { scope, deployment });
+      }
+      if (result?.status === 200 && collection === "discover") {
+        const reviews = projectProductionReviews(result.reviews);
+        if (reviews) return reply(200, { scope, reviews });
+      }
+      if (result?.status === 200 && collection === "saved") {
+        const deliveries = projectProductionDeliveries(result.deliveries);
+        if (deliveries) return reply(200, { scope, deliveries });
+      }
+      throw new RequestError(503, "deployment_status_unconfirmed");
+    }
+    const selected = { actor, scope, reviewId, revalidate };
+    const commit = method === "POST" ? readJson(event, ["commit"], 256).commit : undefined;
+    if (method === "POST" && !validProductionCommit(commit)) throw new RequestError(400, "invalid_commit");
+
+    const result = method === "POST"
+      ? await productionDeployments.start(Object.freeze({ ...selected, commit }))
+      : await productionDeployments.read(Object.freeze(selected));
+    if (!await revalidate() || result?.status === 404) throw new RequestError(404, "not_found");
+    if (method === "POST" && result?.status === 409) throw new RequestError(409, "deployment_review_changed");
+    const deployment = result?.deployment;
+    if ((result?.status !== 200 && !(method === "POST" && result?.status === 202)) ||
+        deployment?.reviewId !== reviewId || typeof deployment.operationId !== "string" || !uuid.test(deployment.operationId) ||
+        typeof deployment.workId !== "string" || !uuid.test(deployment.workId) || !validProductionCommit(deployment.commit) ||
+        (commit !== undefined && deployment.commit !== commit) ||
+        !["queued", "building", "built", "failed", "unconfirmed"].includes(deployment.state)) {
+      throw new RequestError(503, "deployment_status_unconfirmed");
+    }
+    const response = reply(result.status, { scope, deployment: { reviewId, operationId: deployment.operationId,
+      workId: deployment.workId, commit: deployment.commit, state: deployment.state } });
+    if (result.status === 202) response.headers.location = event.rawPath;
+    return response;
+  }
+
   async function handlePrivatePreview(event, method, [, organization, project, application, environment, content, submissionId]) {
     if (!privatePreviewRelease || !uuid.test(organization) ||
         (submissionId && !uuid.test(submissionId)) ||
@@ -353,10 +720,38 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (provided.length !== expectedKey.length || !timingSafeEqual(provided, expectedKey)) {
       throw new RequestError(403, "edge_required");
     }
+    const route = typeof path === "string" && path.startsWith(prefix + "/") ? path.slice(prefix.length) : "";
+    const hostedOrigin = event.headers?.["x-paige-cloud-hosted-origin"];
+    if (hostedOrigin !== undefined) {
+      if (!hostedOrigins.has(hostedOrigin)) throw new RequestError(404, "not_found");
+      if (method === "GET" && route === "/session") {
+        await requireAccount(event);
+        return reply(204);
+      }
+      const appPage = hostedApplicationPages.has(path);
+      if ((method === "GET" || method === "HEAD") && (appPage || hostedApplicationAsset.test(path))) {
+        let actor;
+        try {
+          actor = await requireAccount(event);
+        } catch (error) {
+          if (!(error instanceof RequestError) || error.status !== 401 || !appPage) throw error;
+          return { statusCode: 303, headers: { location: "/sign-in", "cache-control": "no-store" }, body: "" };
+        }
+        if (typeof readHostedApplication !== "function") throw new RequestError(503, "application_unavailable");
+        const result = await readHostedApplication({ origin: hostedOrigin, actor, path: appPage ? "/app/index.html" : path, method });
+        if (!result) throw new RequestError(404, "not_found");
+        if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
+        return result;
+      }
+      if (method !== "POST" || !(hostedAccountPosts.has(route) || linkEnrollmentPosts.has(route))) {
+        throw new RequestError(404, "not_found");
+      }
+      if (codeEnrollmentPosts.has(route) && allowsLinkEnrollment(hostedOrigin)) throw new RequestError(404, "not_found");
+    }
     if (path === developerCapabilitiesPath) {
       if (method !== "GET") throw new RequestError(404, "not_found");
       await requireAccount(event);
-      return reply(200, developerCapabilities(workloadObservation));
+      return reply(200, developerCapabilities(workloadObservation, productionDeployments, detectDnsProvider));
     }
     if (method === "GET" && path === "/mission-control" && consoleHtml) {
       try {
@@ -376,15 +771,71 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (workload?.[5] === "inspection" && !workload[6]) return handleObservation(event, method, workload);
     if (workload?.[5] === "published-releases" && !workload[6]) return handleReleaseInventory(event, method, workload);
     if (workload?.[5] === "repository-binding" && !workload[6]) return handleRepositoryBinding(event, method, workload);
+    if (workload?.[5] === "dns-records" && !workload[6]) return handleDnsRecords(event, method, workload);
+    if (workload?.[5] === "dns-provider" && !workload[6]) return handleDnsProvider(event, method, workload);
+    if (workload?.[5] === "https-status" && !workload[6]) return handleHttpsStatus(event, method, workload);
+    const setup = typeof path === "string" && path.match(deliverySetupPath);
+    if (setup) return handleDeliverySetup(event, method, setup);
+    const productionSetup = typeof path === "string" && path.match(productionDeliverySetupPath);
+    if (productionSetup) return handleProductionDeliverySetup(event, method, productionSetup);
+    const connectReview = typeof path === "string" && path.match(productionConnectReviewPath);
+    if (connectReview) return handleProductionConnectReview(event, method, connectReview);
+    const productionDeployment = typeof path === "string" && path.match(productionDeploymentPath);
+    if (productionDeployment) return handleProductionDeployment(event, method, productionDeployment);
+    if (path === githubDeliverySetupPath) return handleGitHubDeliveryReturn(event, method, "setup");
+    if (path === githubDeliveryCallbackPath) return handleGitHubDeliveryReturn(event, method, "callback");
+    if (path === githubDeploymentWebhookPath) {
+      const receiver = event.headers?.["x-github-event"] === "workflow_run" && productionGitHubWorkflowReceiver
+        ? productionGitHubWorkflowReceiver : githubDeploymentEvents;
+      if (!receiver || method !== "POST") throw new RequestError(404, "not_found");
+      return reply(await receiver(event));
+    }
     const preview = typeof path === "string" && path.match(previewReleasePath);
     if (preview) return handlePrivatePreview(event, method, preview);
+    const registrySource = typeof path === "string" && path.match(registrySourcePath);
+    if (registrySource) return handleRegistrySource(event, method, registrySource);
     const registry = typeof path === "string" && path.match(registryPath);
     if (registry) return handleRegistry(event, method, registry[1], registry[2]);
-    const route = typeof path === "string" && path.startsWith(prefix + "/") ? path.slice(prefix.length) : "";
     if (!route) throw new RequestError(404, "not_found");
-    if (method !== "GET" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    if (method !== "GET" && event.headers?.origin !== (hostedOrigin ?? origin)) throw new RequestError(403, "origin_denied");
+    if (linkEnrollmentPosts.has(route) && event.rawQueryString) throw new RequestError(404, "not_found");
 
     switch (method + " " + route) {
+      case "POST /register":
+      case "POST /register/resend": {
+        if (!allowsLinkEnrollment(hostedOrigin)) throw new RequestError(404, "not_found");
+        const start = route === "/register";
+        const body = readJson(event, start ? ["firstName", "lastName", "email"] : ["email"]);
+        const email = requireEmail(body.email);
+        const firstName = start ? requireName(body.firstName) : undefined;
+        const lastName = start ? requireName(body.lastName) : undefined;
+        if (start && /\p{Cc}/u.test(firstName + lastName)) throw new RequestError(400, "invalid_name");
+        await reserveEmail(event, "enrollment", email);
+        const metadata = hostedEnrollment.metadata(hostedOrigin, email);
+        try {
+          if (start) await identity.signUp(email, { firstName, lastName, metadata });
+          else await identity.resendCode(email, metadata);
+        } catch (error) {
+          // A registered address and a new address receive the same response. A resend is always explicit.
+          if (start ? error.name !== "UsernameExistsException" : !noCodeRecipient.has(error.name)) throw error;
+        }
+        return reply(202, { next: "check_email" });
+      }
+      case "POST /register/complete": {
+        if (!allowsLinkEnrollment(hostedOrigin)) throw new RequestError(404, "not_found");
+        const body = readJson(event, ["link", "password"]);
+        const proof = hostedEnrollment.redeem(hostedOrigin, body.link);
+        if (!proof) throw new RequestError(400, "invalid_enrollment_link");
+        const password = requirePassword(body.password, true);
+        try {
+          await identity.confirmSignUp(proof.email, proof.code, password, { hostedEnrollment: true });
+        } catch (error) {
+          if (error.name === "EnrollmentPasswordUnconfirmed") throw new RequestError(503, "enrollment_password_unverified");
+          if (unusableEnrollmentCode.has(error.name)) throw new RequestError(400, "invalid_enrollment_link");
+          throw error;
+        }
+        return reply(204);
+      }
       case "POST /sign-up": {
         const body = readJson(event, ["email", "password"]);
         const email = requireEmail(body.email);
@@ -516,8 +967,11 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     throw new RequestError(404, "not_found");
   }
 
-  return async event => {
+  return async (event, execution) => {
     try {
+      if (event?.type === "REQUEST" && event.requestContext?.apiId === productionConversation?.apiId && authorizeProduction) {
+        return await authorizeProduction(event, execution);
+      }
       return await handle(event);
     } catch (error) {
       const [status, code] = error instanceof RequestError ? [error.status, error.code]

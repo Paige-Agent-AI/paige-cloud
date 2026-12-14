@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createAccountHandler } from "./handler.mjs";
+import { createHash, createHmac } from "node:crypto";
+import { createGitHubDeliveryAuthorization, githubDeliverySetupPath, githubDeliveryCallbackPath } from "./github-delivery-authorization.mjs";
+import { createGitHubRepositoryInstallationRecords } from "./github-repository-installation-records.mjs";
+import { createGitHubDeploymentEvents, githubDeploymentWebhookPath } from "./github-deployment-events.mjs";
+import { createRecoveringGitHubDeploymentPorts } from "./github-deployment-aws.mjs";
+import { createProductionDeploymentClient, createProductionDeploymentWorker } from "./production-deployment-worker.mjs";
 
 const origin = "https://cloud.example.test";
 const allowedEmails = ["a@example.test", "b@example.test"];
@@ -128,6 +134,105 @@ test("authenticator validation denies a verified token for a different account",
   const response = await request("POST", "/sign-in", { body: { email: allowedEmails[0], password, code: "123456" } });
   assert.equal(response.statusCode, 503);
   assert.equal(response.cookies, undefined);
+});
+
+test("a registered production application uses the existing signup and host-only session flow", async () => {
+  const app = "https://shop.customer.com";
+  const other = "https://other.customer.com";
+  const reads = [];
+  const { handle, calls } = fixture({ config: { enrollmentMode: "public", hostedAccountOrigins: [app],
+    async readHostedApplication(selection) {
+      reads.push(selection);
+      return { statusCode: 200, headers: { "cache-control": "private, no-store" }, body: "fixture app" };
+    }
+  } });
+  const email = allowedEmails[0];
+  const send = async (method, route, options) => {
+    const e = event(method, route, { from: app, ...options });
+    e.headers["x-paige-cloud-hosted-origin"] = app;
+    return handle(e);
+  };
+  const readApp = (path, token) => {
+    const e = event("GET", "/session", { token });
+    e.rawPath = path;
+    e.headers["x-paige-cloud-hosted-origin"] = app;
+    return handle(e);
+  };
+
+  assert.equal((await send("GET", "/session")).statusCode, 401);
+  assert.equal((await readApp("/app/new")).headers.location, "/sign-in");
+  assert.equal((await readApp("/app/assets/main.js")).statusCode, 401);
+  assert.deepEqual(reads, []);
+  assert.equal((await send("POST", "/sign-up", { from: other, body: { email } })).statusCode, 403);
+  assert.equal(calls.length, 0);
+  assert.equal((await send("POST", "/sign-up", { body: { email } })).statusCode, 202);
+  assert.equal((await send("POST", "/verify-email", { body: { email, code: "000000", password } })).statusCode, 400);
+  assert.equal((await send("POST", "/verify-email", { body: { email, code: "123456", password } })).statusCode, 204);
+  const session = await send("POST", "/sign-in", { body: { email, password } });
+  assert.equal(session.statusCode, 204);
+  assert.match(session.cookies[0], /^__Host-paige_cloud_session=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Lax;/);
+  assert.doesNotMatch(session.cookies[0], /Domain=/i);
+  const ready = await send("GET", "/session", { token: tokens[0] });
+  assert.equal(ready.statusCode, 204);
+  assert.equal(ready.body, "");
+  assert.equal(ready.headers["cache-control"], "no-store");
+  assert.equal((await readApp("/app/new", tokens[0])).body, "fixture app");
+  assert.equal((await readApp("/app/assets/main.js", tokens[0])).statusCode, 200);
+  assert.equal((await readApp("/app/assets/../account", tokens[0])).statusCode, 404);
+  assert.deepEqual(reads, [
+    { origin: app, actor: "actor-0", path: "/app/index.html", method: "GET" },
+    { origin: app, actor: "actor-0", path: "/app/assets/main.js", method: "GET" },
+  ]);
+  assert.equal((await send("GET", "/account", { token: tokens[0] })).statusCode, 404);
+  assert.equal((await send("POST", "/organizations", { token: tokens[0], body: { name: "Outside the app" } })).statusCode, 404);
+  assert.equal((await send("POST", "/sign-out", { token: tokens[0] })).statusCode, 204);
+  assert.equal((await send("GET", "/session", { token: tokens[0] })).statusCode, 401);
+  assert.equal((await readApp("/app/assets/main.js", tokens[0])).statusCode, 401);
+  assert.equal((await handle(event("GET", "/session"))).statusCode, 404);
+
+  const copied = event("POST", "/sign-up", { from: other, body: { email } });
+  copied.headers["x-paige-cloud-hosted-origin"] = other;
+  assert.equal((await handle(copied)).statusCode, 404);
+  copied.headers["x-paige-cloud-hosted-origin"] = app;
+  copied.headers["x-paige-cloud-edge"] = "wrong";
+  assert.equal((await handle(copied)).statusCode, 403);
+  assert.deepEqual(calls, [["signUp", email]]);
+});
+
+test("the production Conversation subject uses the incumbent Accounts session and current application access", async () => {
+  const app = "https://shop.customer.com";
+  const apiId = "a123456789";
+  const account = "123456789012";
+  const functionArn = "arn:aws:lambda:us-east-2:" + account + ":function:accounts";
+  const authority = { apiId, origin: app, functionArn, edgeKey: "test-only-conversation-edge-credential",
+    scope: { organization: ids[0], project: "project", application: "app", environment: "production" } };
+  let eligible = false;
+  const { handle } = fixture({
+    config: { hostedAccountOrigins: [app], productionConversation: authority },
+    records: { async findIdentity() { return ids[1]; },
+      async registryApplications(actor, org, project) {
+        assert.deepEqual([actor, org, project], [ids[1], ids[0], "project"]);
+        return eligible ? [{ id: "app", environments: ["production"] }] : [];
+      } },
+  });
+  const path = "/api/ask/v1/commands";
+  const request = { type: "REQUEST", version: "2.0", rawPath: path, routeKey: "POST " + path,
+    routeArn: "arn:aws:execute-api:us-east-2:" + account + ":" + apiId + "/$default/POST" + path,
+    requestContext: { apiId, domainName: apiId + ".execute-api.us-east-2.amazonaws.com", stage: "$default",
+      routeKey: "POST " + path, http: { method: "POST" } },
+    headers: { origin: app, "x-paige-cloud-hosted-origin": app, "x-paige-cloud-conversation-edge": authority.edgeKey },
+    cookies: [cookie(tokens[0])] };
+  const execution = { functionVersion: "2", invokedFunctionArn: functionArn + ":2" };
+  assert.deepEqual(await handle(request, execution), { isAuthorized: false });
+  eligible = true;
+  const releaseScope = ids[0] + "/project/app/production";
+  assert.deepEqual(await handle(request, execution), { isAuthorized: true, context: {
+    productionScope: releaseScope, productionActor: ids[1],
+    productionBrowserScope: createHmac("sha256", authority.edgeKey)
+      .update(JSON.stringify(["paige-cloud.conversation.browser-scope.v1", app, releaseScope, ids[1]])).digest("hex"),
+    productionSession: createHash("sha256").update(tokens[0]).digest("hex"),
+  } });
+  assert.deepEqual(await handle({ ...request, cookies: [] }, execution), { isAuthorized: false });
 });
 
 test("public enrollment and recovery use email ownership and scoped accounts regardless of network", async () => {
@@ -333,6 +438,55 @@ test("workload configuration uses current session, exact scope, bounded values a
   const limited = await request("PUT", { token: tokens[0], body: { ...body, expectedRevision: 33 } });
   assert.equal(limited.statusCode, 429);
   assert.equal(JSON.parse(limited.body).error, "configuration_rate_limited");
+});
+
+test("source repository replacement keeps the registered application and uses the signed-in owner", async () => {
+  const writes = [];
+  const productionWrites = [];
+  const { handle, register } = fixture({ records: {
+    async registryReplaceUnboundRepository(actor, organization, project, app, expected, repository) {
+      writes.push({ actor, organization, project, app, expected, repository });
+      if (actor !== "actor-0" || organization !== ids[0]) return null;
+      if (expected !== "Paige-Agent-AI/ask-paige") return { error: "repository_changed" };
+      return { id: app, sourceRepository: repository, privateFields: "withheld" };
+    },
+    async registryReplaceUnboundProductionRepository(actor, organization, project, app, expected, repository) {
+      productionWrites.push({ actor, organization, project, app, expected, repository });
+      if (actor !== "actor-0" || organization !== ids[0]) return null;
+      if (expected !== "Paige-Agent-AI/ask-paige-preview-private") return { error: "repository_changed" };
+      return { id: app, sourceRepository: repository };
+    }
+  } });
+  for (const email of allowedEmails) await register(email);
+  const path = "/api/cloud/v1/organizations/" + ids[0] + "/projects/ask-paige/applications/ask-paige/source-repository";
+  const body = { expectedSourceRepository: "Paige-Agent-AI/ask-paige",
+    sourceRepository: "Paige-Agent-AI/ask-paige-preview-private" };
+  const replace = (opts = {}) => handle({ ...event("PATCH", "", { body, ...opts }), rawPath: path });
+  assert.equal((await replace()).statusCode, 401);
+  assert.equal((await replace({ token: tokens[0], from: "https://different.example.test" })).statusCode, 403);
+  assert.equal((await replace({ token: tokens[0], body: { ...body, actor: "actor-1" } })).statusCode, 400);
+  assert.equal(writes.length, 0);
+  assert.equal((await replace({ token: tokens[1] })).statusCode, 404);
+  assert.equal((await replace({ token: tokens[0], body: { ...body, expectedSourceRepository: null } })).statusCode, 409);
+  const saved = await replace({ token: tokens[0] });
+  assert.equal(saved.statusCode, 200);
+  assert.deepEqual(JSON.parse(saved.body), { id: "ask-paige", sourceRepository: body.sourceRepository });
+  assert.deepEqual(writes.at(-1), { actor: "actor-0", organization: ids[0], project: "ask-paige",
+    app: "ask-paige", expected: body.expectedSourceRepository, repository: body.sourceRepository });
+  const scoped = { environment: "production", expectedSourceRepository: body.sourceRepository,
+    sourceRepository: body.expectedSourceRepository };
+  const ordinaryWrites = writes.length;
+  assert.equal((await replace({ token: tokens[0], body: { ...scoped, environment: "preview" } })).statusCode, 400);
+  assert.equal((await replace({ token: tokens[0], body: scoped, from: "https://different.example.test" })).statusCode, 403);
+  assert.equal(productionWrites.length, 0);
+  assert.equal((await replace({ token: tokens[1], body: scoped })).statusCode, 404);
+  assert.equal((await replace({ token: tokens[0], body: { ...scoped, expectedSourceRepository: null } })).statusCode, 409);
+  const production = await replace({ token: tokens[0], body: scoped });
+  assert.equal(production.statusCode, 200);
+  assert.deepEqual(JSON.parse(production.body), { id: "ask-paige", sourceRepository: scoped.sourceRepository });
+  assert.deepEqual(productionWrites.at(-1), { actor: "actor-0", organization: ids[0], project: "ask-paige",
+    app: "ask-paige", expected: scoped.expectedSourceRepository, repository: scoped.sourceRepository });
+  assert.equal(writes.length, ordinaryWrites);
 });
 
 test("evaluator registration requires confirmation and keeps provider tokens out of the response body", async () => {
@@ -696,3 +850,565 @@ for (const [name, endpoint, providerMethod, resultKey, field] of [
     assert.doesNotMatch(lostSession.body, new RegExp(field));
   });
 }
+
+test("production deployment uses the current customer scope and reopens the accepted Work", async () => {
+  const reviewId = "c90b9cdd-656b-4b79-a15a-d876d908482e";
+  const operationId = "dbe10e12-ec4f-4c82-9e62-2d51d506e341";
+  const workId = "aba29db6-2f1c-4db7-8c01-32f2657424a9";
+  const actorId = "59d8edf5-dd4b-43a2-94da-0f6247e934be";
+  const accountId = "123456789012";
+  const functionArn = `arn:aws:lambda:us-east-2:${accountId}:function:production-deployments:2`;
+  const commit = "a".repeat(40);
+  const path = `/api/cloud/v1/organizations/${ids[0]}/projects/team/applications/app/environments/production/deployments/${reviewId}`;
+  let registered = true;
+  let accesses = 0;
+  let discoveryReads = 0;
+  let revokeDuringDiscovery = false;
+  let reviewsAvailable = true;
+  let revokeDuringSavedRead = false;
+  let revokeDuringLifecycle = false;
+  let rollbackRequest;
+  let rollbackCount = 0;
+  const rollbackWakes = [];
+  let work;
+  const worker = createProductionDeploymentWorker({
+    clock: () => 0,
+    async requireCurrentAccess({ actor, scope }) {
+      return registered && actor === actorId && scope.organization === ids[0];
+    },
+    async readDeployableReviews({ actor, scope }) {
+      discoveryReads++;
+      if (revokeDuringDiscovery) registered = false;
+      return { status: "found", actor, scope, reviews: reviewsAvailable ? [
+        { reviewId, repository: "Team/App", ref: "refs/heads/main", commit, privateReceipt: "never exposed" },
+      ] : [] };
+    },
+    async readSavedDeliveries({ actor, scope }) {
+      if (revokeDuringSavedRead) registered = false;
+      return { status: "found", actor, scope, deliveries: work ? [{ ...work, buildId: "never exposed" }] : [] };
+    },
+    async readLifecycle({ actor, scope }) {
+      if (revokeDuringLifecycle) registered = false;
+      return { status: "found", actor, scope, deployment: { ref: "refs/heads/main", mode: "automatic", paused: false,
+        live: { releaseId: workId, workId: null, commit, hostname: "shop.customer.com", providerArn: "never exposed" },
+        candidate: { workId: reviewId, commit: "b".repeat(40), state: "waiting_for_checks",
+          checks: [{ name: "Smoke test", status: "pending", evidence: "never exposed" }] },
+        lastRollback: { operationId: ids[1], workId: reviewId, targetReleaseId: workId, commit,
+          state: "restored", providerArn: "never exposed" },
+        rollback: { expectedReleaseId: workId, targetReleaseId: operationId, commit: "c".repeat(40) } } };
+    },
+    async registerRollback(request) {
+      assert.equal(request.expectedReleaseId, workId);
+      assert.equal(request.targetReleaseId, operationId);
+      if (rollbackRequest) {
+        assert.deepEqual(request, rollbackRequest);
+        return { ...request, status: "duplicate", workId: reviewId };
+      }
+      rollbackRequest = request;
+      rollbackCount++;
+      return { ...request, status: "accepted", workId: reviewId };
+    },
+    async wakeProductionWork(pointer) {
+      rollbackWakes.push(pointer);
+      return true;
+    },
+    async readWork({ actor, scope, reviewId: selected }) {
+      assert.equal(actor, actorId);
+      assert.deepEqual(scope, { organization: ids[0], project: "team", application: "app", environment: "production" });
+      assert.equal(selected, reviewId);
+      accesses++;
+      return work ? { status: "found", work } : { status: "absent" };
+    },
+    async readReview(selection) {
+      return { ...selection, status: "current", operationId, commit, bindingId: ids[0],
+        installationId: "123", repositoryId: "456", repository: "Team/App", ref: "refs/heads/main",
+        reviewEvidenceSha256: "c".repeat(64), ciEvidenceSha256: "d".repeat(64), validUntil: new Date(5_000).toISOString() };
+    },
+    async readCurrentRepository(repository) {
+      return { ...repository, status: "authorized", commit, providerValidUntil: new Date(5_000).toISOString() };
+    },
+    async registerWork(selection) {
+      assert.equal(selection.commit, commit);
+      work = { ...selection, workId, state: "queued" };
+      return { status: "accepted", work };
+    },
+  });
+  let verifiedQualifier = "2";
+  const productionDeployments = createProductionDeploymentClient({ functionArn, accountId,
+    async invoke(arn, request) {
+      assert.equal(arn, functionArn);
+      assert.equal(Object.hasOwn(request.request, "revalidate"), false);
+      return { StatusCode: 200, ExecutedVersion: verifiedQualifier, Payload: Buffer.from(JSON.stringify(await worker(request))) };
+    },
+  });
+  const { handle, register } = fixture({
+    records: { async findIdentity(user) { return user.subject === "0" ? actorId : ids[1]; },
+      async registryApplications(actor, organization, project) {
+      return registered && actor === actorId && organization === ids[0] && project === "team"
+        ? [{ id: "app", environments: ["production"] }] : null;
+    } },
+    config: { productionDeployments },
+  });
+  await register(allowedEmails[0]);
+  await register(allowedEmails[1]);
+  const send = (method, options = {}, rawPath = path) => handle({ ...event(method, "", options), rawPath });
+  const collection = path.slice(0, path.lastIndexOf("/"));
+  const lifecycle = `${collection}/lifecycle`;
+  const lifecycleView = await send("GET", { token: tokens[0] }, lifecycle);
+  assert.equal(lifecycleView.statusCode, 200);
+  assert.equal(JSON.parse(lifecycleView.body).deployment.live.releaseId, workId);
+  assert.equal(JSON.parse(lifecycleView.body).deployment.live.workId, null);
+  assert.equal(JSON.parse(lifecycleView.body).deployment.candidate.state, "waiting_for_checks");
+  assert.deepEqual(JSON.parse(lifecycleView.body).deployment.lastRollback,
+    { operationId: ids[1], workId: reviewId, targetReleaseId: workId, commit, state: "restored" });
+  assert.doesNotMatch(lifecycleView.body, /never exposed/);
+  assert.equal((await send("GET", { token: tokens[1] }, lifecycle)).statusCode, 404);
+  revokeDuringLifecycle = true;
+  assert.equal((await send("GET", { token: tokens[0] }, lifecycle)).statusCode, 404);
+  registered = true;
+  revokeDuringLifecycle = false;
+  const rollback = { operationId: ids[1], expectedReleaseId: workId, targetReleaseId: operationId };
+  assert.equal((await send("POST", { token: tokens[0], body: rollback, from: "https://other.example.test" }, lifecycle)).statusCode, 403);
+  assert.equal((await send("POST", { token: tokens[0], body: { ...rollback, stackId: "provider" } }, lifecycle)).statusCode, 400);
+  assert.equal((await send("POST", { token: tokens[1], body: rollback }, lifecycle)).statusCode, 404);
+  assert.equal(rollbackCount, 0);
+  assert.equal((await send("POST", { token: tokens[0], body: rollback }, lifecycle)).statusCode, 202);
+  assert.equal((await send("POST", { token: tokens[0], body: rollback }, lifecycle)).statusCode, 200);
+  assert.equal(rollbackCount, 1);
+  assert.deepEqual(rollbackWakes, Array.from({ length: 2 }, () => ({
+    scope: { organization: ids[0], project: "team", application: "app", environment: "production" },
+    operationId: rollback.operationId, workId: reviewId,
+  })));
+  const capabilityResult = await send("GET", { token: tokens[0] }, "/api/cloud/v1/developer/capabilities");
+  assert.ok(JSON.parse(capabilityResult.body).operations.some(operation =>
+    operation.id === "deployment.production.reviews.list" && operation.method === "GET"));
+  assert.ok(JSON.parse(capabilityResult.body).operations.some(operation =>
+    operation.id === "deployment.production.rollback" && operation.method === "POST"));
+  assert.equal((await send("GET", {}, collection)).statusCode, 401);
+  assert.equal((await send("GET", { token: tokens[1] }, collection)).statusCode, 404);
+  assert.equal((await send("POST", { token: tokens[0], body: {} }, collection)).statusCode, 404);
+  assert.equal(discoveryReads, 0);
+  const discover = await send("GET", { token: tokens[0] }, collection);
+  assert.equal(discover.statusCode, 200);
+  assert.equal(discover.headers["cache-control"], "no-store");
+  const discovered = JSON.parse(discover.body);
+  assert.deepEqual(discovered, {
+    scope: { organization: ids[0], project: "team", application: "app", environment: "production" },
+    reviews: [{ reviewId, repository: "Team/App", ref: "refs/heads/main", commit }],
+  });
+  assert.equal(accesses, 0);
+  revokeDuringDiscovery = true;
+  assert.equal((await send("GET", { token: tokens[0] }, collection)).statusCode, 404);
+  registered = true;
+  revokeDuringDiscovery = false;
+  assert.equal((await send("GET")).statusCode, 401);
+  assert.equal((await send("GET", { token: tokens[1] })).statusCode, 404);
+  assert.equal((await send("GET", { token: tokens[0] }, path.replace("production", "preview"))).statusCode, 404);
+  const input = { token: tokens[0], body: { commit: discovered.reviews[0].commit } };
+  assert.equal((await send("POST", { ...input, from: "https://other.example.test" })).statusCode, 403);
+  assert.equal((await send("POST", { ...input, body: { commit, repositoryId: "123" } })).statusCode, 400);
+  assert.equal(accesses, 0);
+  const accepted = await send("POST", input);
+  assert.equal(accepted.statusCode, 202);
+  assert.equal(accepted.headers.location, path);
+  reviewsAvailable = false;
+  work.state = "built";
+  assert.deepEqual(JSON.parse((await send("GET", { token: tokens[0] }, collection)).body).reviews, []);
+  const saved = `${collection}/saved`;
+  const savedResponse = await send("GET", { token: tokens[0] }, saved);
+  assert.equal(savedResponse.statusCode, 200);
+  assert.deepEqual(JSON.parse(savedResponse.body).deliveries, [{ reviewId, operationId, workId, commit, state: "built" }]);
+  assert.equal((await send("GET", { token: tokens[1] }, saved)).statusCode, 404);
+  assert.equal((await send("POST", input, saved)).statusCode, 404);
+  revokeDuringSavedRead = true;
+  assert.equal((await send("GET", { token: tokens[0] }, saved)).statusCode, 404);
+  registered = true;
+  revokeDuringSavedRead = false;
+  work.state = "queued";
+  const reopened = await send("GET", { token: tokens[0] });
+  assert.equal(reopened.statusCode, 200);
+  assert.deepEqual(JSON.parse(reopened.body), JSON.parse(accepted.body));
+  assert.equal(JSON.parse(reopened.body).deployment.repositoryId, undefined);
+  verifiedQualifier = "$LATEST";
+  assert.equal((await send("GET", { token: tokens[0] })).statusCode, 503);
+  registered = false;
+  assert.equal((await send("GET", { token: tokens[0] })).statusCode, 404);
+  assert.equal(accesses, 3);
+  registered = true;
+  verifiedQualifier = "2";
+  delete productionDeployments.start;
+  assert.equal((await send("POST", input)).statusCode, 404);
+  assert.equal((await send("GET", { token: tokens[0] })).statusCode, 200);
+  assert.equal((await send("POST", { token: tokens[0], body: rollback }, lifecycle)).statusCode, 200);
+  assert.equal(rollbackCount, 1);
+});
+
+test("guided delivery setup uses the existing session, exact registered scope and optional protected port", async () => {
+  const askPath = `/api/cloud/v1/organizations/${ids[0]}/projects/project/applications/ask/environments/preview/delivery/setup`;
+  const calls = [];
+  let connection;
+  const { handle, register } = fixture({
+    records: {
+      async registryApplications(actor, organization, project) {
+        return actor === "actor-0" && organization === ids[0] && project === "project"
+          ? [{ id: "ask", environments: ["preview"] }]
+          : null;
+      },
+    },
+    config: {
+      deliverySetup: {
+        async execute({ actor, scope, intent, revalidate }) {
+          assert.equal(await revalidate(), true);
+          calls.push({ actor, scope, intent });
+          return { status: 200, setup: {
+            contract: "paige.cloud.delivery.setup.v1", scope, phase: "choose_ref",
+            repository: { id: "1474828190", name: "Team/ask", internal: "private" },
+            actions: { connect: true }, eligibleRefs: ["refs/heads/main"],
+            authorityRef: "never forwarded", connection,
+          } };
+        },
+      },
+    },
+  });
+  await register(allowedEmails[0]);
+  const invoke = (method, options, rawPath = askPath) => handle({ ...event(method, "", options), rawPath });
+  assert.equal((await invoke("GET", {})).statusCode, 401);
+  assert.equal((await invoke("GET", { token: tokens[0] }, askPath.replace(ids[0], ids[1]))).statusCode, 404);
+  const result = await invoke("GET", { token: tokens[0] });
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(JSON.parse(result.body).repository, { id: "1474828190", name: "Team/ask" });
+  assert.equal(JSON.parse(result.body).authorityRef, undefined);
+  assert.equal(JSON.parse(result.body).connection, undefined);
+  const intent = { action: "connect", operationId: ids[1], repositoryId: "1474828190", ref: "refs/heads/main" };
+  assert.equal((await invoke("POST", { token: tokens[0], from: "https://untrusted.example.test", body: intent })).statusCode, 403);
+  assert.equal((await invoke("POST", { token: tokens[0], body: { ...intent, ref: "refs/tags/main" } })).statusCode, 400);
+  assert.equal((await invoke("POST", { token: tokens[0], body: intent })).statusCode, 200);
+  assert.deepEqual(calls[1], { actor: "actor-0", scope: { organization: ids[0], project: "project", application: "ask", environment: "preview" }, intent });
+  assert.equal(calls.length, 2);
+  const { action, ...receipt } = intent;
+  connection = { ...receipt, internal: "never forwarded" };
+  assert.deepEqual(JSON.parse((await invoke("GET", { token: tokens[0] })).body).connection, receipt);
+  connection = { ...receipt, repositoryId: "123" };
+  assert.equal(JSON.parse((await invoke("GET", { token: tokens[0] })).body).connection, undefined);
+  connection = { ...receipt, ref: "refs/heads/feature//unavailable" };
+  assert.equal(JSON.parse((await invoke("GET", { token: tokens[0] })).body).connection, undefined);
+  assert.equal((await fixture().handle({ ...event("GET", "", { token: tokens[0] }), rawPath: askPath })).statusCode, 404);
+});
+
+async function githubDeliveryFixture() {
+  const scopePath = `/api/cloud/v1/organizations/${ids[0]}/projects/team/applications/product/environments/preview/delivery/setup`;
+  const writes = [];
+  const provider = [];
+  const state = { now: 1_000_000, role: "owner", repository: "Example/Product", admin: true, installed: false,
+    providerRepository: "Example/Product", repositoryId: null, witness: "a".repeat(64) };
+  const installationRecords = createGitHubRepositoryInstallationRecords(async (sql, values) => {
+    const { organization, project, application, environment, ...fields } = values;
+    const operation = { ...fields, scope: { organization, project, application, environment } };
+    if (sql.includes("read_github_repository_installation_scope_v1(")) {
+      if (fields.actor !== "actor-0" || organization !== ids[0] || state.role !== "owner") return null;
+      return { repository: state.repository, repositoryId: state.repositoryId, witness: state.witness };
+    }
+    if (sql.includes("read_github_repository_installation_v1(")) {
+      const prior = writes.find(row => row.operationId === fields.operationId &&
+        row.installationId === fields.installationId && row.witness === fields.witness && row.expiresAt === fields.expiresAt);
+      return prior ? { ...prior, repository: prior.repository.toLowerCase() } : null;
+    }
+    assert.match(sql, /record_github_repository_installation_v1\(/);
+    assert.equal(fields.witness, state.witness);
+    assert.ok(Date.parse(fields.expiresAt) > state.now);
+    writes.push(operation);
+    return { operationId: fields.operationId, replayed: false };
+  });
+  const githubDeliveryAuthorization = createGitHubDeliveryAuthorization({
+    origin, appSlug: "paige-cloud-example", clientId: "Iv1.test-client", clientSecret: "x".repeat(40),
+    stateKey: Buffer.alloc(32, 2), clock: () => state.now,
+    ...installationRecords,
+    async request(url, options) {
+      provider.push({ url, options });
+      if (url === "https://github.com/login/oauth/access_token") {
+        if (options.body.get("code") !== "issued-code") return Response.json({ error: "bad_verification_code" });
+        return Response.json({ access_token: "ghu_fixture_token_12345", refresh_token: "not_persisted" });
+      }
+      if (url === "https://api.github.com/user") {
+        if (state.withdrawOnRead) state.role = "member";
+        if (state.expireOnRead) state.now += 600_000;
+        if (state.changeOnRead) state.witness = "b".repeat(64);
+        return Response.json({ id: 137 });
+      }
+      if (url === "https://api.github.com/user/installations?per_page=100&page=1") {
+        const installations = state.installed ? [{ id: 42, app_slug: "paige-cloud-example", account: { login: "Example" },
+          repository_selection: "selected", suspended_at: null, permissions: { contents: "read", metadata: "read" } }] : [];
+        return Response.json({ total_count: installations.length, installations });
+      }
+      assert.equal(url, "https://api.github.com/user/installations/42/repositories?per_page=100&page=1");
+      assert.equal(options.headers.authorization, "Bearer ghu_fixture_token_12345");
+      return Response.json({ repositories: [{ id: 291, full_name: state.providerRepository, permissions: { admin: state.admin } }] });
+    },
+    async recordAuthorization(proof, revalidate) {
+      assert.equal(Object.isFrozen(proof) && Object.isFrozen(proof.scope), true);
+      return installationRecords.recordAuthorization(proof, revalidate);
+    },
+  });
+  const { handle, register } = fixture({
+    records: {
+      async registryProjects(actor, organization) {
+        return actor === "actor-0" && organization === ids[0] ? [{ id: "team", role: state.role }] : [];
+      },
+      async registryApplications(actor, organization, project) {
+        return actor === "actor-0" && organization === ids[0] && project === "team"
+          ? [{ id: "product", sourceRepository: state.repository, environments: ["preview"] }]
+          : [];
+      },
+    },
+    config: { deliverySetup: { execute: async () => { throw new Error("wrong port"); } }, githubDeliveryAuthorization },
+  });
+  await register(allowedEmails[0]);
+  await register(allowedEmails[1]);
+  const start = (options = {}) => handle({
+    ...event("POST", "", { token: tokens[0], body: { action: "authorize" }, ...options }), rawPath: scopePath,
+  });
+  const returnFromGitHub = (path, query, options = {}) => handle({
+    ...event("GET", "", { token: tokens[0], ...options }), rawPath: path, rawQueryString: new URLSearchParams(query).toString(),
+  });
+  const installation = async () => {
+    const oauth = new URL(JSON.parse((await start()).body).authorizationUrl);
+    assert.equal(oauth.origin + oauth.pathname, "https://github.com/login/oauth/authorize");
+    const response = await returnFromGitHub(githubDeliveryCallbackPath, {
+      state: oauth.searchParams.get("state"), code: "issued-code",
+    });
+    assert.equal(response.statusCode, 303);
+    return new URL(response.headers.location);
+  };
+  const exchange = async (install, options, extra = {}) => {
+    const response = await returnFromGitHub(githubDeliverySetupPath, {
+      state: install.searchParams.get("state"), installation_id: "42", setup_action: "install", ...extra,
+    }, options);
+    if (response.statusCode === 303) state.installed = true;
+    return response;
+  };
+  return { start, installation, exchange, returnFromGitHub, state, writes, provider };
+}
+
+test("ordinary PAIGE account installs its GitHub App and records only verified repository authority", async () => {
+  const flow = await githubDeliveryFixture();
+  const install = await flow.installation();
+  assert.equal(install.origin + install.pathname, "https://github.com/apps/paige-cloud-example/installations/new");
+  const next = await flow.exchange(install);
+  assert.equal(next.statusCode, 303);
+  assert.equal(next.headers["cache-control"], "no-store");
+  const oauth = new URL(next.headers.location);
+  assert.equal(oauth.origin + oauth.pathname, "https://github.com/login/oauth/authorize");
+  assert.equal(oauth.searchParams.get("redirect_uri"), origin + githubDeliveryCallbackPath);
+  assert.deepEqual(flow.provider.map(call => call.url), ["https://github.com/login/oauth/access_token",
+    "https://api.github.com/user/installations?per_page=100&page=1"]);
+  const callback = await flow.returnFromGitHub(githubDeliveryCallbackPath, {
+    state: oauth.searchParams.get("state"), code: "issued-code",
+  });
+  assert.equal(callback.statusCode, 303);
+  const deploymentUrl = `/mission-control#projects/${ids[0]}/team/deployments?application=product&environment=preview`;
+  assert.equal(callback.headers.location, deploymentUrl);
+  const verifier = flow.provider.findLast(call => call.url === "https://github.com/login/oauth/access_token")
+    .options.body.get("code_verifier");
+  assert.equal(oauth.searchParams.get("code_challenge"), createHash("sha256").update(verifier).digest("base64url"));
+  assert.equal(flow.provider.every(({ options }) => options.redirect === "error"), true);
+  assert.equal(flow.writes.length, 1);
+  const [{ operationId, ...proof }] = flow.writes;
+  assert.match(operationId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(proof, { actor: "actor-0", scope: { organization: ids[0], project: "team", application: "product",
+    environment: "preview" }, installationId: "42", repositoryId: "291", repository: "Example/Product", githubUserId: "137",
+    witness: "a".repeat(64), expiresAt: new Date(flow.state.now + 600_000).toISOString() });
+  const providerCalls = flow.provider.length;
+  const repeat = await flow.returnFromGitHub(githubDeliveryCallbackPath, {
+    state: oauth.searchParams.get("state"), code: "issued-code",
+  });
+  assert.equal(repeat.statusCode, 303);
+  assert.equal(repeat.headers.location, deploymentUrl);
+  assert.equal(flow.provider.length, providerCalls);
+  assert.equal(flow.writes.length, 1);
+});
+
+test("GitHub consent expiring during provider verification cannot reach the receipt writer", async () => {
+  const flow = await githubDeliveryFixture();
+  const next = await flow.exchange(await flow.installation());
+  flow.state.expireOnRead = true;
+  const result = await flow.returnFromGitHub(githubDeliveryCallbackPath, {
+    state: new URL(next.headers.location).searchParams.get("state"), code: "issued-code",
+  });
+  assert.equal(result.statusCode, 409);
+  assert.equal(flow.writes.length, 0);
+});
+
+test("GitHub receipt requires the current registration witness and the already known immutable repository ID", async () => {
+  for (const changes of [{ changeOnRead: true }, { repositoryId: "292" }]) {
+    const flow = await githubDeliveryFixture();
+    Object.assign(flow.state, changes);
+    const next = await flow.exchange(await flow.installation());
+    assert.equal((await flow.returnFromGitHub(githubDeliveryCallbackPath, {
+      state: new URL(next.headers.location).searchParams.get("state"), code: "issued-code",
+    })).statusCode, 409);
+    assert.equal(flow.writes.length, 0);
+  }
+});
+
+test("GitHub returns deny missing, foreign, expired, changed and unverified repository authority", async () => {
+  const flow = await githubDeliveryFixture();
+  const { start, installation, exchange, returnFromGitHub, state, writes, provider } = flow;
+  assert.equal((await start({ from: "https://other.example" })).statusCode, 403);
+  state.role = "member";
+  assert.equal((await start()).statusCode, 404);
+  state.role = "owner";
+  const install = await installation();
+  assert.equal((await exchange(install, { token: undefined })).statusCode, 401);
+  assert.equal((await exchange(install, { token: tokens[1] })).statusCode, 409);
+  assert.equal((await exchange(install, {}, { state: "fake" })).statusCode, 409);
+  assert.equal((await exchange(install, {}, { setup_action: "request" })).statusCode, 409);
+  assert.equal((await exchange(install, {}, { installation_id: "../42" })).statusCode, 409);
+  const oauth = new URL((await exchange(install)).headers.location);
+  const query = { state: oauth.searchParams.get("state"), code: "issued-code" };
+  const finish = () => returnFromGitHub(githubDeliveryCallbackPath, query);
+  const beforeDeniedCallbacks = provider.length;
+  assert.equal((await returnFromGitHub(githubDeliveryCallbackPath, Object.entries(query).concat([["code", "second"]]))).statusCode, 409);
+  state.repository = "Other/Changed";
+  assert.equal((await finish()).statusCode, 409);
+  assert.equal(provider.length, beforeDeniedCallbacks);
+  state.repository = "Example/Product";
+  state.admin = false;
+  assert.equal((await finish()).statusCode, 409);
+  state.admin = true;
+  state.providerRepository = "Other/Changed";
+  assert.equal((await finish()).statusCode, 409);
+  state.providerRepository = "Example/Product";
+  state.withdrawOnRead = true;
+  assert.equal((await finish()).statusCode, 409);
+  state.role = "owner";
+  state.now += 600_000;
+  assert.equal((await exchange(install)).statusCode, 409);
+  assert.equal((await finish()).statusCode, 409);
+  assert.equal(writes.length, 0);
+});
+
+test("verified GitHub branch changes reach the existing deployment intake without a customer session", async () => {
+  const changes = [];
+  let result = "accepted";
+  const webhookSecret = "test-only-signing-key-over-thirty-two-characters";
+  const githubDeploymentEvents = createGitHubDeploymentEvents({
+    webhookSecret,
+    async acceptPush(push) {
+      changes.push(push);
+      return result;
+    },
+  });
+  const { handle } = fixture({ config: { githubDeploymentEvents } });
+  const before = "a".repeat(40);
+  const after = "b".repeat(40);
+  const payload = { installation: { id: 42 }, repository: { id: 291 }, ref: "refs/heads/main",
+    before, after, deleted: false, organization: "never-trusted", head_commit: { message: "ignored" } };
+  function delivery(fields, { type = "push", signature, encoded = false } = {}) {
+    const body = Buffer.from(JSON.stringify({ ...payload, ...fields }));
+    return handle({
+      ...event("POST", ""), rawPath: githubDeploymentWebhookPath, isBase64Encoded: encoded,
+      headers: { "x-paige-cloud-edge": defaultEdgeKey, "x-github-event": type, "x-github-delivery": ids[0],
+        "x-hub-signature-256": signature ?? "sha256=" + createHmac("sha256", webhookSecret).update(body).digest("hex") },
+      body: body.toString(encoded ? "base64" : "utf8"),
+    });
+  }
+  assert.equal((await delivery({}, { signature: "sha256=" + "0".repeat(64) })).statusCode, 401);
+  assert.equal((await delivery({}, { type: "pull_request" })).statusCode, 204);
+  assert.equal((await delivery({ ref: "refs/tags/v1" })).statusCode, 204);
+  assert.equal((await delivery({ ref: "refs/heads/feature/../main" })).statusCode, 400);
+  assert.equal((await delivery({ after: [after] })).statusCode, 400);
+  assert.equal(changes.length, 0);
+  assert.equal((await delivery({})).statusCode, 202);
+  assert.equal((await delivery({ ref: "refs/heads/preview/v1.2" }, { encoded: true })).statusCode, 202);
+  assert.equal((await delivery({ ref: "refs/heads/preview/v1.2", deleted: true, after: "0".repeat(40) })).statusCode, 202);
+  assert.deepEqual(changes[0], { deliveryId: ids[0], installationId: "42", repositoryId: "291",
+    ref: "refs/heads/main", previousCommit: before, commit: after });
+  assert.equal(changes[1].ref, "refs/heads/preview/v1.2");
+  assert.equal(changes[2].commit, null);
+  result = "duplicate";
+  assert.equal((await delivery({})).statusCode, 202);
+  result = "ineligible";
+  assert.equal((await delivery({})).statusCode, 204);
+  result = "outcome_unknown";
+  assert.equal((await delivery({})).statusCode, 503);
+});
+
+test("GitHub repository removal and suspension reach protected reconciliation before acknowledgment", async () => {
+  const received = [];
+  const secret = "test-only-signing-key-over-thirty-two-characters";
+  const receive = createGitHubDeploymentEvents({ webhookSecret: secret,
+    acceptPush: () => assert.fail("installation changes are not pushes"),
+    async reconcileInstallation(change) {
+      received.push(change);
+      return change.action === "suspend" ? "outcome_unknown" : "accepted";
+    },
+  });
+  function deliver(type, payload, authorized = true) {
+    const body = JSON.stringify(payload);
+    const signature = authorized ? createHmac("sha256", secret).update(body).digest("hex") : "0".repeat(64);
+    return receive({ headers: { "x-github-event": type, "x-github-delivery": ids[0], "x-hub-signature-256": `sha256=${signature}` }, body });
+  }
+  const removal = { action: "removed", installation: { id: 42 }, repositories_removed: [{ id: 291, full_name: "example/product" }],
+    organization: { id: 56 } };
+  assert.equal(await deliver("installation_repositories", removal, false), 401);
+  assert.equal(await deliver("installation_repositories", { ...removal, repositories_removed: [{ id: "291" }] }), 400);
+  assert.equal(await deliver("installation_repositories", removal), 202);
+  assert.equal(await deliver("installation", { action: "suspend", installation: { id: 42 } }), 503);
+  assert.deepEqual(received, [
+    { deliveryId: ids[0], installationId: "42", type: "installation_repositories", action: "removed", repositoryIds: ["291"] },
+    { deliveryId: ids[0], installationId: "42", type: "installation", action: "suspend", repositoryIds: [] },
+  ]);
+});
+
+test("a configured GitHub deployment route recovers in the same Accounts process after an unavailable dependency", async () => {
+  const secret = "a-fixture-webhook-signing-key-for-warm-recovery";
+  let online = false;
+  let loads = 0;
+  let work = 0;
+  let time = 0;
+  const mounted = createRecoveringGitHubDeploymentPorts(async () => {
+    loads += 1;
+    if (!online) throw new Error("fixture secret unavailable");
+    return {
+      githubDeliveryAuthorization: { async begin() { return "https://github.com/apps/paige-fixture/installations/new"; },
+        async resume() { return "/mission-control#deployments"; } },
+      githubDeploymentEvents: createGitHubDeploymentEvents({ webhookSecret: secret,
+        async acceptPush() { work += 1; return "accepted"; } }),
+    };
+  }, () => time);
+  const { handle, register, request } = fixture({ records: {
+    async registryApplications() { return [{ id: "product", environments: ["preview"] }]; },
+  }, config: { ...mounted, deliverySetup: { execute: () => assert.fail("native App authorization uses its protected port") } } });
+  assert.equal((await register(allowedEmails[0])).statusCode, 204);
+  assert.equal(loads, 0);
+
+  const body = JSON.stringify({ ref: "refs/heads/main", installation: { id: 42 }, repository: { id: 291 },
+    before: "a".repeat(40), after: "b".repeat(40), deleted: false });
+  const pushEvent = { ...event("POST", ""), rawPath: githubDeploymentWebhookPath, body };
+  assert.equal((await handle(pushEvent)).statusCode, 401);
+  assert.equal(loads, 0);
+  pushEvent.headers["x-github-event"] = "push";
+  pushEvent.headers["x-github-delivery"] = ids[0];
+  pushEvent.headers["x-hub-signature-256"] = "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
+  const setup = { ...event("POST", "", { token: tokens[0], body: { action: "authorize" } }),
+    rawPath: `/api/cloud/v1/organizations/${ids[0]}/projects/team/applications/product/environments/preview/delivery/setup` };
+  const failed = await Promise.all([handle(pushEvent), handle(pushEvent)]);
+  assert.deepEqual(failed.map(result => result.statusCode), [503, 503]);
+  assert.equal(loads, 1);
+  assert.equal(work, 0);
+  assert.equal((await handle(setup)).statusCode, 503);
+  assert.equal((await request("GET", "/account", { token: tokens[0] })).statusCode, 200);
+
+  online = true;
+  assert.equal((await handle(pushEvent)).statusCode, 202);
+  assert.equal((await handle(setup)).statusCode, 200);
+  assert.equal(work, 1);
+  assert.equal(loads, 3);
+  time = 60_000;
+  online = false;
+  assert.equal((await handle(pushEvent)).statusCode, 503);
+  assert.equal(work, 1);
+  online = true;
+  assert.equal((await handle(pushEvent)).statusCode, 202);
+  assert.equal(work, 2);
+});

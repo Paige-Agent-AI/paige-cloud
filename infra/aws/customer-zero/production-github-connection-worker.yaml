@@ -1,0 +1,239 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private numeric worker for the production GitHub connection in Ohio.
+
+Parameters:
+  WorkerKind:
+    Type: String
+    AllowedValues: [consent, binding]
+  Phase:
+    Type: String
+    Default: publish
+    AllowedValues: [publish, isolate, enable]
+  ArtifactBucket:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  ArtifactKey:
+    Type: String
+    MinLength: 1
+  ArtifactVersion:
+    Type: String
+    MinLength: 1
+  ArtifactCodeSha256:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9+/]{43}='
+  InertKey:
+    Type: String
+    MinLength: 1
+  InertVersion:
+    Type: String
+    MinLength: 1
+  AccountsRoleName:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9_+=,.@-]{1,64}'
+  AccountsClusterIdentifier:
+    Type: String
+    AllowedPattern: '[A-Za-z][A-Za-z0-9-]{0,62}'
+  ConsentSecretResourceName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|paige-cloud-github-consent-[A-Za-z0-9-]+-[A-Za-z0-9]{6})'
+  BindingSecretResourceName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|paige-cloud-github-connect-approval-runtime-[A-Za-z0-9]{6})'
+  GitHubAppSigningSecretResourceName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|paige-cloud-github-release-evidence-signing-[A-Za-z0-9]{6})'
+  GitHubAppId:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-9][0-9]{0,19})'
+  GitHubAppClientId:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[A-Za-z0-9_.-]{8,100})'
+
+Rules:
+  ConsentUsesOnlyItsDatabaseCredential:
+    RuleCondition: !Equals [!Ref WorkerKind, consent]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref ConsentSecretResourceName, '']]
+          - !Equals [!Ref BindingSecretResourceName, '']
+          - !Equals [!Ref GitHubAppSigningSecretResourceName, '']
+          - !Equals [!Ref GitHubAppId, '']
+          - !Equals [!Ref GitHubAppClientId, '']
+        AssertDescription: The consent worker only receives its original database credential.
+  BindingUsesTheRetainedGitHubApp:
+    RuleCondition: !Equals [!Ref WorkerKind, binding]
+    Assertions:
+      - Assert: !And
+          - !Equals [!Ref ConsentSecretResourceName, '']
+          - !Not [!Equals [!Ref BindingSecretResourceName, '']]
+          - !Not [!Equals [!Ref GitHubAppSigningSecretResourceName, '']]
+          - !Not [!Equals [!Ref GitHubAppId, '']]
+          - !Not [!Equals [!Ref GitHubAppClientId, '']]
+        AssertDescription: The binding worker uses the shared release App and its original database role.
+
+Conditions:
+  Ohio: !Equals [!Ref AWS::Region, us-east-2]
+  Consent: !Equals [!Ref WorkerKind, consent]
+  Isolated: !Not [!Equals [!Ref Phase, publish]]
+  DataEnabled: !And [!Condition Ohio, !Equals [!Ref Phase, enable]]
+
+Resources:
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: Ohio
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/paige-cloud-production-github-${WorkerKind}'
+      RetentionInDays: 14
+
+  VersionRole:
+    Type: AWS::IAM::Role
+    Condition: Ohio
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: worker-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/paige-cloud-production-github-${WorkerKind}:log-stream:*'
+
+  MutableRole:
+    Type: AWS::IAM::Role
+    Condition: Ohio
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: worker-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/paige-cloud-production-github-${WorkerKind}:log-stream:*'
+
+  Worker:
+    Type: AWS::Lambda::Function
+    Condition: Ohio
+    DependsOn: WorkerLogs
+    Properties:
+      FunctionName: !Sub 'paige-cloud-production-github-${WorkerKind}'
+      Runtime: nodejs24.x
+      Handler: runtime.handler
+      Timeout: 12
+      MemorySize: 256
+      Role: !If [Isolated, !GetAtt MutableRole.Arn, !GetAtt VersionRole.Arn]
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !If [Isolated, !Ref InertKey, !Ref ArtifactKey]
+        S3ObjectVersion: !If [Isolated, !Ref InertVersion, !Ref ArtifactVersion]
+      Environment:
+        Variables: !If
+          - Isolated
+          - {}
+          - !If
+            - Consent
+            - CLOUD_DB_CLUSTER_ARN: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${AccountsClusterIdentifier}'
+              CLOUD_DB_NAME: paige_cloud
+              CLOUD_GITHUB_CONSENT_DB_SECRET_ARN: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ConsentSecretResourceName}'
+            - CONNECT_ACCOUNTS_CLUSTER_ARN: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${AccountsClusterIdentifier}'
+              CONNECT_CREDENTIAL_ARN: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${BindingSecretResourceName}'
+              CONNECT_SIGNING_ARN: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GitHubAppSigningSecretResourceName}'
+              CONNECT_GITHUB_APP_ID: !Ref GitHubAppId
+              CONNECT_GITHUB_APP_CLIENT_ID: !Ref GitHubAppClientId
+
+  Version:
+    Type: AWS::Lambda::Version
+    Condition: Ohio
+    Properties:
+      FunctionName: !Ref Worker
+      CodeSha256: !Ref ArtifactCodeSha256
+
+  UnqualifiedPolicy:
+    Type: AWS::Lambda::ResourcePolicy
+    Condition: Ohio
+    Properties:
+      ResourceArn: !GetAtt Worker.Arn
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: { AWS: '*' }
+            Action: lambda:InvokeFunction
+            Resource: !GetAtt Worker.Arn
+
+  LatestPolicy:
+    Type: AWS::Lambda::ResourcePolicy
+    Condition: Ohio
+    Properties:
+      ResourceArn: !Sub '${Worker.Arn}:$LATEST'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: { AWS: '*' }
+            Action: lambda:InvokeFunction
+            Resource: !Sub '${Worker.Arn}:$LATEST'
+
+  VersionPolicy:
+    Type: AWS::Lambda::ResourcePolicy
+    Condition: Ohio
+    Properties:
+      ResourceArn: !Ref Version
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: { AWS: '*' }
+            Action: lambda:InvokeFunction
+            Resource: !Ref Version
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AccountsRoleName}'
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AccountsRoleName}'
+            Action: lambda:InvokeFunction
+            Resource: !Ref Version
+
+  VersionDataAccess:
+    Type: AWS::IAM::Policy
+    Condition: DataEnabled
+    DependsOn: [UnqualifiedPolicy, LatestPolicy, VersionPolicy]
+    Properties:
+      PolicyName: exact-production-connection-data
+      Roles: [!Ref VersionRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: rds-data:ExecuteStatement
+            Resource: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${AccountsClusterIdentifier}'
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !If
+              - Consent
+              - [!Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ConsentSecretResourceName}']
+              - - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${BindingSecretResourceName}'
+                - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GitHubAppSigningSecretResourceName}'
+
+Outputs:
+  WorkerVersionArn:
+    Condition: Ohio
+    Value: !Ref Version

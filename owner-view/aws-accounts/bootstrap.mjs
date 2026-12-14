@@ -76,6 +76,9 @@ async function bootstrap(previewOnly) {
   const repositoryBinding = await readFile(new URL("../sql/cloud-accounts/010-repository-binding.sql", import.meta.url), "utf8");
   const repositoryBindingTransitions = await readFile(new URL("../sql/cloud-accounts/011-repository-binding-transitions.sql", import.meta.url), "utf8");
   const privatePreviewSetup = await readFile(new URL("../sql/cloud-accounts/012-private-preview-setup.sql", import.meta.url), "utf8");
+  const sourceAdmission = previewOnly ? null : await readFile(
+    new URL("../sql/cloud-accounts/013-repository-source-admission.sql", import.meta.url), "utf8"
+  );
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
     ["006", configurationHistory], ["007", accountEmailAdmission], ["008", accountEmailCapacity],
@@ -112,6 +115,7 @@ async function bootstrap(previewOnly) {
       }
     }
     applied = (await applyAdditiveMigration("012", privatePreviewSetup, execute)) || applied;
+    if (sourceAdmission) applied = (await applyAdditiveMigration("013", sourceAdmission, execute)) || applied;
     await data.send(new CommitTransactionCommand(transaction));
   } catch (error) {
     try {
@@ -145,7 +149,10 @@ async function bootstrap(previewOnly) {
       AND NOT has_table_privilege(current_user, 'cloud_accounts.account_email_admission', 'SELECT, INSERT, UPDATE, DELETE')
       AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_bindings', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
       ${previewOnly ? "" : `AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_binding_operations', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-      AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)', 'EXECUTE')`}
+      AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_binding_operation(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text)', 'EXECUTE')
+      AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_binding_operation_v2(uuid, uuid, uuid, text, text, text, uuid, uuid, text, text, text, text, text, text, text, text)', 'EXECUTE')
+      AND NOT has_table_privilege(current_user, 'cloud_accounts.repository_source_admissions', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+      AND NOT has_function_privilege(current_user, 'cloud_accounts.record_repository_source_admission_v1(uuid, uuid, uuid, text, text, text, uuid, uuid, text, jsonb)', 'EXECUTE')`}
       AND NOT has_table_privilege(current_user, 'cloud_accounts.workload_configuration_revisions', 'SELECT, INSERT, UPDATE, DELETE')`
   }));
   if (check.records?.[0]?.[0]?.booleanValue !== true) throw new Error("Application database login was not confirmed");

@@ -37,6 +37,10 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['false', 'true']
+  ProductionDelivery:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
 
 Conditions:
   RouteGovernedAccess: !Equals [!Ref SiteAccessMode, route-governed]
@@ -44,6 +48,7 @@ Conditions:
   VersionedWebsite: !Not [!Equals [!Ref WebsiteReleaseRevision, '']]
   FolioWebsiteEnabled: !And [!Condition RouteGovernedAccess, !Condition PublicDomain, !Not [!Equals [!Ref FolioWebsiteRevision, '']]]
   PreviewDeliveryEnabled: !And [!Condition RouteGovernedAccess, !Equals [!Ref PrivatePreviewDelivery, 'true']]
+  ProductionDeliveryEnabled: !And [!Condition RouteGovernedAccess, !Equals [!Ref ProductionDelivery, 'true']]
 
 Resources:
   Website:
@@ -87,20 +92,26 @@ Resources:
       FunctionConfig:
         Comment: Govern Customer Zero routes and keep account permissions at the origin
         Runtime: cloudfront-js-2.0
-      FunctionCode: !Sub |
+      FunctionCode: !Sub
+      - |
+        var mode = '${SiteAccessMode}';
+        var publicDomain = '${HasPublicDomain}' === 'true';
         var accountPages = ['/sign-in', '/signup', '/verify-email', '/recover', '/reset-password', '/account'];
         var marketingAssets = ['/', '/index.html', '/site.css', '/site.js',
           '/cloud-bracket.svg', '/favicon.svg', '/favicon.ico', '/instrument-sans.woff2', '/instrument-sans-OFL.txt'];
         var accountAssets = ['/account.css', '/account.js'];
         var experienceAssets = ['/experience/index.html', '/experience/index.css', '/experience/workspace.html',
           '/experience/workspace.css', '/experience/workspace.js'];
-        var folioAssets = ['/folio/files/index.html', '/folio/files/workspace.html', '/folio/present/index.html',
-          '/folio/present/studio.html', '/folio/present/room.html', '/folio/assets/cover.webp',
-          '/folio/assets/folio.css', '/folio/assets/folio.js'];
+        var folioAssets = ['/files/index.html', '/files/workspace.html', '/files/visuals.html',
+          '/present/index.html', '/present/studio.html', '/present/room.html', '/present/visuals.html',
+          '/experience/index.html', '/assets/cover.webp', '/assets/folio.css', '/assets/folio.js',
+          '/assets/visuals.css', '/assets/experience.js'];
         var authPrefix = '/api/cloud/auth/';
         var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
-        var workload = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/[a-z0-9][a-z0-9-]{0,47}\/(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
-        var privatePreview = /^(\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/preview\/private-preview)(?:\/(content|review\/[a-f0-9-]{36}))?$/;
+        var githubReturn = /^\/api\/cloud\/v1\/delivery\/github\/(?:setup|callback)$/;
+        var environmentRoute = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(.+)$/;
+        var workload = /^(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
+        var privatePreview = /^private-preview(?:\/(content|review\/[a-f0-9-]{36}))?$/;
 
         function response(status, description, type, method, body) {
           var result = { statusCode: status, statusDescription: description, headers: {
@@ -137,117 +148,164 @@ Resources:
           return result;
         }
 
+        function requireSession(request) {
+          return hasSessionCookie(request) ? request :
+            fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
+        }
+
         function hasSessionCookie(request) {
           var cookie = request.cookies && request.cookies['__Host-paige_cloud_session'];
           return cookie && typeof cookie.value === 'string' && cookie.value.length <= 3800 &&
             /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cookie.value);
         }
 
-        function folioQuery(query) {
+        function folioQuery(query, uri) {
           var fields = ['source', 'version', 'edition', 'title'].filter(function (name) {
             var field = query && query[name];
             return field && /^(?:[A-Za-z0-9_.!~*'()+-]|%[A-Fa-f0-9]{2}){1,256}$/.test(field.value);
           }).map(function (name) { return name + '=' + query[name].value; });
+          var app = query && query.app && query.app.value;
+          if (uri === '/folio/experience/index.html' && (app === 'files' || app === 'present')) fields.push('app=' + app);
           return fields.length ? '?' + fields.join('&') : '';
         }
 
         function handler(event) {
           var request = event.request;
+          var method = request.method;
           var uri = request.uri;
-          var reads = request.method === 'GET' || request.method === 'HEAD';
-          var isApi = uri.indexOf('/api/') === 0;
-          var folio = uri === '/folio' || uri.indexOf('/folio/') === 0;
-          if ('${PublicCertificateArn}' !== '' && request.headers.host.value !== 'paigecloud.tech') {
+          var reads = method === 'GET' || method === 'HEAD';
+          var isApi = uri.startsWith('/api/');
+          var folio = uri === '/folio' || uri.startsWith('/folio/');
+          if (publicDomain && request.headers.host.value !== 'paigecloud.tech') {
             if (!reads || isApi) return fault(403, 'Forbidden', 'canonical_host_required', request, isApi,
               'Use PAIGE Cloud', 'Open this page at paigecloud.tech.');
             var source = request.querystring && request.querystring.from && request.querystring.from.value;
-            var suffix = folio ? folioQuery(request.querystring) :
-              (['get-started', 'header-sign-in', 'footer-sign-in'].indexOf(source) === -1 ? '' : '?from=' + source);
-            var redirect = response(307, 'Temporary Redirect', 'text/html', request.method, '');
+            var suffix = folio ? folioQuery(request.querystring, uri) :
+              (['get-started', 'header-sign-in', 'footer-sign-in'].includes(source) ? '?from=' + source : '');
+            var redirect = response(307, 'Temporary Redirect', 'text/html', method, '');
             redirect.headers.location = { value: 'https://paigecloud.tech' + uri + suffix };
             return redirect;
           }
           var evaluator = event.viewer.ip === '${EvaluatorIp}';
           if (folio) {
-            if ('${SiteAccessMode}' !== 'route-governed' || '${FolioWebsiteRevision}' === '' || '${PublicCertificateArn}' === '') {
-              return response(404, 'Not Found', 'text/plain', request.method, 'Folio page not found.');
+            if (mode !== 'route-governed' || '${FolioWebsiteRevision}' === '' || !publicDomain) {
+              return response(404, 'Not Found', 'text/plain', method, 'Folio page not found.');
             }
-            if (!reads) return response(403, 'Forbidden', 'text/plain', request.method, 'This website is read only.');
+            if (!reads) return response(403, 'Forbidden', 'text/plain', method, 'This website is read only.');
             var folioDirectory = uri === '/folio' || uri === '/folio/' ? '/folio/files/' :
               (uri === '/folio/files' || uri === '/folio/present' ? uri + '/' : '');
             if (folioDirectory) {
-              var folioRedirect = response(308, 'Permanent Redirect', 'text/plain', request.method, '');
+              var folioRedirect = response(308, 'Permanent Redirect', 'text/plain', method, '');
               folioRedirect.headers.location = { value: folioDirectory + folioQuery(request.querystring) };
               return folioRedirect;
             }
             if (uri === '/folio/files/' || uri === '/folio/present/') request.uri = uri + 'index.html';
-            if (folioAssets.indexOf(request.uri) !== -1) return request;
-            return response(404, 'Not Found', 'text/plain', request.method, 'Folio page not found.');
+            if (folioAssets.includes(request.uri.slice('/folio'.length))) return request;
+            return response(404, 'Not Found', 'text/plain', method, 'Folio page not found.');
           }
-          if (uri === '/experience' || uri.indexOf('/experience/') === 0) {
-            if (!reads || ('${SiteAccessMode}' !== 'route-governed' && !evaluator)) {
-              return response(403, 'Forbidden', 'text/plain', request.method, 'This experience is unavailable.');
+          if (uri === '/experience' || uri.startsWith('/experience/')) {
+            if (!reads || (mode !== 'route-governed' && !evaluator)) {
+              return response(403, 'Forbidden', 'text/plain', method, 'This experience is unavailable.');
             }
             if (uri === '/experience') {
-              var directory = response(308, 'Permanent Redirect', 'text/html', request.method, '');
+              var directory = response(308, 'Permanent Redirect', 'text/html', method, '');
               directory.headers.location = { value: '/experience/' };
               return directory;
             }
             if (uri === '/experience/') request.uri = '/experience/index.html';
-            if (experienceAssets.indexOf(request.uri) !== -1) return request;
-            return response(404, 'Not Found', 'text/plain', request.method, 'Experience not found.');
+            if (experienceAssets.includes(request.uri)) return request;
+            return response(404, 'Not Found', 'text/plain', method, 'Experience not found.');
           }
-          // Replace client input. The origin accepts this budget signal only through the trusted edge.
           request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
-          var accountPage = accountPages.indexOf(uri) !== -1;
-          if ('${SiteAccessMode}' === 'marketing-public' && !evaluator) {
-            if (reads && marketingAssets.indexOf(uri) !== -1) return request;
+          var accountPage = accountPages.includes(uri);
+          if (mode === 'marketing-public' && !evaluator) {
+            if (reads && marketingAssets.includes(uri)) return request;
             return fault(403, 'Forbidden', 'evaluator_network_required', request, isApi,
               'Private preview', 'Account access is available from the approved evaluator connection.');
           }
-          if ('${SiteAccessMode}' !== 'route-governed') {
+          if (mode !== 'route-governed') {
             if (!evaluator) {
               if (isApi) return fault(403, 'Forbidden', 'evaluator_network_required', request, true, '', '');
-              return response(403, 'Forbidden', 'text/plain', request.method, 'Open this page from the approved evaluator connection.');
+              return response(403, 'Forbidden', 'text/plain', method, 'Open this page from the approved evaluator connection.');
             }
             if (accountPage) request.uri = '/account-entry.html';
             return request;
           }
-          if (reads && (marketingAssets.indexOf(uri) !== -1 || accountAssets.indexOf(uri) !== -1)) return request;
+          if (reads && (marketingAssets.includes(uri) || accountAssets.includes(uri))) return request;
 
-          var auth = uri.indexOf(authPrefix) === 0 ? uri.slice(authPrefix.length) : '';
+          var auth = uri.startsWith(authPrefix) ? uri.slice(authPrefix.length) : '';
+          if (method === 'POST' && uri === '/api/cloud/v1/delivery/github/webhook') return request;
           if (reads && accountPage) {
             if (uri === '/account' && !hasSessionCookie(request)) return signinRedirect(request);
             request.uri = '/account-entry.html';
             return request;
           }
-          if (request.method === 'POST' &&
-              ['sign-up', 'verify-email', 'resend-code', 'sign-in', 'sign-out', 'recover', 'reset-password'].indexOf(auth) !== -1) return request;
+          if (method === 'POST' &&
+              ['sign-up', 'verify-email', 'resend-code', 'sign-in', 'sign-out', 'recover', 'reset-password'].includes(auth)) return request;
 
           if (reads && uri === '/mission-control') {
             if (!hasSessionCookie(request)) return signinRedirect(request);
             return request;
           }
-          var preview = uri.match(privatePreview);
+          var target = uri.match(environmentRoute);
+          var isPreview = target && target[1] === 'preview';
+          var preview = isPreview && target[2].match(privatePreview);
           if (preview) {
             if ('${PrivatePreviewDelivery}' !== 'true' ||
-                !(request.method === 'GET' || (request.method === 'POST' && !preview[2]))) {
+                !(method === 'GET' || (method === 'POST' && !preview[1]))) {
               return fault(404, 'Not Found', 'not_found', request, true, '', '');
             }
             var assertion = request.headers['x-paige-preview-assertion'];
-            var agent = !preview[2] && assertion && typeof assertion.value === 'string' && assertion.value.length <= 2048;
-            if (!agent && !hasSessionCookie(request)) return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
-            return request;
+            var agent = !preview[1] && assertion && typeof assertion.value === 'string' && assertion.value.length <= 2048;
+            return agent ? request : requireSession(request);
           }
-          if ((request.method === 'GET' && uri === '/api/cloud/v1/developer/capabilities') ||
+          if ((method === 'GET' && (uri === '/api/cloud/v1/developer/capabilities' || githubReturn.test(uri) ||
+              (target && target[1] === 'production' && target[2] === 'https-status'))) ||
+              (isPreview && target[2] === 'delivery/setup' && (method === 'GET' || method === 'POST')) ||
               auth === 'account' || /^organizations(?:\/[a-fA-F0-9-]{36})?$/.test(auth) ||
-              registry.test(uri) || workload.test(uri)) {
-            if (!hasSessionCookie(request)) return fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
-            return request;
+              registry.test(uri) || (target && workload.test(target[2]))) {
+            return requireSession(request);
           }
           return fault(404, 'Not Found', 'not_found', request, isApi,
             'Page not found', 'Check the address or return to the PAIGE Cloud website.');
         }
+      - HasPublicDomain: !If [PublicDomain, 'true', 'false']
+
+  ProductionDeliveryAccess:
+    Type: AWS::CloudFront::Function
+    Condition: ProductionDeliveryEnabled
+    Properties:
+      Name: !Sub '${AWS::StackName}-production-delivery'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Limit production delivery requests before forwarding to Accounts
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub
+      - |
+        function deny(statusCode, error) {
+          return { statusCode: statusCode, body: JSON.stringify({ error: error }), headers: {
+            'cache-control': { value: 'no-store' }, 'content-type': { value: 'application/json' }
+          } };
+        }
+        function handler(event) {
+          var request = event.request;
+          if ('${HasPublicDomain}' === 'true' && request.headers.host.value !== 'paigecloud.tech') {
+            return deny(403, 'canonical_host_required');
+          }
+          var route = request.uri.match(/^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/production\/(.+)$/);
+          var action = route && route[1];
+          var get = request.method === 'GET';
+          if (!((get && /^deployments(?:\/(?:saved|[a-f0-9-]{36}))?$/.test(action)) ||
+              ((get || request.method === 'POST') && /^(?:delivery\/(?:setup|connection-review)|deployments\/lifecycle)$/.test(action)))) {
+            return deny(404, 'not_found');
+          }
+          var cookie = request.cookies && request.cookies['__Host-paige_cloud_session'];
+          if (!cookie || typeof cookie.value !== 'string' || cookie.value.length > 3800 ||
+              !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cookie.value)) return deny(401, 'sign_in_required');
+          request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
+          return request;
+        }
+      - HasPublicDomain: !If [PublicDomain, 'true', 'false']
 
   AccountsRequestPolicy:
     Type: AWS::CloudFront::OriginRequestPolicy
@@ -262,6 +320,21 @@ Resources:
           Headers: [Origin, Content-Type, X-Paige-Viewer-IP]
         QueryStringsConfig:
           QueryStringBehavior: none
+
+  RepositoryGitHubRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-repository-github'
+        CookiesConfig:
+          CookieBehavior: whitelist
+          Cookies: [__Host-paige_cloud_session]
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers: [Content-Type, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery]
+        QueryStringsConfig:
+          QueryStringBehavior: whitelist
+          QueryStrings: [state, installation_id, setup_action, code, error]
 
   PreviewReleaseRequestPolicy:
     Condition: PreviewDeliveryEnabled
@@ -494,6 +567,45 @@ Resources:
               FunctionAssociations:
                 - EventType: viewer-request
                   FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
+            - !Ref AWS::NoValue
+          - PathPattern: /api/cloud/v1/delivery/github/*
+            TargetOriginId: accounts
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: !Ref RepositoryGitHubRequestPolicy
+            ResponseHeadersPolicyId: !Ref BrowserSecurity
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
+          - !If
+            - ProductionDeliveryEnabled
+            - PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/production/deployments*
+              TargetOriginId: accounts
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: !Ref AccountsRequestPolicy
+              ResponseHeadersPolicyId: !Ref BrowserSecurity
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt ProductionDeliveryAccess.FunctionARN
+            - !Ref AWS::NoValue
+          - !If
+            - ProductionDeliveryEnabled
+            - PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/production/delivery/*
+              TargetOriginId: accounts
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: !Ref AccountsRequestPolicy
+              ResponseHeadersPolicyId: !Ref BrowserSecurity
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt ProductionDeliveryAccess.FunctionARN
             - !Ref AWS::NoValue
           - PathPattern: /api/cloud/v1/*
             TargetOriginId: accounts

@@ -8,6 +8,50 @@ Parameters:
   SiteOrigin:
     Type: String
     AllowedPattern: 'https://[a-zA-Z0-9.-]+'
+  HostedAccountOrigins:
+    Type: CommaDelimitedList
+    Default: ''
+    AllowedPattern: '(?:|https://[a-z0-9](?:[a-z0-9.-]{0,250}[a-z0-9])?)'
+    Description: Approved production application origins for the hosted Accounts entry paths.
+  HostedEnrollmentOrigins:
+    Type: CommaDelimitedList
+    Default: ''
+    AllowedPattern: '(?:|https://[a-z0-9](?:[a-z0-9.-]{0,250}[a-z0-9])?)'
+    Description: Exact hosted Accounts origins opted in to public email-link registration.
+  HostedEnrollmentEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+  HostedEnrollmentMessageArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|arn:aws:lambda:us-east-2:[0-9]{12}:function:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]*[a-zA-Z_-][a-zA-Z0-9_-]*)'
+    Description: Cognito custom message alias pinned to a reviewed function version for hosted enrollment.
+  HostedEnrollmentKeySecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|arn:aws:secretsmanager:us-east-2:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+)'
+    Description: Dedicated versioned release credential shared only with the hosted enrollment message function.
+  HostedAppOrigin:
+    Type: String
+    Default: ''
+    AllowedPattern: '(?:|https://[a-z0-9](?:[a-z0-9.-]{0,250}[a-z0-9])?)'
+  HostedAppBucket:
+    Type: String
+    Default: ''
+    AllowedPattern: '(?:|[a-z0-9][a-z0-9-]{1,61}[a-z0-9])'
+  HostedAppReleaseRevision:
+    Type: String
+    Default: ''
+    AllowedPattern: '(?:|[a-f0-9]{64})'
+  HostedAppManifestVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '[A-Za-z0-9._=+/-]{0,1024}'
+  HostedAppManifestSha256:
+    Type: String
+    Default: ''
+    AllowedPattern: '(?:|[a-f0-9]{64})'
   EvaluatorEmails:
     Type: String
     NoEcho: true
@@ -75,8 +119,76 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '(|[1-9][0-9]*/[a-f0-9]{40})'
+  ProductionGitHubConnectionEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  ProductionGitHubOAuthSecretResourceName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[A-Za-z0-9/_+=.@-]{1,505}-[A-Za-z0-9]{6})'
+  ProductionGitHubConsentFunctionName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[A-Za-z0-9_-]{1,64})'
+  ProductionGitHubConsentVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-9][0-9]{0,9})'
+  ProductionGitHubApprovalFunctionName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[A-Za-z0-9_-]{1,64})'
+  ProductionGitHubApprovalVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-9][0-9]{0,9})'
+  ProductionGitHubEventFunctionName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[A-Za-z0-9_-]{1,64})'
+  ProductionGitHubEventVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-9][0-9]{0,9})'
+  ProductionGitHubWebhookSecretResourceName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[A-Za-z0-9/_+=.@-]{1,505}-[A-Za-z0-9]{6})'
+  ProductionDeploymentFunctionName:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[A-Za-z0-9_-]{1,64})'
+  ProductionDeploymentVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-9][0-9]{0,9})'
 
 Rules:
+  HostedEnrollmentRequiresMailAndAccounts:
+    RuleCondition: !Equals [!Ref HostedEnrollmentEnabled, 'true']
+    Assertions:
+      - Assert: !EachMemberIn [!Ref HostedEnrollmentOrigins, !Ref HostedAccountOrigins]
+        AssertDescription: Each signup origin must already be a registered hosted Accounts origin.
+      - Assert: !And
+          - !Not [!Equals [!Ref EnrollmentMode, evaluator-only]]
+          - !Not [!Contains [!Ref HostedEnrollmentOrigins, '']]
+          - !Not [!Equals [!Ref VerifiedEmailSenderDomain, '']]
+          - !Not [!Equals [!Ref HostedEnrollmentMessageArn, '']]
+          - !Not [!Equals [!Ref HostedEnrollmentKeySecretArn, '']]
+          - !Not [!Equals [!Ref HostedEnrollmentKeySecretArn, !Ref EdgeSecretArn]]
+        AssertDescription: Hosted registration requires customer authentication, the verified mail sender, a qualified trigger and a separate enrollment key.
+  HostedAppRequiresReviewedRelease:
+    RuleCondition: !Not [!Equals [!Ref HostedAppOrigin, '']]
+    Assertions:
+      - Assert: !Contains [!Ref HostedAccountOrigins, !Ref HostedAppOrigin]
+        AssertDescription: The app origin must already be an approved hosted Accounts origin.
+      - Assert: !And
+          - !Not [!Equals [!Ref HostedAppBucket, '']]
+          - !Not [!Equals [!Ref HostedAppReleaseRevision, '']]
+          - !Not [!Equals [!Ref HostedAppManifestVersion, '']]
+          - !Not [!Equals [!Ref HostedAppManifestSha256, '']]
+        AssertDescription: A hosted app uses an immutable reviewed release and exact manifest version.
   PrivatePreviewRequiresGrants:
     RuleCondition: !Not [!Equals [!Ref PrivatePreviewTarget, '']]
     Assertions:
@@ -104,13 +216,63 @@ Rules:
       - Assert: !Not [!Equals [!Ref InspectionAliasArn, '']]
         AssertDescription: Release inventory requires the existing exact workload binding.
 
+  ProductionGitHubConnectionRequiresReviewedHosts:
+    RuleCondition: !Equals [!Ref ProductionGitHubConnectionEnabled, 'true']
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref ProductionGitHubOAuthSecretResourceName, '']]
+          - !Not [!Equals [!Ref ProductionGitHubConsentFunctionName, '']]
+          - !Not [!Equals [!Ref ProductionGitHubApprovalFunctionName, '']]
+          - !Not [!Equals [!Ref ProductionGitHubConsentVersion, '']]
+          - !Not [!Equals [!Ref ProductionGitHubApprovalVersion, '']]
+          - !Not [!Equals [!Ref ProductionGitHubConsentFunctionName, !Ref ProductionGitHubApprovalFunctionName]]
+        AssertDescription: Production GitHub connection requires its reviewed OAuth secret and two protected function versions.
+  ProductionGitHubEventsRequireExactWorkerAndSecret:
+    RuleCondition: !Or
+      - !Not [!Equals [!Ref ProductionGitHubEventFunctionName, '']]
+      - !Not [!Equals [!Ref ProductionGitHubEventVersion, '']]
+      - !Not [!Equals [!Ref ProductionGitHubWebhookSecretResourceName, '']]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref ProductionGitHubEventFunctionName, '']]
+          - !Not [!Equals [!Ref ProductionGitHubEventVersion, '']]
+          - !Not [!Equals [!Ref ProductionGitHubWebhookSecretResourceName, '']]
+          - !Not [!Equals [!Ref ProductionGitHubWebhookSecretResourceName, !Ref ProductionGitHubOAuthSecretResourceName]]
+        AssertDescription: Production GitHub events require a numeric worker and a separate scoped webhook secret.
+  ProductionDeploymentRequiresExactWorker:
+    RuleCondition: !Or
+      - !Not [!Equals [!Ref ProductionDeploymentFunctionName, '']]
+      - !Not [!Equals [!Ref ProductionDeploymentVersion, '']]
+    Assertions:
+      - Assert: !And
+          - !Equals [!Ref ProductionGitHubConnectionEnabled, 'true']
+          - !Not [!Equals [!Ref ProductionDeploymentFunctionName, '']]
+          - !Not [!Equals [!Ref ProductionDeploymentVersion, '']]
+          - !Not [!Equals [!Ref ProductionDeploymentFunctionName, !Ref ProductionGitHubConsentFunctionName]]
+          - !Not [!Equals [!Ref ProductionDeploymentFunctionName, !Ref ProductionGitHubApprovalFunctionName]]
+          - !Not [!Equals [!Ref ProductionDeploymentFunctionName, !Ref ProductionGitHubEventFunctionName]]
+        AssertDescription: Mission Control production deployment and rollback require a distinct numeric worker and the reviewed GitHub connection.
+
 Conditions:
+  EnableHostedEnrollment: !Equals [!Ref HostedEnrollmentEnabled, 'true']
+  EnableHostedAppRelease: !Not [!Equals [!Ref HostedAppOrigin, '']]
+  ExposeHostedAppRoutes: !And [!Condition EnableHostedAppRelease, !Condition PublishEvaluatorRoutes]
   EnablePrivatePreview: !Not [!Equals [!Ref PrivatePreviewTarget, '']]
   UseVerifiedSesSender: !Not [!Equals [!Ref VerifiedEmailSenderDomain, '']]
   EnableAuthenticatorMfa: !Equals [!Ref AuthenticatorMfaMode, OPTIONAL]
   PublishEvaluatorRoutes: !Equals [!Ref EvaluatorApiEnabled, 'true']
   EnableInspection: !Not [!Equals [!Ref InspectionAliasArn, '']]
   EnableReleaseInventory: !And [!Condition EnableInspection, !Equals [!Ref ReleaseInventoryEnabled, 'true']]
+  EnableProductionGitHubConnection: !And
+    - !Equals [!Ref AWS::Region, us-east-2]
+    - !Equals [!Ref ProductionGitHubConnectionEnabled, 'true']
+  EnableProductionGitHubEvents: !And
+    - !Equals [!Ref AWS::Region, us-east-2]
+    - !Not [!Equals [!Ref ProductionGitHubEventFunctionName, '']]
+  EnableProductionDeployment: !And
+    - !Condition EnableProductionGitHubConnection
+    - !Not [!Equals [!Ref ProductionDeploymentFunctionName, '']]
+    - !Not [!Equals [!Ref ProductionDeploymentVersion, '']]
 
 Resources:
   IdentityPool:
@@ -128,6 +290,10 @@ Resources:
       DeletionProtection: ACTIVE
       MfaConfiguration: !Ref AuthenticatorMfaMode
       EnabledMfas: !If [EnableAuthenticatorMfa, [SOFTWARE_TOKEN_MFA], !Ref 'AWS::NoValue']
+      LambdaConfig: !If
+        - EnableHostedEnrollment
+        - CustomMessage: !Ref HostedEnrollmentMessageArn
+        - !Ref AWS::NoValue
       EmailConfiguration: !If
         - UseVerifiedSesSender
         - EmailSendingAccount: DEVELOPER
@@ -165,7 +331,7 @@ Resources:
         AccessToken: minutes
         IdToken: minutes
       ReadAttributes: [email, email_verified, sub]
-      WriteAttributes: [email]
+      WriteAttributes: !If [EnableHostedEnrollment, [email, given_name, family_name], [email]]
 
   AccountVpc:
     Type: AWS::EC2::VPC
@@ -246,6 +412,12 @@ Resources:
   AccountsFunction:
     Type: AWS::Lambda::Function
     DependsOn: AccountWriter
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Serve normal Accounts routes and the reviewed production GitHub connection through fixed workers.
+        must:
+          - Keep production GitHub connection disabled until both worker versions and the OAuth credential are verified.
+          - Keep host pins and their conditional role grants in the same release.
     Properties:
       FunctionName: !Sub '${AWS::StackName}-api'
       Runtime: nodejs24.x
@@ -261,6 +433,16 @@ Resources:
       Environment:
         Variables:
           CLOUD_SITE_ORIGIN: !Ref SiteOrigin
+          CLOUD_HOSTED_ACCOUNT_ORIGINS: !Join [',', !Ref HostedAccountOrigins]
+          CLOUD_HOSTED_ENROLLMENT_ORIGINS: !If [EnableHostedEnrollment, !Join [',', !Ref HostedEnrollmentOrigins], !Ref AWS::NoValue]
+          CLOUD_HOSTED_ENROLLMENT_KEY: !If
+            - EnableHostedEnrollment
+            - !Sub '{{resolve:secretsmanager:${HostedEnrollmentKeySecretArn}:SecretString}}'
+            - !Ref AWS::NoValue
+          CLOUD_HOSTED_RELEASES: !If
+            - EnableHostedAppRelease
+            - !Sub '{"${HostedAppOrigin}":{"bucket":"${HostedAppBucket}","revision":"${HostedAppReleaseRevision}","manifestVersion":"${HostedAppManifestVersion}","manifestSha256":"${HostedAppManifestSha256}"}}'
+            - !Ref AWS::NoValue
           CLOUD_EVALUATORS: !Ref EvaluatorEmails
           CLOUD_ENROLLMENT_MODE: !Ref EnrollmentMode
           CLOUD_EDGE_KEY: !Sub '{{resolve:secretsmanager:${EdgeSecretArn}:SecretString}}'
@@ -277,6 +459,31 @@ Resources:
           CLOUD_PREVIEW_GRANTS: !If [EnablePrivatePreview, !Ref PrivatePreviewGrants, !Ref AWS::NoValue]
           CLOUD_PREVIEW_AGENT_GRANT: !If [EnablePrivatePreview, !Ref PrivatePreviewAgentGrant, !Ref AWS::NoValue]
           CLOUD_PREVIEW_BUCKET: !If [EnablePrivatePreview, !Ref ArtifactBucket, !Ref AWS::NoValue]
+          CLOUD_PRODUCTION_GITHUB_CONNECTION_ENABLED: !If [EnableProductionGitHubConnection, 'true', !Ref AWS::NoValue]
+          CLOUD_PRODUCTION_GITHUB_OAUTH_SECRET_ARN: !If
+            - EnableProductionGitHubConnection
+            - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProductionGitHubOAuthSecretResourceName}'
+            - !Ref AWS::NoValue
+          CLOUD_PRODUCTION_GITHUB_CONSENT_WORKER_ARN: !If
+            - EnableProductionGitHubConnection
+            - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionGitHubConsentFunctionName}:${ProductionGitHubConsentVersion}'
+            - !Ref AWS::NoValue
+          CLOUD_PRODUCTION_GITHUB_APPROVAL_WORKER_ARN: !If
+            - EnableProductionGitHubConnection
+            - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionGitHubApprovalFunctionName}:${ProductionGitHubApprovalVersion}'
+            - !Ref AWS::NoValue
+          CLOUD_PRODUCTION_GITHUB_EVENT_WORKER_ARN: !If
+            - EnableProductionGitHubEvents
+            - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionGitHubEventFunctionName}:${ProductionGitHubEventVersion}'
+            - !Ref AWS::NoValue
+          CLOUD_PRODUCTION_GITHUB_WEBHOOK_SECRET_ARN: !If
+            - EnableProductionGitHubEvents
+            - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProductionGitHubWebhookSecretResourceName}'
+            - !Ref AWS::NoValue
+          CLOUD_PRODUCTION_DEPLOYMENT_WORKER_ARN: !If
+            - EnableProductionDeployment
+            - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionDeploymentFunctionName}:${ProductionDeploymentVersion}'
+            - !Ref AWS::NoValue
 
   AccountsLog:
     Type: AWS::Logs::LogGroup
@@ -292,6 +499,7 @@ Resources:
         must:
           - Scope Cognito permissions to this identity pool.
           - Assign the permanent signup password only after successful provider code confirmation.
+          - Limit optional production GitHub access to the exact OAuth credential and two numeric worker versions.
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -305,6 +513,12 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              - !If
+                - EnableHostedAppRelease
+                - Effect: Allow
+                  Action: s3:GetObjectVersion
+                  Resource: !Sub 'arn:${AWS::Partition}:s3:::${HostedAppBucket}/protected/releases/${HostedAppReleaseRevision}/*'
+                - !Ref AWS::NoValue
               - Effect: Allow
                 Action: [cognito-idp:DescribeUserPoolClient, cognito-idp:AdminSetUserPassword, cognito-idp:AdminUserGlobalSignOut]
                 Resource: !GetAtt IdentityPool.Arn
@@ -346,6 +560,49 @@ Resources:
                   Action: [lambda:GetAlias, lambda:ListVersionsByFunction]
                   Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:paige-cloud-customer-zero-independent'
                 - !Ref AWS::NoValue
+              - !If
+                - EnableProductionGitHubConnection
+                - Sid: ReadProductionGitHubOAuthCredential
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProductionGitHubOAuthSecretResourceName}'
+                  Condition:
+                    StringEquals:
+                      secretsmanager:VersionStage: AWSCURRENT
+                - !Ref AWS::NoValue
+              - !If
+                - EnableProductionGitHubConnection
+                - Sid: InvokeProductionGitHubConnectionWorkers
+                  Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource:
+                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionGitHubConsentFunctionName}:${ProductionGitHubConsentVersion}'
+                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionGitHubApprovalFunctionName}:${ProductionGitHubApprovalVersion}'
+                - !Ref AWS::NoValue
+              - !If
+                - EnableProductionGitHubEvents
+                - Sid: InvokeProductionGitHubEventWorker
+                  Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionGitHubEventFunctionName}:${ProductionGitHubEventVersion}'
+                - !Ref AWS::NoValue
+              - !If
+                - EnableProductionGitHubEvents
+                - Sid: ReadProductionGitHubWebhookSecret
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProductionGitHubWebhookSecretResourceName}'
+                  Condition:
+                    StringEquals:
+                      secretsmanager:VersionStage: AWSCURRENT
+                - !Ref AWS::NoValue
+              - !If
+                - EnableProductionDeployment
+                - Sid: InvokeProductionDeploymentWorker
+                  Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionDeploymentFunctionName}:${ProductionDeploymentVersion}'
+                - !Ref AWS::NoValue
 
   AccountsApi:
     Type: AWS::ApiGatewayV2::Api
@@ -368,6 +625,38 @@ Resources:
     Properties:
       ApiId: !Ref AccountsApi
       RouteKey: 'ANY /api/cloud/auth/{proxy+}'
+      Target: !Sub 'integrations/${AccountsIntegration}'
+
+  HostedAppGet:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: ExposeHostedAppRoutes
+    Properties:
+      ApiId: !Ref AccountsApi
+      RouteKey: 'GET /app'
+      Target: !Sub 'integrations/${AccountsIntegration}'
+
+  HostedAppHead:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: ExposeHostedAppRoutes
+    Properties:
+      ApiId: !Ref AccountsApi
+      RouteKey: 'HEAD /app'
+      Target: !Sub 'integrations/${AccountsIntegration}'
+
+  HostedAppPathGet:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: ExposeHostedAppRoutes
+    Properties:
+      ApiId: !Ref AccountsApi
+      RouteKey: 'GET /app/{proxy+}'
+      Target: !Sub 'integrations/${AccountsIntegration}'
+
+  HostedAppPathHead:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: ExposeHostedAppRoutes
+    Properties:
+      ApiId: !Ref AccountsApi
+      RouteKey: 'HEAD /app/{proxy+}'
       Target: !Sub 'integrations/${AccountsIntegration}'
 
   AccountsStage:

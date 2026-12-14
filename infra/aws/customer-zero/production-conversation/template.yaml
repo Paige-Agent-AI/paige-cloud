@@ -1,0 +1,222 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Scoped production read access to original Conversation history and recorded events.
+
+Parameters:
+  ArtifactBucket:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  ArtifactKey:
+    Type: String
+    AllowedPattern: 'production-conversation/[a-f0-9]{64}\.zip'
+  ArtifactVersion:
+    Type: String
+    MinLength: 1
+    AllowedPattern: '(?!null$)[A-Za-z0-9._=+/-]{1,1024}'
+  ArtifactChecksum:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9+/]{43}='
+  ClusterArn:
+    Type: String
+    AllowedPattern: 'arn:aws:rds:us-east-2:[0-9]{12}:cluster:[a-z0-9-]+'
+  DatabaseReadSecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|arn:aws:secretsmanager:us-east-2:[0-9]{12}:secret:paige-cloud/production-conversation-read-[A-Za-z0-9]{6})'
+    Description: The dedicated production credential. Leave blank to create an API with no routes or runtime.
+  ReadCredentialNotAfter:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)'
+    Description: UTC deadline for Data API access during a temporary verification window.
+  ApplicationOrigin:
+    Type: String
+    AllowedPattern: 'https://[a-z0-9-]+(\.[a-z0-9-]+)+'
+  OrganizationId:
+    Type: String
+    AllowedPattern: '[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}'
+  ProjectId:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9-]{0,47}'
+  ApplicationId:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9-]{0,47}'
+  AccountsAuthorizerVersionArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|arn:aws:lambda:us-east-2:[0-9]{12}:function:[A-Za-z0-9_-]{1,64}:[1-9][0-9]*)'
+    Description: Exact Accounts Lambda version after its signed-in production scope is configured for this API.
+
+Rules:
+  AuthorizationRequiresReadCredential:
+    RuleCondition: !Not [!Equals [!Ref AccountsAuthorizerVersionArn, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref DatabaseReadSecretArn, '']]
+        AssertDescription: An authorized route requires the dedicated production read credential.
+
+Conditions:
+  HasReadCredential: !Not [!Equals [!Ref DatabaseReadSecretArn, '']]
+  HasReadCredentialDeadline: !Not [!Equals [!Ref ReadCredentialNotAfter, '']]
+  HasAuthorizer: !And
+    - !Condition HasReadCredential
+    - !Not [!Equals [!Ref AccountsAuthorizerVersionArn, '']]
+
+Resources:
+  ConversationApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Ref AWS::StackName
+      ProtocolType: HTTP
+  ConversationStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref ConversationApi
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        DetailedMetricsEnabled: false
+        ThrottlingBurstLimit: 3
+        ThrottlingRateLimit: 1
+  GatewayLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: HasReadCredential
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-gateway
+      RetentionInDays: 7
+  GatewayRole:
+    Type: AWS::IAM::Role
+    Condition: HasReadCredential
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: scoped-conversation-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: rds-data:ExecuteStatement
+                Resource: !Ref ClusterArn
+                Condition: !If
+                  - HasReadCredentialDeadline
+                  - DateLessThan:
+                      aws:CurrentTime: !Ref ReadCredentialNotAfter
+                  - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref DatabaseReadSecretArn
+                Condition: !If
+                  - HasReadCredentialDeadline
+                  - DateLessThan:
+                      aws:CurrentTime: !Ref ReadCredentialNotAfter
+                  - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt GatewayLogs.Arn
+  Gateway:
+    Type: AWS::Lambda::Function
+    Condition: HasReadCredential
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-gateway
+      Runtime: nodejs24.x
+      Handler: runtime.handler
+      Role: !GetAtt GatewayRole.Arn
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref ArtifactKey
+        S3ObjectVersion: !Ref ArtifactVersion
+      MemorySize: 256
+      Timeout: 8
+      Environment:
+        Variables:
+          CONVERSATION_API_ID: !Ref ConversationApi
+          CONVERSATION_APP_ORIGIN: !Ref ApplicationOrigin
+          CONVERSATION_CLUSTER_ARN: !Ref ClusterArn
+          CONVERSATION_READ_SECRET_ARN: !Ref DatabaseReadSecretArn
+          CONVERSATION_FUNCTION_ARN: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-gateway
+          CONVERSATION_ORGANIZATION: !Ref OrganizationId
+          CONVERSATION_PROJECT: !Ref ProjectId
+          CONVERSATION_APPLICATION: !Ref ApplicationId
+  GatewayVersion:
+    Type: AWS::Lambda::Version
+    Condition: HasReadCredential
+    Properties:
+      FunctionName: !Ref Gateway
+      CodeSha256: !Ref ArtifactChecksum
+  Authorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Condition: HasAuthorizer
+    Properties:
+      ApiId: !Ref ConversationApi
+      Name: SignedInProductionCustomer
+      AuthorizerType: REQUEST
+      AuthorizerPayloadFormatVersion: '2.0'
+      AuthorizerResultTtlInSeconds: 0
+      EnableSimpleResponses: true
+      IdentitySource: ['$request.header.X-Paige-Cloud-Conversation-Edge']
+      AuthorizerUri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AccountsAuthorizerVersionArn}/invocations
+  AuthorizerPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasAuthorizer
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AccountsAuthorizerVersionArn
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ConversationApi}/authorizers/${Authorizer}
+  GatewayIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Condition: HasAuthorizer
+    Properties:
+      ApiId: !Ref ConversationApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Ref GatewayVersion
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 8500
+  CommandsPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasAuthorizer
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref GatewayVersion
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ConversationApi}/$default/POST/api/ask/v1/commands
+  EventsPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasAuthorizer
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref GatewayVersion
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ConversationApi}/$default/GET/api/ask/v1/events
+  CommandsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HasAuthorizer
+    DependsOn: [AuthorizerPermission, CommandsPermission]
+    Properties:
+      ApiId: !Ref ConversationApi
+      RouteKey: POST /api/ask/v1/commands
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref Authorizer
+      Target: !Join ['/', [integrations, !Ref GatewayIntegration]]
+  EventsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HasAuthorizer
+    DependsOn: [AuthorizerPermission, EventsPermission]
+    Properties:
+      ApiId: !Ref ConversationApi
+      RouteKey: GET /api/ask/v1/events
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref Authorizer
+      Target: !Join ['/', [integrations, !Ref GatewayIntegration]]
+
+Outputs:
+  ApiId:
+    Value: !Ref ConversationApi
+  ApiHostname:
+    Value: !Sub ${ConversationApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  GatewayVersionArn:
+    Condition: HasReadCredential
+    Value: !Ref GatewayVersion

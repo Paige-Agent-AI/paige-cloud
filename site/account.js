@@ -10,6 +10,10 @@ const publicReturn = new URLSearchParams(location.search).get("from");
 const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-sign-in"]);
 const entrySource = publicEntryControls.has(publicReturn) ? publicReturn : "";
 const accountRoute = path => entrySource ? path + "?from=" + entrySource : path;
+const hostedAccountReturn = document.body?.dataset.hostedAccountReturn;
+const hostedReturn = hostedAccountReturn === "/account.html" ||
+  /^\/app\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]*(?:\?entry=[a-zA-Z0-9_-]+)?$/.test(hostedAccountReturn ?? "")
+  ? hostedAccountReturn : "";
 const homeLink = find("[data-account-home]");
 if (homeLink && entrySource) homeLink.href = "/#" + entrySource;
 const sessionUpdates = typeof BroadcastChannel === "function" ? new BroadcastChannel("paige-cloud-session") : null;
@@ -207,7 +211,8 @@ credentials?.addEventListener("submit", event => {
         advance("/sign-in", values.email, "Password reset. Sign in with your new password.");
         break;
       case "/sign-in":
-        location.replace("/mission-control");
+        if (hostedReturn) await request("/session");
+        if (isCurrent()) location.replace(hostedReturn || "/mission-control");
         break;
     }
   }, isCurrent);
@@ -243,6 +248,9 @@ const organizationEditor = find("[data-rename-organization]");
 let organizations = [];
 let projectRevision = 0;
 let workspaceClosed = false;
+const pendingDeliveryByScope = new Map();
+const deliveryRecoveryStorageKey = "paige.cloud.delivery.pending.v1";
+let deliveryRecoveryAccount = null;
 const missionHeading = find("[data-mission-heading]");
 const missionViewsReady = missionHeading && getComputedStyle(workspace)
   .getPropertyValue("--mission-operating-views").trim() === "1";
@@ -253,6 +261,10 @@ const developerLink = find("[data-developer-link]");
 const developerStatus = find("[data-developer-status]");
 const developerOperations = find("[data-developer-operations]");
 const developerRetry = find("[data-developer-retry]");
+const developerProjects = developerPage?.querySelector('a[href="#projects"]');
+const developerDeployments = developerPage?.querySelector('a[href="#deployments"]');
+const developerBack = developerPage && commandElement("a", "mission-link");
+if (developerBack) developerPage.querySelector(".developer-intro")?.after(developerBack);
 const developerReady = developerPage && developerLink && missionViewsReady && getComputedStyle(workspace)
   .getPropertyValue("--mission-developer-reference").trim() === "1";
 let developerRevision = 0;
@@ -262,6 +274,7 @@ const legacyCompactMission = missionMenu && matchMedia("(max-width: 760px)");
 const missionObservation = find("[data-mission-observation]");
 const missionObservationLink = find("[data-mission-observation-link]");
 let attentionScope;
+let observabilityTarget;
 let pendingReleaseEvidence;
 let missionRouteRevision = 0;
 const missionAtlas = find("[data-mission-atlas]");
@@ -295,6 +308,20 @@ const catalogReady = Boolean(commandReady && companyDashboard && companyDirector
 const companyTopology = find("[data-company-topology]");
 const topologyReady = Boolean(catalogReady && companyTopology && find("[data-atlas-destination]") &&
   getComputedStyle(workspace).getPropertyValue("--mission-company-topology").trim() === "1");
+const registryWorkbenchReady = topologyReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-registry-workbench").trim() === "1";
+const configurationWorkbenchReady = registryWorkbenchReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-configuration-workbench").trim() === "1";
+const accessWorkbenchReady = configurationWorkbenchReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-access-workbenches").trim() === "1";
+const deliveryWorkbenchReady = accessWorkbenchReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-delivery-workbenches").trim() === "1";
+const serviceWorkbenchReady = deliveryWorkbenchReady &&
+  getComputedStyle(workspace).getPropertyValue("--mission-service-workbenches").trim() === "1";
+const organizationSection = find(".mission-organization");
+const accessWorkbench = accessWorkbenchReady && organizationSection ? commandElement("div", "access-workbench") : null;
+if (accessWorkbench) organizationSection.append(accessWorkbench);
+let accessWorkbenchRevision = 0;
 const compactMission = topologyReady ? matchMedia("(max-width: 639px)") : legacyCompactMission;
 const mapFocus = find("[data-map-focus]");
 const mapLegend = find("[data-map-legend]");
@@ -305,12 +332,74 @@ const atlasDestination = find("[data-atlas-destination]");
 if (topologyReady) workspace.classList.add("mission-command-room", "intelligent-command");
 const missionCatalog = [
   [["overview", "Mission Control"], ["organization", "Organizations & members"], ["projects", "Projects & applications"], ["environments", "Environments"], ["workspaces", "Workspaces", "Engineering workspace leases are unavailable here. Use Projects & applications to manage registered Cloud resources."]],
-  [["repositories", "Repository connections"], ["deployments", "Deployments"], ["infrastructure", "Infrastructure / compute"], ["domains", "Domains & Edge", "Domain management is unavailable in this workspace."]],
+  [["repositories", "Repository connections"], ["deployments", "Deployments"], ["infrastructure", "Infrastructure / compute"], ["domains", "Domains & Edge", "Check a custom hostname and manage DNS for an application environment."]],
   [["databases", "Databases", "Application database management is unavailable in this workspace."], ["storage", "Object storage", "Application object storage is unavailable in this workspace."], ["functions", "APIs & functions", "Function management is unavailable in this workspace."], ["events", "Events, queues & jobs", "Event and job management is unavailable in this workspace."], ["configuration", "Configuration"], ["secrets", "Secrets & credentials", "Vault-backed credential management is unavailable in this workspace."]],
   [["execution", "Agent execution", "Agent execution is unavailable in this workspace."], ["observability", "Observability"], ["recovery", "Incidents & recovery", "Recovery controls are unavailable in this workspace. Use Deployments to review release evidence."], ["backups", "Backups & restore", "Application backup and restore is unavailable in this workspace."], ["usage", "Usage & costs", "Scoped resource and cost readback is unavailable in this workspace."]],
   [["developer", "Developer Platform"], ["security", "Security & access", "Organization access management is unavailable in this workspace. Use Account & sessions for your own sign-in settings."], ["account", "Account & sessions"]]
 ];
 const unavailablePages = new Map(missionCatalog.flat().filter(([, , state]) => state).map(([route, , state]) => [route, state]));
+const serviceWorkbenches = {
+  workspaces: {
+    title: "Workspace inventory", evidence: ["Workspace leases", "Lease and checkpoint records are unavailable."],
+    controls: ["Lease activity", "Starting, resuming and stopping a workspace requires a lease service."],
+    destination: ["projects", "Open projects and applications"]
+  },
+  domains: {
+    title: "Connect a hostname", evidence: ["Public DNS", "Check who manages DNS and whether a record has been published."],
+    controls: ["HTTPS", "A verified deployment target is required to connect a hostname."],
+    destination: ["deployments", "View deployments"]
+  },
+  databases: {
+    title: "Database inventory", evidence: ["Managed databases", "Database inventory and connection metadata are unavailable."],
+    controls: ["Database operations", "Health, access and backup evidence require a managed database connection."],
+    destination: ["configuration", "Open configuration"]
+  },
+  storage: {
+    title: "Storage inventory", evidence: ["Buckets and usage", "Bucket inventory and storage usage are unavailable."],
+    controls: ["Retention and access", "Retention, lifecycle and access settings require a storage connection."],
+    destination: ["backups", "Open backups and restore"]
+  },
+  functions: {
+    title: "Function inventory", evidence: ["APIs and routes", "Function versions, execution records and endpoints are unavailable."],
+    controls: ["Published contracts", "Use the Developer Platform catalog for existing Cloud account APIs."],
+    destination: ["developer", "Open Developer Platform"]
+  },
+  events: {
+    title: "Delivery activity", evidence: ["Events, queues and jobs", "No delivery history is available to this console."],
+    controls: ["Reconciliation", "Replay and cancellation require an authorized delivery record."],
+    destination: ["observability", "Open observability"]
+  },
+  secrets: {
+    title: "Reference rotation", evidence: ["Vault references", "Reference metadata and reader verification are unavailable."],
+    controls: ["Non-secret settings", "Use Configuration for settings that do not require Vault."],
+    destination: ["configuration", "Open configuration"]
+  },
+  execution: {
+    title: "Execution records", evidence: ["Runs and receipts", "Run status, execution limits and receipts are unavailable."],
+    controls: ["Execution authority", "Starting or canceling a run requires the execution service to verify its scope."],
+    destination: ["developer", "Open Developer Platform"]
+  },
+  recovery: {
+    title: "Incident timeline", evidence: ["Signals and impact", "Incident records and recovery checkpoints are unavailable."],
+    controls: ["Response options", "Use Deployments to inspect existing release evidence."],
+    destination: ["deployments", "Open deployments"]
+  },
+  backups: {
+    title: "Backup evidence", evidence: ["Backup inventory", "Recovery points, retention and integrity evidence are unavailable."],
+    controls: ["Restore evidence", "A restore requires a verified recovery point and eligible destination."],
+    destination: ["recovery", "Open incidents and recovery"]
+  },
+  usage: {
+    title: "Usage and allocation", evidence: ["Metered usage", "Metering and attributable charges are unavailable in this scope."],
+    controls: ["Budget and forecast", "Budgets and forecasts require current usage and charge records."],
+    destination: ["infrastructure", "Open infrastructure"]
+  },
+  security: {
+    title: "Permission findings", evidence: ["Findings and coverage", "The findings and audit inventories are unavailable."],
+    controls: ["Workspace access", "View your recorded company roles in Organizations & members."],
+    destination: ["organization", "Open Organizations & members"]
+  }
+};
 const commandActivity = find("[data-command-activity]");
 const activityList = find("[data-activity-list]");
 const mapViewport = find("[data-map-viewport]");
@@ -702,7 +791,7 @@ function syncDashboardMapTools() {
 }
 const missionViews = {
   overview: ["Mission Control", ""],
-  ...(commandReady && { organization: ["Organizations & members", "Manage organization details. Member administration is unavailable in this workspace."] }),
+  ...(commandReady && { organization: ["Organizations & members", accessWorkbenchReady ? "" : "Manage organization details. Member administration is unavailable in this workspace."] }),
   projects: ["Projects", ""],
   infrastructure: ["Infrastructure", "Open a project to inspect a registered workload. Health is checked on demand for its bound environment."],
   deployments: ["Deployments", "Open a project to check the serving release for a bound workload."],
@@ -731,18 +820,46 @@ function projectWorkspaceHash(organization, project, section = "overview") {
   return catalogReady && section !== "overview" ? `${root}/${section}` : root;
 }
 
-function projectWorkspaceRoute() {
-  if (!focusedProjectsReady) return null;
-  const [path, query] = location.hash.split(/\?(.*)/s);
+function readCompanyRoute(hash) {
+  const [path, query] = hash.split(/\?(.*)/s);
   const match = path.match(/^#projects\/([a-f0-9-]{36})\/([a-z0-9][a-z0-9-]{0,47})(?:\/([a-z-]+))?$/);
   if (!match) return null;
-  const section = match[3] ?? "overview";
-  const recognized = (catalogReady && Object.hasOwn(companySections, section)) ||
+  return { organization: match[1], project: match[2], section: match[3] ?? "overview",
+    registeredTarget: query === undefined ? null : new URLSearchParams(query) };
+}
+
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "domains", "infrastructure", "configuration", "observability"];
+
+function companyReturn(hash, allowDeveloper = false) {
+  const scope = typeof hash === "string" && readCompanyRoute(hash);
+  if (!scope || !(Object.hasOwn(companySections, scope.section) || scope.section === "preview-setup" ||
+      (!["organization", "account", "projects"].includes(scope.section) && missionCatalog.some(group => group.some(([route]) => route === scope.section))))) return null;
+  const query = scope.registeredTarget;
+  if (query && allowDeveloper && scope.section === "developer") {
+    const origin = query.size === 1 && companyReturn(query.get("return"));
+    if (!origin || origin.section === "developer" || origin.organization !== scope.organization || origin.project !== scope.project) return null;
+  } else if (query && (!resourceTargetSections.includes(scope.section) ||
+      [...query].some(([key, value]) => !["application", "environment"].includes(key) ||
+        !/^[a-z0-9][a-z0-9-]{0,47}$/.test(value) || query.getAll(key).length !== 1))) return null;
+  return scope;
+}
+
+function projectWorkspaceRoute() {
+  if (!focusedProjectsReady) return null;
+  const scope = readCompanyRoute(location.hash);
+  if (!scope) return null;
+  const { section, registeredTarget } = scope;
+  const recognized = section === "overview" || (catalogReady && Object.hasOwn(companySections, section)) ||
     (catalogReady && privatePreviewPanel && section === "preview-setup") ||
     (topologyReady && companySectionForRoute(section) === section);
-  if ((match[3] && !recognized) || (query !== undefined && !["repositories", "deployments", "infrastructure"].includes(section))) return null;
-  return { organization: match[1], project: match[2], section,
-    registeredTarget: query === undefined ? null : new URLSearchParams(query) };
+  const scopedSections = registryWorkbenchReady
+    ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
+    : ["repositories", "deployments", "infrastructure"];
+  if (configurationWorkbenchReady) scopedSections.push("configuration");
+  if (serviceWorkbenchReady) scopedSections.push("observability", "domains");
+  if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
+  if (!recognized || (registeredTarget && !scopedSections.includes(section))) return null;
+  return scope;
 }
 
 function showCompanyDashboard(scope, status = "") {
@@ -761,8 +878,20 @@ function showCompanyDashboard(scope, status = "") {
 function companySectionForRoute(route) {
   if (route === "projects") return "applications";
   if (Object.hasOwn(companySections, route)) return route;
+  if (route === "developer" && serviceWorkbenchReady && developerReady) return route;
   if (topologyReady && (["deployments", "infrastructure", "configuration", "observability"].includes(route) ||
-      (unavailablePages.has(route) && !["workspaces", "security"].includes(route)))) return route;
+      (unavailablePages.has(route) && (serviceWorkbenchReady || !["security", "workspaces"].includes(route))))) return route;
+}
+
+function scopeNavigationHref(route, scope) {
+  if (route === "account") return scope && companyReturn(location.hash, true)
+    ? `/account#${new URLSearchParams({ return: location.hash })}` : "/account";
+  const section = companySectionForRoute(route);
+  if (!scope || !section) return `#${route}`;
+  const destination = projectWorkspaceHash(scope.organization, scope.project, section);
+  if (section !== "developer") return destination;
+  if (scope.section === "developer") return location.hash;
+  return companyReturn(location.hash) ? `${destination}?${new URLSearchParams({ return: location.hash })}` : destination;
 }
 
 function companySectionLabel(section) {
@@ -1061,9 +1190,13 @@ function environmentKey(application, environment) {
 
 function filterCommandActivity() {
   const target = environmentTarget();
+  const scopedObservability = serviceWorkbenchReady && workspace.dataset.companyView === "observability";
   let visible = false;
   for (const row of activityList.children) {
-    row.hidden = Boolean(target && (row.dataset.application !== target.application.id || row.dataset.environment !== target.environment));
+    row.hidden = scopedObservability
+      ? !observabilityTarget || row.dataset.project !== observabilityTarget.project ||
+        row.dataset.application !== observabilityTarget.application || row.dataset.environment !== observabilityTarget.environment
+      : Boolean(target && (row.dataset.application !== target.application.id || row.dataset.environment !== target.environment));
     visible ||= !row.hidden;
   }
   find("[data-activity-empty]").hidden = visible;
@@ -1730,7 +1863,13 @@ if (commandReady) {
   }
   activeProject.addEventListener("change", () => {
     if (!activeOrganization() || workspaceClosed || activeProject.disabled) return;
-    const target = activeProject.value ? projectWorkspaceHash(organizationControl.value, activeProject.value) : "#overview";
+    const organization = organizationControl.value;
+    const project = activeProject.value;
+    const current = projectWorkspaceRoute();
+    if (current?.organization === organization && current.project === project) return;
+    const route = current?.section ?? location.hash.slice(1);
+    const section = companySectionForRoute(route === "preview-setup" ? "applications" : route);
+    const target = project ? projectWorkspaceHash(organization, project, section) : "#overview";
     if (target === location.hash) return;
     ++projectRevision;
     clearCommandActivity();
@@ -1766,12 +1905,22 @@ if (catalogReady) {
   const pageLink = (route, label) => {
     const link = document.createElement("a");
     const scope = projectWorkspaceRoute();
-    const section = companySectionForRoute(route);
-    link.href = scope && section ? projectWorkspaceHash(scope.organization, scope.project, section) : route === "account" ? "/account" : `#${route}`;
+    const authorized = scope?.project === activeProject.value && scope.organization === organizationControl.value;
+    link.href = scopeNavigationHref(route, authorized ? scope : null);
     link.textContent = label;
     return link;
   };
   const groups = [...missionNavigation.querySelectorAll(".mission-nav-group")];
+  const sharedRoutes = developerReady ? ["organization", "account"] : ["organization", "developer", "account"];
+  const sharedGroup = serviceWorkbenchReady ? commandElement("div", "mission-nav-group") : null;
+  if (sharedGroup) {
+    sharedGroup.setAttribute("role", "group");
+    sharedGroup.setAttribute("aria-label", "Organization and account");
+    const label = commandElement("p", "", "Organization & account");
+    label.setAttribute("aria-hidden", "true");
+    sharedGroup.append(label);
+    missionNavigation.append(sharedGroup);
+  }
   for (const [index, pages] of missionCatalog.entries()) {
     const group = groups[index];
     group.hidden = false;
@@ -1779,9 +1928,11 @@ if (catalogReady) {
       const existing = [...missionNavigation.querySelectorAll("a")].find(link => link.hash === `#${route}` ||
         (route === "account" && link.getAttribute("href") === "/account"));
       const link = existing ?? pageLink(route, label);
-      if (route !== "account") link.dataset.missionRoute = route;
+      if (route === "account") link.dataset.missionAccount = "";
+      else link.dataset.missionRoute = route;
       link.textContent = label;
-      group.append(link);
+      const destination = sharedGroup && sharedRoutes.includes(route) ? sharedGroup : group;
+      destination.append(link);
     }
   }
   if (topologyReady) commandActivity.after(companyDirectory);
@@ -1834,9 +1985,73 @@ if (catalogReady) {
   });
 }
 
+function renderDeveloperCatalog(result) {
+  const item = commandElement("li", "developer-catalog");
+  const operations = commandElement("label", "developer-select", "Operation");
+  const select = commandElement("select");
+  operations.append(select);
+  const grid = commandElement("div", "access-workbench-grid");
+  const contract = commandElement("section", "access-workbench-panel");
+  const identity = commandElement("section", "access-workbench-panel");
+  const title = commandElement("h3");
+  contract.setAttribute("aria-live", "polite");
+  const method = commandElement("span", "developer-method");
+  const route = commandElement("code");
+  const endpoint = commandElement("div", "developer-endpoint");
+  const authority = commandElement("p");
+  endpoint.append(method, route);
+  contract.append(title, endpoint, commandElement("h4", "", "Required authority"), authority);
+  identity.append(commandElement("h3", "", "Client access"),
+    commandElement("p", "", "HTTP API · Cloud account session"),
+    commandElement("p", "", "Each request rechecks access to its resource."),
+    commandElement("p", "", "SDK, CLI, MCP and event adapters require separate qualification."),
+    commandElement("h4", "", "Contract"),
+    commandElement("code", "", result.schema));
+  result.operations.forEach(({ name }, index) => select.add(new Option(name, String(index))));
+  const show = () => {
+    const operation = result.operations[Number(select.value)];
+    title.textContent = operation.name;
+    method.textContent = operation.method;
+    route.textContent = operation.path;
+    authority.textContent = operation.access;
+  };
+  select.addEventListener("change", show);
+  show();
+  grid.append(contract, identity);
+  item.append(commandElement("h3", "", "Private operation catalog"), operations, grid);
+  return item;
+}
+
+function setDeveloperScope(scope) {
+  if (!developerBack || !developerProjects || !developerDeployments) return;
+  const query = scope?.registeredTarget;
+  const origin = query?.size === 1 && companyReturn(query.get("return"));
+  const sameCompany = origin && origin.section !== "developer" && origin.organization === scope.organization && origin.project === scope.project;
+  developerBack.hidden = !scope;
+  if (!scope) {
+    developerBack.removeAttribute("href");
+    developerBack.textContent = "";
+    developerProjects.href = "#projects";
+    developerDeployments.href = "#deployments";
+    return;
+  }
+  const applications = projectWorkspaceHash(scope.organization, scope.project, "applications");
+  const deployments = projectWorkspaceHash(scope.organization, scope.project, "deployments");
+  const target = sameCompany ? origin.registeredTarget : null;
+  const application = target?.get("application");
+  const environment = target?.get("environment");
+  developerProjects.href = application ? `${applications}?${new URLSearchParams({ application })}` : applications;
+  developerDeployments.href = application && environment
+    ? `${deployments}?${new URLSearchParams({ application, environment })}` : deployments;
+  developerBack.href = sameCompany ? query.get("return") : applications;
+  const label = sameCompany && origin.section !== "overview" ? companySectionLabel(origin.section) : null;
+  developerBack.textContent = label ? `Back to ${label}` : sameCompany ? "Back to company overview" : "Back to applications";
+}
+
 async function loadDeveloperReference() {
   const revision = ++developerRevision;
-  const current = () => !workspaceClosed && revision === developerRevision && !developerPage.hidden;
+  const routeHash = location.hash;
+  const current = () => !workspaceClosed && revision === developerRevision && routeHash === location.hash && !developerPage.hidden;
   developerOperations.replaceChildren();
   developerRetry.hidden = true;
   developerStatus.textContent = "Loading API reference…";
@@ -1849,6 +2064,10 @@ async function loadDeveloperReference() {
       throw new Error("Invalid API reference");
     }
     developerStatus.textContent = result.operations.length ? "" : "No endpoints are available in this environment.";
+    if (accessWorkbench && result.operations.length) {
+      developerOperations.replaceChildren(renderDeveloperCatalog(result));
+      return;
+    }
     developerOperations.replaceChildren(...result.operations.map(({ name, method, path, access }) => {
       const item = document.createElement("li");
       const label = document.createElement("strong");
@@ -1861,14 +2080,108 @@ async function loadDeveloperReference() {
       return item;
     }));
   } catch (error) {
+    if (!current()) return;
     if (error.status === 401 && !workspaceClosed) {
       clearWorkspace();
       location.replace("/sign-in");
       return;
     }
-    if (!current()) return;
     developerStatus.textContent = "API reference is unavailable. Try again.";
     developerRetry.hidden = false;
+  }
+}
+
+async function loadWorkspaceAccess() {
+  if (!accessWorkbench) return;
+  accessWorkbench.replaceChildren();
+  const organization = activeOrganization();
+  if (workspace.dataset.missionView !== "organization" || !organization) return;
+  const route = missionRouteRevision;
+  const revision = ++accessWorkbenchRevision;
+  const current = () => !workspaceClosed && revision === accessWorkbenchRevision && route === missionRouteRevision &&
+    workspace.dataset.missionView === "organization" && activeOrganization()?.id === organization.id;
+  const heading = commandElement("h2", "", "Workspace access");
+  const status = commandElement("p", "", "Reading your company access…");
+  status.setAttribute("role", "status");
+  const grid = commandElement("div", "access-workbench-grid");
+  const matrix = commandElement("section", "access-workbench-panel");
+  const inspector = commandElement("section", "access-workbench-panel");
+  accessWorkbench.append(heading, status, grid);
+  try {
+    const path = `/organizations/${encodeURIComponent(organization.id)}/projects`;
+    const companies = await readRegistryList(path);
+    if (!current()) return;
+    matrix.append(commandElement("h3", "", "Your company access"));
+    const inspectorHeading = commandElement("h3", "", "Access inspector");
+    inspectorHeading.tabIndex = -1;
+    inspector.append(inspectorHeading);
+    const companyName = commandElement("p");
+    const companyRole = commandElement("strong");
+    const selection = commandElement("div");
+    selection.setAttribute("aria-live", "polite");
+    selection.append(companyName, companyRole);
+    inspector.append(selection, commandElement("p", "", "Member lists, invitations and role changes are unavailable in this workspace."));
+    if (companies.length) {
+      const table = commandElement("table", "access-workbench-table");
+      table.setAttribute("aria-label", "Your company access");
+      const head = table.createTHead().insertRow();
+      for (const label of ["Company workspace", "Effective access"]) {
+        const cell = commandElement("th", "", label);
+        cell.scope = "col";
+        head.append(cell);
+      }
+      const rows = table.createTBody();
+      const buttons = [];
+      const select = company => {
+        companyName.textContent = company.name;
+        companyRole.textContent = company.role;
+        for (const [entry, button] of buttons) button.setAttribute("aria-pressed", String(entry === company));
+      };
+      for (const company of companies) {
+        const row = rows.insertRow();
+        const button = commandElement("button", "plain-button", company.name);
+        button.type = "button";
+        button.addEventListener("click", () => {
+          select(company);
+          if (compactMission.matches) inspectorHeading.focus();
+        });
+        buttons.push([company, button]);
+        row.insertCell().append(button);
+        row.insertCell().textContent = company.role;
+      }
+      select(companies[0]);
+      matrix.append(table);
+    } else {
+      companyName.textContent = organization.name;
+      companyRole.textContent = organization.role;
+      matrix.append(commandElement("p", "", "You have no registered company access in this organization."));
+    }
+    status.textContent = "";
+    grid.append(matrix, inspector);
+  } catch (error) {
+    if (!current()) return;
+    if (error.status === 401) {
+      clearWorkspace();
+      location.replace("/sign-in");
+      return;
+    }
+    if (error.status === 403 || error.status === 404) {
+      status.textContent = "Company access is unavailable in this organization.";
+      return;
+    }
+    status.textContent = "Company access could not be read.";
+    const retry = commandElement("button", "plain-button", "Retry company access");
+    retry.type = "button";
+    retry.addEventListener("click", async () => {
+      const loading = loadWorkspaceAccess();
+      const status = accessWorkbench.querySelector("[role=status]");
+      if (status) {
+        status.tabIndex = -1;
+        status.focus();
+      }
+      await loading;
+    });
+    accessWorkbench.append(retry);
   }
 }
 
@@ -1934,6 +2247,493 @@ missionObservationLink?.addEventListener("click", event => {
   pendingReleaseEvidence = attentionScope;
 });
 
+function mountDnsWorkbench(panel, message, organization, project) {
+  const heading = panel.querySelector("h2");
+  const guidance = "Choose an application environment, then check its public DNS.";
+  heading.textContent = "Connect a hostname";
+  message.textContent = organization ? guidance : "Select an organization to set up a hostname.";
+  if (!organization) return;
+  const route = readCompanyRoute(location.hash);
+  const requestedTarget = route?.section === "domains" && route.organization === organization.id && route.project === project?.id
+    ? route.registeredTarget : null;
+
+  const body = commandElement("div", "service-workbench dns-workbench");
+  const scope = commandElement("div", "dns-scope");
+  scope.setAttribute("role", "group");
+  scope.setAttribute("aria-label", "Application environment");
+  const results = commandElement("div", "dns-results");
+  const status = commandElement("p", "dns-status");
+  status.setAttribute("role", "status");
+  body.append(scope);
+  message.after(body);
+  const root = `/organizations/${encodeURIComponent(organization.id)}/projects`;
+
+  function input(label, control) {
+    const wrapper = commandElement("label", "dns-label");
+    wrapper.append(commandElement("span", "", label), control);
+    return wrapper;
+  }
+
+  const projectInput = document.createElement("select");
+  const appInput = document.createElement("select");
+  const envInput = document.createElement("select");
+  for (const control of [projectInput, appInput, envInput]) control.required = true;
+  scope.append(input("Project", projectInput), input("Application", appInput), input("Environment", envInput));
+  const setup = commandElement("section", "dns-setup");
+  setup.hidden = true;
+  const setupHeading = commandElement("h3", "", "Public DNS");
+  const domainProvider = commandElement("form", "dns-provider-form");
+  const hostname = document.createElement("input");
+  hostname.required = true;
+  hostname.maxLength = 254;
+  hostname.inputMode = "url";
+  hostname.autocapitalize = "none";
+  hostname.spellcheck = false;
+  hostname.placeholder = "www.example.com";
+  const providerCheck = commandElement("button", "plain-button", "Check DNS");
+  providerCheck.type = "submit";
+  const providerStatus = commandElement("p", "dns-status");
+  providerStatus.setAttribute("role", "status");
+  const providerDetails = commandElement("div", "dns-provider-details");
+  providerStatus.id = "public-dns-status";
+  hostname.setAttribute("aria-describedby", providerStatus.id);
+  domainProvider.append(input("Custom hostname", hostname), providerCheck, providerStatus, providerDetails);
+  const tls = commandElement("div", "dns-https-next");
+  const tlsStatus = commandElement("p", "dns-status");
+  tlsStatus.setAttribute("role", "status");
+  const tlsDetails = commandElement("div", "dns-tls-details");
+  const checkHttps = commandElement("button", "mission-link", "Check HTTPS");
+  checkHttps.type = "button";
+  const deploymentLink = commandElement("a", "mission-link", "View deployments");
+  tls.append(commandElement("h3", "", "HTTPS and routing"), tlsStatus, tlsDetails, checkHttps, deploymentLink);
+  setup.append(setupHeading, domainProvider, tls);
+  const records = commandElement("section", "dns-managed-records");
+  records.hidden = true;
+  records.append(commandElement("h3", "", "Connected DNS records"), status, results);
+  scope.after(setup, records);
+
+  function options(control, label, items = [], preferred) {
+    control.replaceChildren(new Option(label, ""), ...items.map(item => new Option(item.name, item.id)));
+    control.disabled = !items.length;
+    if (items.some(item => item.id === preferred)) control.value = preferred;
+  }
+
+  options(projectInput, "Select a project");
+  options(appInput, "Select an application");
+  options(envInput, "Select an environment");
+  let applications = [];
+  let revision = 0;
+  let providerRevision = 0;
+  let currentProviderTarget = "";
+
+  function clearProvider() {
+    providerRevision++;
+    providerCheck.disabled = false;
+    providerStatus.textContent = "";
+    providerDetails.replaceChildren();
+  }
+
+  async function lookupProvider() {
+    if (!currentProviderTarget || !hostname.value || providerCheck.disabled) return;
+    const expected = ++providerRevision;
+    const requested = hostname.value;
+    const target = currentProviderTarget;
+    const current = () => body.isConnected && expected === providerRevision && target === currentProviderTarget;
+    providerDetails.replaceChildren();
+    providerStatus.textContent = "Checking name servers…";
+    providerCheck.disabled = true;
+    try {
+      const result = await requestJson(target + "/dns-provider", "POST", { hostname: requested });
+      if (!current()) return;
+      const selected = result?.scope;
+      if (selected?.organization !== organization.id || selected.project !== projectInput.value ||
+          selected.application !== appInput.value || selected.environment !== envInput.value ||
+          typeof result.zone !== "string" || !Array.isArray(result.nameservers) || !result.nameservers.length ||
+          result.nameservers.length > 16 || !result.nameservers.every(name => typeof name === "string" && /^[a-z0-9.-]{1,253}$/.test(name))) {
+        throw new Error("Unconfirmed DNS provider");
+      }
+      const namecheap = { basic: "BasicDNS", free: "FreeDNS", premium: "PremiumDNS", hosting: "hosting DNS" };
+      const profile = result.provider === "namecheap" && Object.hasOwn(namecheap, result.profile) ? namecheap[result.profile] : null;
+      providerStatus.textContent = profile ? `Namecheap ${profile} detected for ${result.zone}.`
+        : `DNS provider for ${result.zone} could not be identified.`;
+      const routing = result.routing;
+      const record = routing?.state === "cname" && typeof routing.target === "string" && /^[a-z0-9.-]{1,253}$/.test(routing.target)
+        ? `Public DNS points to ${routing.target}.`
+        : routing?.state === "address" ? "Public address records were found."
+          : routing?.state === "missing" ? "No public routing record was found." : "";
+      if (record) providerDetails.append(commandElement("p", "dns-routing-observation", record));
+      const names = commandElement("ul", "dns-provider-nameservers");
+      names.setAttribute("aria-label", "Detected name servers");
+      for (const server of result.nameservers) names.append(commandElement("li", "", server));
+      providerDetails.append(names);
+      if (profile) {
+        providerDetails.append(commandElement("p", "", result.profile === "hosting"
+          ? "Namecheap hosting DNS uses the cPanel Zone Editor."
+          : "Namecheap manages this zone in Advanced DNS."));
+      }
+    } catch (error) {
+      if (current()) {
+        providerStatus.textContent = {
+          invalid_domain_hostname: "Enter a hostname such as www.example.com.",
+          not_found: "Public DNS checks are unavailable for this environment."
+        }[error.code] ?? "DNS provider could not be verified. Try checking again.";
+      }
+    } finally {
+      if (current()) providerCheck.disabled = false;
+    }
+  }
+
+  hostname.addEventListener("input", clearProvider);
+  hostname.addEventListener("change", () => void lookupProvider());
+  domainProvider.addEventListener("submit", event => {
+    event.preventDefault();
+    void lookupProvider();
+  });
+
+  function report(error) {
+    const messages = {
+      dns_scope_unavailable: "No verified DNS zone is connected to this environment.",
+      not_found: "Connected DNS record management is unavailable for this environment.",
+      dns_read_only: "You don’t have permission to change records for this environment.",
+      invalid_dns_record: "Check the record name, value and TTL.",
+      dns_record_changed: "The record changed. Refresh the records before starting a new edit.",
+      dns_change_pending: "A previous change to this record is awaiting readback.",
+      dns_change_unconfirmed: "The provider did not confirm the change. Refresh to inspect the record. Changes to this record are blocked until it is reconciled.",
+      dns_read_unavailable: "DNS records are temporarily unavailable.",
+    };
+    status.textContent = messages[error?.code] ?? "DNS records are unavailable in this environment.";
+  }
+
+  function renderRecords(result, url, isCurrent) {
+    const titles = commandElement("div", "dns-zone-heading");
+    titles.append(commandElement("strong", "", result.zone));
+    const refresh = commandElement("button", "mission-link", "Refresh records");
+    refresh.type = "button";
+    refresh.addEventListener("click", loadRecords);
+    titles.append(refresh);
+    results.append(titles);
+    if (result.mode === "external") {
+      results.append(commandElement("p", "", "Manage these records at your current DNS provider."));
+      return;
+    }
+    if (Array.isArray(result.nameservers) && result.nameservers.length === 4 &&
+        result.nameservers.every(server => typeof server === "string" && /^[a-z0-9.-]{1,253}$/.test(server))) {
+      const details = commandElement("details", "registry-editor dns-nameservers");
+      const list = document.createElement("ul");
+      for (const server of result.nameservers) {
+        const item = document.createElement("li");
+        item.append(commandElement("code", "", server));
+        list.append(item);
+      }
+      details.append(commandElement("summary", "", "Assigned name servers"),
+        commandElement("p", "", "Check delegation at your DNS provider against these values."), list);
+      results.append(details);
+    }
+    if (!Array.isArray(result.records)) throw new Error("Invalid DNS inventory");
+
+    const table = commandElement("table", "dns-table");
+    const tableHead = document.createElement("thead").insertRow();
+    for (const label of ["Name", "Type", "Value", "TTL", "Actions"]) {
+      const th = commandElement("th", "", label);
+      th.scope = "col";
+      tableHead.append(th);
+    }
+    const rows = document.createElement("tbody");
+    table.prepend(tableHead.parentElement);
+    table.append(rows);
+    const tableRegion = commandElement("div", "dns-table-region");
+    tableRegion.append(table);
+    results.append(tableRegion);
+    if (!result.records.length) results.append(commandElement("p", "", "No DNS records yet."));
+
+    let submitting = false;
+    let needsRefresh = false;
+    const form = document.createElement("form");
+    form.className = "dns-form";
+    const name = document.createElement("input");
+    name.required = true;
+    name.placeholder = "www";
+    const type = document.createElement("select");
+    type.append(...["A", "AAAA", "CNAME", "TXT"].map(value => new Option(value, value)));
+    const values = document.createElement("textarea");
+    values.required = true;
+    values.rows = 2;
+    values.placeholder = "One value per line";
+    const ttl = document.createElement("input");
+    ttl.type = "number";
+    ttl.required = true;
+    ttl.min = "60";
+    ttl.max = "86400";
+    ttl.value = "300";
+    const save = commandElement("button", "mission-link", "Add record");
+    save.type = "submit";
+    const cancel = commandElement("button", "mission-link", "Cancel edit");
+    cancel.type = "button";
+    cancel.hidden = true;
+    let editing;
+
+    function clearEdit() {
+      editing = undefined;
+      form.reset();
+      name.disabled = false;
+      type.disabled = false;
+      ttl.value = "300";
+      save.textContent = "Add record";
+      cancel.hidden = true;
+    }
+
+    async function submit(change) {
+      if (submitting || needsRefresh || !isCurrent()) return;
+      submitting = true;
+      save.disabled = true;
+      status.textContent = "Submitting DNS change…";
+      try {
+        const receipt = await requestJson(url, "POST", change);
+        if (!isCurrent()) return;
+        if (receipt?.state !== "pending" || typeof receipt.changeId !== "string") throw new Error("Unknown DNS change state");
+        needsRefresh = true;
+        status.textContent = "Change submitted. Refresh to reload the records.";
+        clearEdit();
+      } catch (error) {
+        if (isCurrent()) {
+          needsRefresh = error?.status !== 400;
+          report(error);
+        }
+      } finally {
+        submitting = false;
+        if (isCurrent()) save.disabled = needsRefresh;
+      }
+    }
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      void submit({ action: editing ? "edit" : "add", name: name.value, type: type.value,
+        ...(editing && { expectedVersion: editing.version }), ttl: Number(ttl.value),
+        values: values.value.split(/\r?\n/).filter(value => value.length) });
+    });
+    cancel.addEventListener("click", clearEdit);
+    for (const record of result.records) {
+      const row = rows.insertRow();
+      for (const text of [record.name, record.type, record.values.join("\n"), String(record.ttl ?? "—")]) {
+        row.append(commandElement("td", "", text));
+      }
+      const actions = row.insertCell();
+      if (result.canWrite !== true || record.canEdit !== true) {
+        actions.textContent = "Read only";
+        continue;
+      }
+      const edit = commandElement("button", "mission-link", "Edit");
+      const remove = commandElement("button", "mission-link", "Remove");
+      edit.type = remove.type = "button";
+      edit.addEventListener("click", () => {
+        if (submitting || needsRefresh || !isCurrent()) return;
+        editing = record;
+        name.value = record.name;
+        type.value = record.type;
+        values.value = record.values.join("\n");
+        ttl.value = String(record.ttl);
+        name.disabled = type.disabled = true;
+        save.textContent = "Save changes";
+        cancel.hidden = false;
+        values.focus();
+      });
+      remove.addEventListener("click", () => {
+        if (!submitting && !needsRefresh && isCurrent() && window.confirm(`Remove the ${record.type} record set for ${record.name}?`)) {
+          void submit({ action: "remove", name: record.name, type: record.type, expectedVersion: record.version });
+        }
+      });
+      actions.append(edit, remove);
+    }
+    if (result.canWrite === true) {
+      form.append(input("Record name", name), input("Type", type), input("Values", values), input("TTL (seconds)", ttl), save, cancel);
+      results.append(form);
+    }
+  }
+
+  async function loadHttpsStatus(target, current) {
+    if (checkHttps.disabled || envInput.value !== "production" || !target) return;
+    checkHttps.disabled = true;
+    tlsDetails.replaceChildren();
+    tlsStatus.textContent = "Checking certificate and routing…";
+    try {
+      const result = await requestJson(target + "/https-status", "GET");
+      if (!current()) return;
+      const selected = result?.scope;
+      const hostname = result?.hostname;
+      if (selected?.organization !== organization.id || selected.project !== projectInput.value ||
+          selected.application !== appInput.value || selected.environment !== envInput.value ||
+          typeof hostname !== "string" || !/^[a-z0-9.-]{1,253}$/.test(hostname)) {
+        throw new Error("Unconfirmed HTTPS scope");
+      }
+      tlsStatus.textContent = hostname;
+      const state = result.certificate?.state;
+      const description = state === "issued" ? "Certificate issued" : state === "pending"
+        ? "Waiting for DNS validation" : "Certificate status unavailable";
+      tlsDetails.append(commandElement("p", "", description));
+      const record = result.certificate?.validationRecord;
+      if (state === "pending" && record?.type === "CNAME" && typeof record.name === "string" &&
+          record.name.endsWith("." + hostname) && typeof record.value === "string" &&
+          /^[a-z0-9_.-]{1,253}$/.test(record.name) && /^[a-z0-9_.-]{1,253}$/.test(record.value)) {
+        const values = commandElement("dl", "dns-tls-record");
+        values.append(commandElement("dt", "", "Type"), commandElement("dd", "", "CNAME"),
+          commandElement("dt", "", "Name"), commandElement("dd", "", record.name),
+          commandElement("dt", "", "Value"), commandElement("dd", "", record.value));
+        tlsDetails.append(commandElement("p", "", "Add this validation record at your DNS provider."), values);
+      }
+      const routing = result.routing;
+      if (routing?.state === "configured" && typeof routing.target === "string" && /^[a-z0-9]+\.cloudfront\.net$/.test(routing.target)) {
+        const messages = {
+          matched: "Public DNS points to this edge.",
+          different_target: "The public CNAME points to a different target.",
+          missing: "No public routing record was found.",
+          address: "Public address records exist. Check your DNS provider to confirm where they route.",
+          unknown: "Public DNS could not be verified. Check again."
+        };
+        if (Object.hasOwn(messages, routing.publicDns)) {
+          tlsDetails.append(commandElement("p", "", messages[routing.publicDns]));
+        }
+        const values = commandElement("dl", "dns-tls-record");
+        values.append(commandElement("dt", "", "Hostname"), commandElement("dd", "", hostname),
+          commandElement("dt", "", "Edge target"), commandElement("dd", "", routing.target));
+        tlsDetails.append(values);
+      } else {
+        tlsDetails.append(commandElement("p", "", routing?.state === "disabled"
+          ? "The production edge is disabled." : "A routing target is pending."));
+      }
+    } catch (error) {
+      if (current()) tlsStatus.textContent = error?.status === 404
+        ? "HTTPS setup is unavailable for this environment." : "Certificate and routing status could not be verified.";
+    } finally {
+      if (current()) {
+        checkHttps.disabled = false;
+        checkHttps.textContent = "Check again";
+      }
+    }
+  }
+
+  checkHttps.addEventListener("click", () => {
+    const expected = revision;
+    void loadHttpsStatus(currentProviderTarget, () => body.isConnected && expected === revision);
+  });
+
+  async function loadRecords() {
+    const expected = ++revision;
+    results.replaceChildren();
+    status.textContent = "";
+    tlsDetails.replaceChildren();
+    tlsStatus.textContent = "";
+    const target = projectInput.value && appInput.value && envInput.value
+      ? `/api/cloud/v1${root}/${encodeURIComponent(projectInput.value)}/applications/${encodeURIComponent(appInput.value)}/environments/${encodeURIComponent(envInput.value)}` : "";
+    setup.hidden = records.hidden = !target;
+    checkHttps.hidden = envInput.value !== "production";
+    checkHttps.disabled = false;
+    checkHttps.textContent = "Check HTTPS";
+    if (target !== currentProviderTarget) {
+      currentProviderTarget = target;
+      hostname.value = "";
+      clearProvider();
+    }
+    if (!target) return;
+    const deployment = scopeNavigationHref("deployments", { organization: organization.id, project: projectInput.value });
+    deploymentLink.href = `${deployment}?${new URLSearchParams({ application: appInput.value, environment: envInput.value })}`;
+    tlsStatus.textContent = checkHttps.hidden
+      ? "Select a production environment to check HTTPS."
+      : "Check the certificate and routing for this environment.";
+    const url = target + "/dns-records";
+    const current = () => body.isConnected && expected === revision;
+    status.textContent = "Loading DNS records…";
+    try {
+      const result = await requestJson(url, "GET");
+      if (!current()) return;
+      status.textContent = "";
+      renderRecords(result, url, current);
+    } catch (error) {
+      if (current()) report(error);
+    }
+  }
+
+  async function selectProject(target) {
+    options(appInput, "Select an application");
+    options(envInput, "Select an environment");
+    void loadRecords();
+    const expected = revision;
+    if (!projectInput.value) return;
+    try {
+      const selected = await readRegistryList(`${root}/${encodeURIComponent(projectInput.value)}/applications`);
+      if (!body.isConnected || expected !== revision) return;
+      applications = selected;
+      const registered = target && target.size === 2 && applications.find(app =>
+        app.id === target.get("application") && app.environments.includes(target.get("environment")));
+      const preferred = target ? registered?.id : applications.length === 1 ? applications[0].id : undefined;
+      options(appInput, "Select an application", applications, preferred);
+      if (appInput.value) selectApplication(registered ? target.get("environment") : undefined);
+      else if (target) message.textContent = "That application or environment is unavailable in this company.";
+    } catch (error) {
+      if (body.isConnected && expected === revision) report(error);
+    }
+  }
+
+  function selectApplication(preferred) {
+    message.textContent = guidance;
+    const environments = applications.find(app => app.id === appInput.value)?.environments ?? [];
+    options(envInput, "Select an environment", environments.map(id => ({ id, name: id })),
+      preferred ?? (environments.length === 1 ? environments[0] : undefined));
+    void loadRecords();
+  }
+
+  projectInput.addEventListener("change", () => { message.textContent = guidance; void selectProject(); });
+  appInput.addEventListener("change", () => selectApplication());
+  envInput.addEventListener("change", loadRecords);
+  void readRegistryList(root).then(projects => {
+    if (!body.isConnected) return;
+    const visible = project ? projects.filter(item => item.id === project.id) : projects;
+    options(projectInput, "Select a project", visible, visible.length === 1 ? visible[0].id : undefined);
+    if (project && visible.length) projectInput.disabled = true;
+    if (projectInput.value) void selectProject(requestedTarget);
+  }).catch(error => { if (body.isConnected) report(error); });
+}
+
+function showServiceView(route, organization, project) {
+  const panel = find("[data-mission-capability]");
+  const message = find("[data-mission-capability-state]");
+  const unavailable = unavailablePages.get(route);
+  panel.hidden = !unavailable;
+  const companySecurity = serviceWorkbenchReady && route === "security" && project;
+  message.textContent = companySecurity ? "Application and environment access management is unavailable in this workspace." : unavailable ?? "";
+  if (!serviceWorkbenchReady) return;
+  const heading = panel.querySelector("h2");
+  const description = panel.querySelector(".service-workbench");
+  description?.remove();
+  if (route === "domains") return mountDnsWorkbench(panel, message, organization, project);
+  const design = Object.hasOwn(serviceWorkbenches, route) ? serviceWorkbenches[route] : undefined;
+  heading.textContent = design?.title ?? "Availability";
+  if (!design) return;
+
+  const body = commandElement("div", "service-workbench");
+  if (organization) {
+    const scope = commandElement("dl", "service-scope");
+    scope.append(commandElement("dt", "", project ? "Company workspace" : "Organization"),
+      commandElement("dd", "", project?.name ?? organization.name),
+      commandElement("dt", "", "Your access"), commandElement("dd", "", project?.role ?? organization.role));
+    body.append(scope);
+  }
+  const grid = commandElement("div", "access-workbench-grid");
+  for (const [title, detail] of [design.evidence, design.controls]) {
+    const section = commandElement("section", "access-workbench-panel");
+    section.append(commandElement("h3", "", title), commandElement("p", "", detail));
+    grid.append(section);
+  }
+  const [destination, text] = companySecurity ? ["organization", "Open organization access"] : design.destination;
+  const link = commandElement("a", "mission-link service-next", text);
+  const companyRoute = companySectionForRoute(destination);
+  link.href = project && companyRoute
+    ? scopeNavigationHref(destination, { organization: organization.id, project: project.id, section: route })
+    : `#${destination}`;
+  grid.lastElementChild.append(link);
+  body.append(grid);
+  message.after(body);
+}
+
 function renderMissionRoute(moveFocus = false) {
   if (!missionViewsReady || workspaceClosed) return;
   resetDashboardInspector();
@@ -1948,14 +2748,12 @@ function renderMissionRoute(moveFocus = false) {
   legacyAtlasNavigation = undefined;
   const [label, description] = targetProject ? ["Company dashboard", ""] : missionViews[view];
   workspace.dataset.missionView = view;
+  observabilityTarget = undefined;
   if (dashboard) dashboard.summary.hidden = !dashboard.summary.childElementCount || (view !== "overview" && targetProject?.section !== "overview");
   if (catalogReady) {
     workspace.dataset.companyView = targetProject?.section ?? "";
     companyDirectory.hidden = view !== "overview" || !find("[data-company-directory-list]").children.length;
-    const capability = find("[data-mission-capability]");
-    const unavailable = unavailablePages.get(view);
-    capability.hidden = !unavailable;
-    find("[data-mission-capability-state]").textContent = unavailable ?? "";
+    showServiceView(view, activeOrganization());
   }
   if (!targetProject && !leavingProject) dashboard?.presence.sync();
   if (commandReady) commandActivity.hidden = targetProject ? !["overview", "observability"].includes(targetProject.section) : !["overview", "observability"].includes(view);
@@ -1968,12 +2766,14 @@ function renderMissionRoute(moveFocus = false) {
   intro.hidden = !description;
   find("#projects-heading").textContent = targetProject
     ? (["overview", "preview-setup"].includes(targetProject.section) ? "Applications" : companySectionLabel(targetProject.section))
-    : view === "overview" ? "Projects" : "Project scope";
+    : view === "overview" ? "Projects" : registryWorkbenchReady && view === "projects" ? "Company registry" : "Project scope";
   if (projectBack) projectBack.hidden = !targetProject;
+  const accountLink = find("[data-mission-account]");
+  if (accountLink) accountLink.href = "/account";
   for (const link of document.querySelectorAll("[data-mission-route]")) {
     const route = link.dataset.missionRoute;
     const section = catalogReady && companySectionForRoute(route);
-    if (section) link.href = targetProject ? projectWorkspaceHash(targetProject.organization, targetProject.project, section) : `#${route}`;
+    if (section) link.href = scopeNavigationHref(route, targetProject);
     const current = targetProject ? (catalogReady
       ? section === (targetProject.section === "preview-setup" ? "applications" : targetProject.section) : route === "projects") : route === view;
     if (current) link.setAttribute("aria-current", "page");
@@ -1981,15 +2781,31 @@ function renderMissionRoute(moveFocus = false) {
   }
   if (developerReady) {
     developerPage.hidden = view !== "developer";
+    setDeveloperScope(null);
     if (view === "developer") void loadDeveloperReference();
     else {
       developerRevision++;
       developerOperations.replaceChildren();
     }
   }
+  if (accessWorkbench) {
+    if (view === "organization") void loadWorkspaceAccess();
+    else accessWorkbench.replaceChildren();
+  }
   if (moveFocus) {
     setMissionMenu(false);
-    missionHeading.focus();
+    if ((registryWorkbenchReady && (["projects", "environments"].includes(view) ||
+        ["applications", "environments"].includes(targetProject?.section))) ||
+        (configurationWorkbenchReady && (view === "configuration" || targetProject?.section === "configuration")) ||
+        (accessWorkbenchReady && ["organization", "developer"].includes(targetProject?.section ?? view)) ||
+        (deliveryWorkbenchReady && ["repositories", "deployments"].includes(targetProject?.section ?? view)) ||
+        (serviceWorkbenchReady && (unavailablePages.has(targetProject?.section ?? view) ||
+          ["infrastructure", "observability"].includes(targetProject?.section ?? view)))) {
+      missionHeading.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    } else {
+      missionHeading.focus();
+    }
   }
   if (targetProject || leavingProject) {
     if (targetProject && organizations.some(organization => organization.id === targetProject.organization)) {
@@ -2014,6 +2830,8 @@ function isReleaseNavigationCurrent(target) {
 function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
+  pendingDeliveryByScope.clear();
+  deliveryRecoveryAccount = null;
   if (dashboard) {
     if (dashboard.switcher.open) dashboard.switcher.close();
     dashboard.presence.resetSession();
@@ -2042,6 +2860,8 @@ function clearWorkspace() {
   developerRevision++;
   projectList?.replaceChildren();
   developerOperations?.replaceChildren();
+  accessWorkbench?.replaceChildren();
+  if (serviceWorkbenchReady) showServiceView();
   organizationControl?.replaceChildren();
   const scope = find("[data-mission-scope]");
   if (scope) {
@@ -2659,7 +3479,7 @@ function workloadReleaseInventory(app, applicationsPath, projectGeneration, sett
   return panel;
 }
 
-function environmentConfiguration(app, environment, applicationsPath, projectGeneration, canWrite) {
+function environmentConfiguration(app, environment, applicationsPath, projectGeneration, canWrite, onComparison) {
   const details = document.createElement("details");
   const title = document.createElement("summary");
   const evidence = document.createElement("p");
@@ -2690,6 +3510,7 @@ function environmentConfiguration(app, environment, applicationsPath, projectGen
   const isCurrent = request => scopeRequestCurrent(request) && details.open;
   function renderRuntime() {
     const consumed = observed?.consumedConfiguration;
+    onComparison?.(saved, observed);
     if (!consumed) {
       runtime.textContent = runtimeMessage;
       return;
@@ -2714,6 +3535,13 @@ function environmentConfiguration(app, environment, applicationsPath, projectGen
   }
 
   function denyScope() {
+    saved = null;
+    if (editor) {
+      editor.elements.logLevel.value = "";
+      editor.elements.requestTimeoutMs.value = "";
+      editor.hidden = true;
+    }
+    recordMapSaved(null);
     inspectionDenied = true;
     inspectionGeneration++;
     for (const update of inspectionListeners) update(true);
@@ -2759,7 +3587,10 @@ function environmentConfiguration(app, environment, applicationsPath, projectGen
       editor.hidden = true;
       errorMessage.hidden = true;
     }
-    if (!details.open) return;
+    if (!details.open) {
+      renderRuntime();
+      return;
+    }
     const request = ++generation;
     recordMapSaved(null);
     evidence.textContent = "Reading saved configuration…";
@@ -2932,6 +3763,7 @@ function setupRegisteredTargetPicker(records, application, environment, target, 
 function repositoryReviewItem(records, applicationsPath, scope, revision) {
   const item = document.createElement("li");
   item.className = "repository-review-item";
+  if (deliveryWorkbenchReady) item.classList.add("delivery-workbench");
   item.innerHTML = `
     <section class="repository-review" aria-label="Repository review">
       <div class="registered-target-picker">
@@ -2946,6 +3778,10 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
         <div><dt>Recorded ref</dt><dd></dd></div>
         <div><dt>Recorded at</dt><dd><time></time></dd></div>
       </dl>
+      ${deliveryWorkbenchReady ? `<div class="delivery-scope-evidence" hidden>
+        <section><h3>Permission boundary</h3><p>This readback uses the company, application and environment selected above. Provider permissions require separate verification.</p></section>
+        <section><h3>Release history</h3><p>Review releases for this environment before making a source change.</p><a class="mission-link">Open deployments</a></section>
+      </div>` : ""}
       <button type="button" class="plain-button" hidden>Retry binding check</button>
     </section>`;
   const [application, environment] = item.querySelectorAll("select");
@@ -2954,6 +3790,7 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
   const evidence = item.querySelector("dl");
   const [repository, identifier, ref] = evidence.querySelectorAll("dd");
   const recorded = evidence.querySelector("time");
+  const scopeEvidence = item.querySelector(".delivery-scope-evidence");
   const retry = item.querySelector("button");
   const route = location.hash;
   let generation = 0;
@@ -2966,6 +3803,10 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
       scope.organization === organizationControl.value && route === location.hash && request === generation;
     if (!current()) return;
     requirements.hidden = evidence.hidden = retry.hidden = true;
+    if (scopeEvidence) {
+      scopeEvidence.hidden = true;
+      scopeEvidence.querySelector("a").removeAttribute("href");
+    }
     repository.textContent = identifier.textContent = ref.textContent = recorded.textContent = "";
     recorded.removeAttribute("datetime");
     if (!app || !app.environments.includes(environmentId)) {
@@ -2994,6 +3835,11 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
       recorded.dateTime = date.toISOString();
       recorded.textContent = date.toLocaleString();
       evidence.hidden = false;
+      if (scopeEvidence) {
+        const target = new URLSearchParams({ application: app.id, environment: environmentId });
+        scopeEvidence.querySelector("a").href = `${projectWorkspaceHash(scope.organization, scope.project, "deployments")}?${target}`;
+        scopeEvidence.hidden = false;
+      }
       status.textContent = "Recorded binding";
     } catch (error) {
       if (!current()) return;
@@ -3019,6 +3865,7 @@ function repositoryReviewItem(records, applicationsPath, scope, revision) {
 function computeWorkbenchItem(records, applicationsPath, scope, revision, companyName) {
   const item = document.createElement("li");
   item.className = "compute-workbench";
+  if (serviceWorkbenchReady) item.classList.add("live-operations-workbench");
   item.dataset.missionFeature = "observation";
   item.innerHTML = `
     <div class="compute-target">
@@ -3081,6 +3928,12 @@ function computeWorkbenchItem(records, applicationsPath, scope, revision, compan
   const [application, environment] = item.querySelectorAll(".registered-target-picker select");
   const refresh = select("[data-compute-refresh]");
   const status = select("[role='status']");
+  if (serviceWorkbenchReady) {
+    const readback = commandElement("section", "access-workbench-panel compute-readback");
+    readback.append(commandElement("h3", "", "Workload inspection"));
+    status.before(readback);
+    readback.append(status);
+  }
   const content = select(".compute-content");
   const pathList = select(".compute-path");
   const nodes = [...item.querySelectorAll("[data-compute-node]")];
@@ -3311,14 +4164,914 @@ function computeWorkbenchItem(records, applicationsPath, scope, revision, compan
   return item;
 }
 
+function observabilityWorkbenchItem(records, applicationsPath, scope, revision) {
+  const item = commandElement("li", "live-operations-workbench");
+  item.innerHTML = `
+    <div class="registered-target-picker">
+      <label class="organization-picker">Application <select></select></label>
+      <label class="organization-picker">Environment <select></select></label>
+    </div>
+    <div class="access-workbench-grid">
+      <section class="access-workbench-panel"><h3>Workload signals</h3><p role="status"></p><div data-live-signal-check></div></section>
+      <section class="access-workbench-panel"><h3>Telemetry coverage</h3><p>Time-series metrics, logs and traces are unavailable in this workspace.</p></section>
+    </div>`;
+  const [application, environment] = item.querySelectorAll("select");
+  const status = item.querySelector("[role=status]");
+  const checks = item.querySelector("[data-live-signal-check]");
+  const update = () => {
+    checks.replaceChildren();
+    const app = records.find(record => record.id === application.value);
+    const target = environment.value;
+    observabilityTarget = app?.environments.includes(target)
+      ? { project: scope.project, application: app.id, environment: target } : undefined;
+    clearObservedAttention();
+    if (commandReady) filterCommandActivity();
+    if (!app?.environments.includes(target)) {
+      status.textContent = records.length ? "Choose a registered application and environment." : "No applications are registered for this company.";
+      return;
+    }
+    if (app.inspectionEnvironment !== target) {
+      status.textContent = "No workload inspection is bound to this application and environment.";
+      return;
+    }
+    status.textContent = "";
+    checks.append(workloadInspection(app, applicationsPath, revision, null, {
+      organization: scope.organization, project: scope.project, application: app.id,
+      environment: target, label: `${app.name} · ${target}`,
+      canReadReleases: releaseInventoryReady && app.releaseInventoryEnvironment === target
+    }));
+  };
+  if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, update)) update();
+  else status.textContent = "That application or environment is unavailable in this company.";
+  return item;
+}
+
+function deliveryRecoveryRecord() {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(deliveryRecoveryStorageKey));
+    if (stored?.account === deliveryRecoveryAccount && stored.operations &&
+        typeof stored.operations === "object" && !Array.isArray(stored.operations)) return stored.operations;
+  } catch {
+    // Setup still works with in-memory recovery when tab storage is unavailable.
+  }
+  return {};
+}
+
+function clearDeliveryRecovery() {
+  try { sessionStorage.removeItem(deliveryRecoveryStorageKey); } catch { /* Tab storage may be unavailable. */ }
+}
+
+function initializeDeliveryRecovery(accountNumber) {
+  pendingDeliveryByScope.clear();
+  deliveryRecoveryAccount = typeof accountNumber === "string" && /^[1-9][0-9]{11}$/.test(accountNumber)
+    ? accountNumber : null;
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(deliveryRecoveryStorageKey));
+    if (stored && stored.account !== deliveryRecoveryAccount) clearDeliveryRecovery();
+  } catch { clearDeliveryRecovery(); }
+}
+
+function reconcileDeliveryRecovery(scopeKey, pending) {
+  if (!deliveryRecoveryAccount) return;
+  const stored = deliveryRecoveryRecord()[scopeKey];
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const connection = stored?.connection;
+  if (!pending.connection && connection && typeof connection.operationId === "string" && uuid.test(connection.operationId) &&
+      typeof connection.repositoryId === "string" && /^[1-9][0-9]{0,19}$/.test(connection.repositoryId) && typeof connection.ref === "string" &&
+      /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(connection.ref) && !/\/\/|\/$|\/-/.test(connection.ref)) {
+    const { operationId, repositoryId, ref } = connection;
+    pending.connection = { action: "connect", operationId, repositoryId, ref };
+  }
+  const rollback = stored?.rollback;
+  if (!pending.rollback && rollback &&
+      [rollback.operationId, rollback.expectedOperation, rollback.targetOperationId].every(id => typeof id === "string" && uuid.test(id))) {
+    const { operationId, expectedOperation, targetOperationId } = rollback;
+    pending.rollback = { action: "rollback", operationId, expectedOperation, targetOperationId };
+  }
+  const websiteRollback = stored?.websiteRollback;
+  if (!pending.websiteRollback && websiteRollback &&
+      [websiteRollback.operationId, websiteRollback.expectedReleaseId, websiteRollback.targetReleaseId]
+        .every(id => typeof id === "string" && uuid.test(id))) {
+    const { operationId, expectedReleaseId, targetReleaseId } = websiteRollback;
+    pending.websiteRollback = { operationId, expectedReleaseId, targetReleaseId };
+  }
+}
+
+function saveDeliveryRecovery(scopeKey, pending) {
+  if (!deliveryRecoveryAccount) return;
+  const operations = deliveryRecoveryRecord();
+  if (pending.connection || pending.rollback || pending.websiteRollback) operations[scopeKey] = pending;
+  else delete operations[scopeKey];
+  try {
+    if (Object.keys(operations).length) {
+      sessionStorage.setItem(deliveryRecoveryStorageKey, JSON.stringify({ account: deliveryRecoveryAccount, operations }));
+    } else clearDeliveryRecovery();
+  } catch { /* In-memory recovery remains available in this page. */ }
+}
+
+function deliverySetupPanel(app, applicationsPath, scope, isCurrent) {
+  const panel = document.createElement("details");
+  panel.className = "environment-settings guided-delivery-setup";
+  panel.innerHTML = `
+    <summary>Connect a repository</summary>
+    <p role="status"></p>
+    <p data-delivery-repository hidden></p>
+    <button type="button" class="plain-button" data-delivery-authorize hidden>Authorize GitHub</button>
+    <label class="organization-picker" data-delivery-ref hidden>Eligible branch <select></select></label>
+    <button type="button" class="plain-button" data-delivery-connect hidden>Connect branch</button>
+    <label data-delivery-workflow hidden>GitHub workflow <textarea rows="6" readonly></textarea></label>
+    <button type="button" class="plain-button" data-delivery-copy hidden>Copy workflow</button>
+    <a class="mission-link" data-delivery-pr hidden>Open GitHub review</a>
+    <p data-delivery-release hidden></p>
+    <a class="mission-link" data-delivery-open hidden>Open private Preview</a>
+    <button type="button" class="plain-button" data-delivery-rollback hidden>Review rollback</button>
+    <button type="button" class="plain-button" data-delivery-refresh hidden>Refresh status</button>`;
+  const status = panel.querySelector("[role=status]");
+  const repository = panel.querySelector("[data-delivery-repository]");
+  const authorize = panel.querySelector("[data-delivery-authorize]");
+  const branch = panel.querySelector("[data-delivery-ref]");
+  const refs = branch.querySelector("select");
+  const connect = panel.querySelector("[data-delivery-connect]");
+  const workflow = panel.querySelector("[data-delivery-workflow]");
+  const content = workflow.querySelector("textarea");
+  const copy = panel.querySelector("[data-delivery-copy]");
+  const pull = panel.querySelector("[data-delivery-pr]");
+  const release = panel.querySelector("[data-delivery-release]");
+  const open = panel.querySelector("[data-delivery-open]");
+  const rollback = panel.querySelector("[data-delivery-rollback]");
+  const refresh = panel.querySelector("[data-delivery-refresh]");
+  const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/preview/delivery/setup`;
+  const sameScope = value => value?.organization === scope.organization && value.project === scope.project &&
+    value.application === app.id && value.environment === "preview";
+  const current = () => panel.open && panel.isConnected && isCurrent();
+  const scopeKey = JSON.stringify([scope.organization, scope.project, app.id, "preview"]);
+  const pending = pendingDeliveryByScope.get(scopeKey) ?? {};
+  pendingDeliveryByScope.set(scopeKey, pending);
+  let check = 0;
+  let state;
+  let rollbackTarget;
+  let rollbackConfirmed = false;
+  let connectionRetryReady = false;
+  const phases = {
+    authorization_required: "Authorize the repository in GitHub once to start private Preview setup.",
+    choose_ref: "Choose an authorized branch for this Preview.",
+    workflow_required: "This connection uses GitHub Actions. Add its workflow to start deployments.",
+    awaiting_build: "Waiting for the next eligible revision from GitHub.",
+    building: "Building the approved revision.",
+    checking: "Cloud is verifying the build and release.",
+    serving: "Private Preview is serving the verified release.",
+    failed: "Deployment could not finish. Refresh to check the release status.",
+  };
+
+  function validLink(value, host, matcher) {
+    if (typeof value !== "string") return null;
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "https:" || url.username || url.password ||
+          (host && url.hostname !== host) || (matcher && !matcher.test(url.pathname))) return null;
+      return url;
+    } catch { return null; }
+  }
+
+  function render(setup) {
+    state = setup;
+    const previousConnection = pending.connection;
+    if (previousConnection && setup?.connection?.operationId === previousConnection.operationId &&
+        setup.connection.repositoryId === previousConnection.repositoryId && setup.connection.ref === previousConnection.ref) {
+      delete pending.connection;
+      saveDeliveryRecovery(scopeKey, pending);
+    }
+    connectionRetryReady = false;
+    rollbackTarget = null;
+    rollbackConfirmed = false;
+    for (const control of [repository, authorize, branch, connect, workflow, copy, pull, release, open, rollback]) {
+      control.hidden = true;
+    }
+    for (const anchor of [open, pull]) anchor.removeAttribute("href");
+    status.textContent = setup ? phases[setup.phase] : "Repository setup is unavailable for this Preview.";
+    refresh.hidden = false;
+    if (!setup) {
+      content.value = "";
+      return;
+    }
+    if (typeof setup.repository?.name === "string") {
+      repository.textContent = setup.repository.name;
+      repository.hidden = false;
+    }
+    authorize.hidden = !setup.actions?.authorize;
+    const branches = Array.isArray(setup.eligibleRefs) ? setup.eligibleRefs.filter(
+      ref => typeof ref === "string" && /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(ref) && !/\/\/|\/$|\/-/.test(ref)) : [];
+    refs.replaceChildren(...branches.map(ref => new Option(ref.slice("refs/heads/".length), ref)));
+    branch.hidden = connect.hidden = !setup.actions?.connect || !branches.length ||
+      !/^[1-9][0-9]{0,19}$/.test(setup.repository?.id ?? "");
+    refs.disabled = Boolean(pending.connection);
+    if (pending.connection) {
+      authorize.hidden = true;
+      connectionRetryReady = setup.phase === "choose_ref" && !connect.hidden && setup.repository.id === pending.connection.repositoryId &&
+        branches.includes(pending.connection.ref);
+      branch.hidden = connect.hidden = !connectionRetryReady;
+      if (connectionRetryReady) refs.value = pending.connection.ref;
+    }
+    connect.disabled = performing;
+    connect.textContent = pending.connection ? "Retry branch connection" : "Connect branch";
+    if (setup.phase === "workflow_required" && typeof setup.workflow?.yaml === "string" && setup.workflow.yaml.length <= 16_384) {
+      content.value = setup.workflow.yaml;
+      workflow.hidden = copy.hidden = false;
+      const review = validLink(setup.workflow.reviewUrl, "github.com", /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/);
+      if (review) {
+        pull.href = review.href;
+        pull.hidden = false;
+      }
+    } else {
+      content.value = "";
+    }
+    const serving = setup.serving;
+    const url = validLink(serving?.url);
+    if (setup.phase === "serving" && /^[a-f0-9]{40}$/.test(serving?.commit ?? "")) {
+      if (pending.rollback && serving.operationId === pending.rollback.operationId) {
+        delete pending.rollback;
+        saveDeliveryRecovery(scopeKey, pending);
+      }
+      release.textContent = `Deployed commit · ${serving.commit}`;
+      release.hidden = false;
+      if (url) {
+        open.href = url.href;
+        open.hidden = false;
+      }
+      const previous = setup.rollback;
+      if (setup.actions?.rollback && previous &&
+          /^[a-f0-9]{40}$/.test(previous.commit ?? "") && typeof previous.operationId === "string" &&
+          typeof serving.operationId === "string") {
+        const target = { commit: previous.commit, targetOperationId: previous.operationId, expectedOperation: serving.operationId };
+        if (pending.rollback && (pending.rollback.expectedOperation !== target.expectedOperation ||
+            pending.rollback.targetOperationId !== target.targetOperationId)) {
+          status.textContent = "The earlier rollback is unconfirmed. Refresh before selecting another release.";
+          return;
+        }
+        rollbackTarget = target;
+        rollback.textContent = "Review rollback";
+        rollback.hidden = false;
+      }
+    }
+    if (pending.connection) status.textContent = connectionRetryReady
+      ? "The branch connection is unconfirmed. Retry the same branch or refresh status."
+      : "The branch connection is unconfirmed. Refresh to check for its recorded result.";
+  }
+
+  async function read() {
+    if (!current()) return;
+    const attempt = ++check;
+    render(null);
+    status.textContent = "Checking repository and deployment…";
+    try {
+      const setup = await requestJson(path, "GET");
+      if (!current() || check !== attempt) return;
+      if (!sameScope(setup?.scope) || setup.contract !== "paige.cloud.delivery.setup.v1" ||
+          !Object.hasOwn(phases, setup.phase)) throw new Error("Invalid scoped delivery setup");
+      reconcileDeliveryRecovery(scopeKey, pending);
+      render(setup);
+    } catch (error) {
+      if (!current() || check !== attempt) return;
+      if (error.status === 401) {
+        clearWorkspace();
+        location.replace("/sign-in");
+        return;
+      }
+      render(null);
+      if (![403, 404].includes(error.status)) status.textContent = "Deployment status could not be verified. Refresh to retry.";
+    }
+  }
+
+  let performing = false;
+  async function submit(intent) {
+    if (!current() || performing) return;
+    performing = true;
+    const attempt = ++check;
+    for (const button of [authorize, connect, rollback, refresh]) button.disabled = true;
+    try {
+      const result = await requestJson(path, "POST", intent);
+      if (!current() || check !== attempt) return;
+      if (intent.action === "authorize") {
+        const url = validLink(result.authorizationUrl, "github.com", /^(?:\/apps\/[A-Za-z0-9_-]+\/installations\/new|\/login\/oauth\/authorize)$/);
+        if (!sameScope(result.scope) || !url) throw new Error("Invalid GitHub authorization");
+        location.assign(url.href);
+        return;
+      }
+      await read();
+    } catch (error) {
+      if (!current() || check !== attempt) return;
+      if (error.status === 401) {
+        clearWorkspace();
+        location.replace("/sign-in");
+        return;
+      }
+      status.textContent = "The change could not be confirmed. Refresh status before trying again.";
+    } finally {
+      performing = false;
+      for (const button of [authorize, connect, rollback, refresh]) button.disabled = false;
+      if (pending.connection && !connectionRetryReady) connect.disabled = true;
+    }
+  }
+
+  authorize.addEventListener("click", () => {
+    if (!pending.connection) void submit({ action: "authorize" });
+  });
+  connect.addEventListener("click", () => {
+    if (!current() || performing || !state?.actions?.connect || !refs.value) return;
+    if (pending.connection && (!connectionRetryReady || pending.connection.ref !== refs.value)) return;
+    pending.connection ??= { action: "connect", operationId: crypto.randomUUID(), repositoryId: state.repository.id, ref: refs.value };
+    saveDeliveryRecovery(scopeKey, pending);
+    connectionRetryReady = false;
+    refs.disabled = true;
+    void submit(pending.connection);
+  });
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(content.value);
+      if (current()) status.textContent = "Workflow copied.";
+    } catch {
+      if (current()) {
+        content.focus();
+        content.select();
+        status.textContent = "Copy the selected workflow.";
+      }
+    }
+  });
+  rollback.addEventListener("click", () => {
+    if (!rollbackTarget || !current()) return;
+    if (!rollbackConfirmed) {
+      rollbackConfirmed = true;
+      rollback.textContent = `Confirm rollback to ${rollbackTarget.commit.slice(0, 12)}`;
+      return;
+    }
+    const { expectedOperation, targetOperationId } = rollbackTarget;
+    pending.rollback ??= { action: "rollback", operationId: crypto.randomUUID(), expectedOperation, targetOperationId };
+    saveDeliveryRecovery(scopeKey, pending);
+    void submit(pending.rollback);
+  });
+  panel.addEventListener("toggle", read);
+  refresh.addEventListener("click", read);
+  return panel;
+}
+
+function productionRepositoryPanel(app, applicationsPath, scope, isCurrent) {
+  const panel = document.createElement("details");
+  panel.className = "environment-settings guided-delivery-setup";
+  panel.innerHTML = `
+    <summary>Production repository</summary>
+    <p role="status">Checking GitHub connection…</p>
+    <button type="button" class="plain-button" data-authorize hidden>Connect GitHub</button>
+    <label data-branch hidden>Branch <input type="text" spellcheck="false" autocomplete="off" maxlength="120"></label>
+    <button type="button" class="plain-button" data-connect hidden>Connect repository</button>
+    <button type="button" class="plain-button" data-refresh>Refresh status</button>
+    <details data-source hidden>
+      <summary>Change production repository</summary>
+      <label>GitHub repository <input type="text" placeholder="owner/repository" spellcheck="false" autocomplete="off" maxlength="140"></label>
+      <button type="button" class="plain-button" data-save-source>Use repository for production</button>
+    </details>`;
+  const message = panel.querySelector("[role=status]");
+  const authorize = panel.querySelector("[data-authorize]");
+  const branch = panel.querySelector("[data-branch]");
+  const input = branch.querySelector("input");
+  const connect = panel.querySelector("[data-connect]");
+  const refresh = panel.querySelector("[data-refresh]");
+  const sourcePicker = panel.querySelector("[data-source]");
+  const sourceInput = sourcePicker.querySelector("input");
+  const saveSource = panel.querySelector("[data-save-source]");
+  const applicationPath = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}`;
+  const delivery = `${applicationPath}/environments/production/delivery`;
+  const repositoryName = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i;
+  const current = () => panel.open && panel.isConnected && isCurrent();
+  const sameScope = result => result?.scope?.organization === scope.organization &&
+    result.scope.project === scope.project && result.scope.application === app.id && result.scope.environment === "production";
+  let setup;
+  let pending;
+  let busy = false;
+
+  function render(result) {
+    if (!["authorization_required", "review_required", "connected"].includes(result.phase) ||
+        !repositoryName.test(result.repository?.name ?? "")) throw new Error("Unexpected repository state.");
+    setup = result;
+    const needsAuthorization = result.phase === "authorization_required";
+    const needsBranch = result.phase === "review_required";
+    authorize.hidden = !needsAuthorization;
+    branch.hidden = connect.hidden = !needsBranch;
+    sourcePicker.hidden = !needsAuthorization && !needsBranch;
+    if (result.phase === "connected") pending = undefined;
+    message.textContent = result.phase === "connected"
+      ? `${result.repository.name} is connected to ${result.connection.ref.slice("refs/heads/".length)}.`
+      : needsBranch ? `Choose the production branch for ${result.repository.name}.`
+        : `Connect GitHub to use ${result.repository.name} for production.`;
+  }
+
+  async function read() {
+    const result = await requestJson(delivery + "/setup", "GET");
+    if (!sameScope(result)) throw new Error("Production target changed.");
+    if (current()) render(result);
+  }
+
+  async function perform(task, failure) {
+    if (!current() || busy) return;
+    busy = true;
+    let focus;
+    const controls = [authorize, input, connect, refresh, sourceInput, saveSource];
+    for (const control of controls) control.disabled = true;
+    try { focus = await task(); }
+    catch (error) {
+      if (current()) {
+        if ([401, 403, 404].includes(error.status)) {
+          for (const element of [authorize, branch, connect, sourcePicker]) element.hidden = true;
+        }
+        if (error.code === "connection_review_changed") {
+          pending = undefined;
+          connect.textContent = "Connect repository";
+          message.textContent = "The repository or branch changed. Refresh status before reconnecting.";
+          connect.hidden = branch.hidden = true;
+          focus = refresh;
+        } else {
+          message.textContent = error.status === 401 ? "Sign in again to continue." : failure;
+        }
+      }
+    } finally {
+      busy = false;
+      for (const control of controls) control.disabled = false;
+      if (current()) focus?.focus();
+    }
+  }
+
+  function refreshStatus() {
+    return perform(read, "Production repository status is unavailable. Refresh to try again.");
+  }
+  panel.addEventListener("toggle", refreshStatus);
+  refresh.addEventListener("click", refreshStatus);
+  saveSource.addEventListener("click", () => perform(async () => {
+    const name = sourceInput.value.trim();
+    if (!repositoryName.test(name)) {
+      message.textContent = "Enter a GitHub repository as owner/repository.";
+      return sourceInput;
+    }
+    const previous = setup?.repository?.name;
+    if (!previous || setup.phase === "connected") return;
+    const result = await requestJson(applicationPath + "/source-repository", "PATCH", {
+      environment: "production", expectedSourceRepository: previous, sourceRepository: name,
+    });
+    if (result?.id !== app.id || result.sourceRepository?.toLowerCase() !== name.toLowerCase()) {
+      throw new Error("Repository update changed.");
+    }
+    if (current()) {
+      pending = undefined;
+      input.value = "";
+      sourceInput.value = "";
+      sourcePicker.open = false;
+      await read();
+      return authorize.hidden ? refresh : authorize;
+    }
+  }, "The production repository could not be changed. Refresh its status and try again."));
+  authorize.addEventListener("click", () => perform(async () => {
+    const response = await requestJson(delivery + "/setup", "POST", { action: "authorize" });
+    if (!sameScope(response)) throw new Error("Production target changed.");
+    const next = new URL(response.authorizationUrl);
+    if (next.origin !== "https://github.com" || next.pathname !== "/login/oauth/authorize" || next.username || next.password) {
+      throw new Error("Unexpected GitHub destination.");
+    }
+    if (current()) location.assign(next.href);
+  }, "GitHub authorization could not start. Refresh to try again."));
+  input.addEventListener("input", () => {
+    pending = undefined;
+    connect.textContent = "Connect repository";
+  });
+  connect.addEventListener("click", () => perform(async () => {
+    const ref = "refs/heads/" + input.value.trim();
+    if (!/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(ref) || /\/\/|\/$|\/-/.test(ref)) {
+      message.textContent = "Enter the branch name exactly as it appears in GitHub.";
+      return input;
+    }
+    if (setup?.phase !== "review_required") return;
+    if (!pending || pending.selected.ref !== ref || pending.selected.repositoryId !== setup.repository.id) {
+      pending = { selected: { operationId: crypto.randomUUID(), repositoryId: setup.repository.id, ref } };
+    }
+    message.textContent = "Connecting the production branch…";
+    connect.textContent = "Retry connection";
+    if (!pending.reviewToken) {
+      const evidence = await requestJson(delivery + "/connection-review", "POST", { action: "prepare", ...pending.selected });
+      if (!sameScope(evidence) || evidence.ref !== ref || typeof evidence.repository !== "string" ||
+          evidence.repository.toLowerCase() !== setup.repository.name.toLowerCase() ||
+          !/^[a-f0-9]{40}$/.test(evidence.commit) || typeof evidence.reviewToken !== "string" || !evidence.reviewToken) {
+        throw new Error("Production connection review changed.");
+      }
+      if (!current()) return;
+      pending.reviewedCommit = evidence.commit;
+      pending.reviewToken = evidence.reviewToken;
+    }
+    const { selected, reviewedCommit, reviewToken } = pending;
+    const credentials = { ...selected, reviewedCommit, reviewToken };
+    if (!pending.approved) {
+      const approved = await requestJson(delivery + "/connection-review", "POST", { action: "approve", ...credentials });
+      if (!sameScope(approved) || approved.operationId !== selected.operationId) throw new Error("Approval changed.");
+      if (!current()) return;
+      pending.approved = true;
+    }
+    const connected = await requestJson(delivery + "/connection-review", "POST", { action: "connect", ...credentials });
+    if (!sameScope(connected) || connected.connection?.operationId !== selected.operationId) throw new Error("Connection changed.");
+    if (current()) {
+      await read();
+      return refresh;
+    }
+  }, "Connection could not be confirmed. Check the branch and try again."));
+  return panel;
+}
+
+const productionBuildStatus = new Map([
+  ["queued", "Build queued"], ["building", "Build running"], ["built", "Build succeeded"],
+  ["failed", "Build failed"], ["unconfirmed", "Build status unconfirmed"],
+]);
+
+function matchesProductionDeliveryScope(result, scope, application) {
+  return result?.scope?.organization === scope.organization && result.scope.project === scope.project &&
+    result.scope.application === application && result.scope.environment === "production";
+}
+
+function productionReleasePanel(app, applicationsPath, scope, isCurrent) {
+  const panel = commandElement("section", "guided-delivery-setup production-release-status");
+  panel.setAttribute("aria-label", "Release status");
+  panel.innerHTML = `
+    <h3>Release status</h3>
+    <p role="status"></p>
+    <dl hidden>
+      <dt>Production branch</dt><dd data-branch></dd>
+      <dt>Promotion</dt><dd data-mode></dd>
+      <dt>Serving now</dt><dd data-live></dd>
+      <dt>Latest candidate</dt><dd data-candidate></dd>
+      <dt data-rollback-label hidden>Latest rollback</dt><dd data-rollback-receipt hidden></dd>
+    </dl>
+    <ul aria-label="Deployment checks" hidden></ul>
+    <div class="production-release-actions">
+      <button type="button" class="plain-button" data-refresh>Refresh status</button>
+      <button type="button" class="plain-button" data-rollback hidden>Review rollback</button>
+      <button type="button" class="plain-button" data-cancel hidden>Cancel</button>
+    </div>`;
+  const message = panel.querySelector("[role=status]");
+  const facts = panel.querySelector("dl");
+  const checks = panel.querySelector("ul");
+  const refresh = panel.querySelector("[data-refresh]");
+  const rollback = panel.querySelector("[data-rollback]");
+  const cancel = panel.querySelector("[data-cancel]");
+  const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/production/deployments/lifecycle`;
+  const key = `${scope.organization}/${scope.project}/${app.id}/production`;
+  const pending = pendingDeliveryByScope.get(key) ?? {};
+  pendingDeliveryByScope.set(key, pending);
+  reconcileDeliveryRecovery(key, pending);
+  const current = () => panel.isConnected && isCurrent();
+  const candidates = new Map([["building", "Building"], ["waiting_for_checks", "Waiting for checks"],
+    ["checks_failed", "Checks failed"], ["awaiting_promotion", "Awaiting GitHub promotion"],
+    ["promotion_paused", "Automatic promotion paused"], ["publishing", "Publishing"],
+    ["failed", "Deployment failed"], ["unconfirmed", "Deployment unconfirmed"]]);
+  const results = new Map([["pending", "Pending"], ["passed", "Passed"], ["failed", "Failed"]]);
+  const sha = /^[a-f0-9]{40}$/;
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const matches = (pattern, value) => typeof value === "string" && pattern.exec(value)?.[0] === value;
+  let target;
+  let confirmed = false;
+  let busy = false;
+
+  function clear() {
+    facts.hidden = checks.hidden = rollback.hidden = cancel.hidden = true;
+    checks.replaceChildren();
+    target = undefined;
+    confirmed = false;
+  }
+
+  function render(deployment) {
+    const { ref, mode, paused, live, candidate, rollback: previous, lastRollback } = deployment;
+    if (typeof ref !== "string" || !ref.startsWith("refs/heads/") || ref.length <= 11 || ref.length > 266 ||
+        !["automatic", "manual"].includes(mode) || typeof paused !== "boolean" ||
+        (live !== null && (!matches(uuid, live?.releaseId) || (live.workId !== null && !matches(uuid, live.workId)) ||
+          !matches(sha, live.commit) ||
+          !matches(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/, live.hostname))) ||
+        (candidate !== null && (!matches(uuid, candidate?.workId) || !matches(sha, candidate.commit) ||
+          !candidates.has(candidate.state) || !Array.isArray(candidate.checks) ||
+          candidate.checks.some(check => !matches(/^[^\x00-\x1f\x7f]{1,160}$/, check?.name) || !results.has(check.status)))) ||
+        (previous !== null && (!live || previous?.expectedReleaseId !== live.releaseId || !matches(uuid, previous.targetReleaseId) ||
+          previous.targetReleaseId === live.releaseId || !matches(sha, previous.commit))) ||
+        (lastRollback && (![lastRollback.operationId, lastRollback.workId, lastRollback.targetReleaseId].every(id => matches(uuid, id)) ||
+          !matches(sha, lastRollback.commit) || !["unconfirmed", "restored", "failed"].includes(lastRollback.state)))) {
+      throw new Error("Invalid release status");
+    }
+
+    panel.querySelector("[data-branch]").textContent = ref.slice(11);
+    panel.querySelector("[data-mode]").textContent = paused ? "Paused after rollback" : mode === "automatic"
+      ? "Automatic after checks" : "Promote from GitHub after checks";
+    const serving = panel.querySelector("[data-live]");
+    serving.textContent = "No verified live deployment";
+    if (live) {
+      const link = commandElement("a", "mission-link", live.hostname);
+      link.href = `https://${live.hostname}/`;
+      serving.replaceChildren(link, commandElement("code", "", live.commit));
+    }
+    const latest = panel.querySelector("[data-candidate]");
+    latest.textContent = "No deployment candidate";
+    if (candidate) latest.replaceChildren(candidates.get(candidate.state), commandElement("code", "", candidate.commit));
+    const rollbackReceipt = panel.querySelector("[data-rollback-receipt]");
+    const rollbackStates = { unconfirmed: "Awaiting confirmation", restored: "Restored", failed: "Failed" };
+    panel.querySelector("[data-rollback-label]").hidden = rollbackReceipt.hidden = !lastRollback;
+    rollbackReceipt.replaceChildren();
+    if (lastRollback) rollbackReceipt.replaceChildren(rollbackStates[lastRollback.state], commandElement("code", "", lastRollback.commit));
+    const checkRows = candidate?.checks ?? [];
+    checks.replaceChildren(...checkRows.map(check => commandElement("li", "", `${check.name} · ${results.get(check.status)}`)));
+    checks.hidden = checkRows.length === 0;
+    facts.hidden = false;
+    const priorRequest = pending.websiteRollback;
+    if (priorRequest && lastRollback?.operationId === priorRequest.operationId &&
+        lastRollback.targetReleaseId === priorRequest.targetReleaseId && lastRollback.state !== "unconfirmed") {
+      delete pending.websiteRollback;
+      saveDeliveryRecovery(key, pending);
+    }
+    if (pending.websiteRollback && (!previous || pending.websiteRollback.expectedReleaseId !== previous.expectedReleaseId ||
+        pending.websiteRollback.targetReleaseId !== previous.targetReleaseId)) {
+      message.textContent = "An earlier rollback could not be confirmed. Refresh before trying again.";
+      return;
+    }
+    target = previous;
+    rollback.hidden = !target;
+    rollback.textContent = pending.websiteRollback ? "Retry same rollback" : "Review rollback";
+    message.textContent = "";
+  }
+
+  function setBusy(value) {
+    busy = value;
+    panel.setAttribute("aria-busy", String(value));
+    refresh.setAttribute("aria-disabled", String(value));
+    rollback.disabled = cancel.disabled = value;
+  }
+
+  async function read() {
+    if (!current() || busy) return;
+    setBusy(true);
+    clear();
+    message.textContent = "Checking release status…";
+    try {
+      const result = await requestJson(path, "GET");
+      if (!current()) return;
+      if (!matchesProductionDeliveryScope(result, scope, app.id)) throw new Error("Deployment target changed");
+      render(result.deployment);
+    } catch (error) {
+      if (current()) message.textContent = error.status === 401 ? "Sign in again to view release status."
+        : [403, 404].includes(error.status) ? "Release status is unavailable for this environment."
+          : "Release status could not be confirmed. Refresh to try again.";
+    } finally { setBusy(false); }
+  }
+
+  refresh.addEventListener("click", read);
+  cancel.addEventListener("click", () => {
+    confirmed = false;
+    cancel.hidden = true;
+    rollback.textContent = "Review rollback";
+    message.textContent = "";
+    rollback.focus();
+  });
+  rollback.addEventListener("click", async () => {
+    if (!current() || busy || !target) return;
+    if (!confirmed && !pending.websiteRollback) {
+      confirmed = true;
+      cancel.hidden = false;
+      rollback.textContent = `Confirm rollback to ${target.commit.slice(0, 12)}`;
+      message.textContent = "This restores the previous release on your domain and pauses automatic promotion.";
+      return;
+    }
+    pending.websiteRollback ??= { operationId: crypto.randomUUID(), expectedReleaseId: target.expectedReleaseId,
+      targetReleaseId: target.targetReleaseId };
+    const operation = pending.websiteRollback;
+    saveDeliveryRecovery(key, pending);
+    const focusInPanel = panel.contains(document.activeElement);
+    setBusy(true);
+    try {
+      const result = await requestJson(path, "POST", operation);
+      if (!current()) return;
+      if (!matchesProductionDeliveryScope(result, scope, app.id) || result.operationId !== operation.operationId ||
+          !matches(uuid, result.workId)) throw new Error("Rollback receipt changed");
+      message.textContent = "Rollback requested. Refresh to confirm which release is serving.";
+      rollback.hidden = cancel.hidden = true;
+      if (focusInPanel) refresh.focus();
+    } catch (error) {
+      if (!current()) return;
+      if ([401, 403, 404, 409].includes(error.status)) {
+        if (error.status === 409) {
+          delete pending.websiteRollback;
+          saveDeliveryRecovery(key, pending);
+        }
+        clear();
+        message.textContent = error.status === 401 ? "Sign in again to check rollback status." :
+          "Rollback is unavailable for this release. Refresh status to continue.";
+      } else {
+        rollback.textContent = "Retry same rollback";
+        cancel.hidden = true;
+        message.textContent = "Rollback was unconfirmed. Retry the same request or refresh status.";
+      }
+    } finally { setBusy(false); }
+  });
+  queueMicrotask(read);
+  return panel;
+}
+
+function productionSavedDeliveriesPanel(app, applicationsPath, scope, isCurrent) {
+  const panel = document.createElement("details");
+  panel.className = "environment-settings guided-delivery-setup";
+  panel.innerHTML = `
+    <summary>Saved deliveries</summary>
+    <p role="status"></p>
+    <ul aria-label="Saved production deliveries" hidden></ul>
+    <button type="button" class="plain-button saved-deliveries-refresh">Refresh deliveries</button>`;
+  const message = panel.querySelector("[role=status]");
+  const list = panel.querySelector("ul");
+  const refresh = panel.querySelector("button");
+  const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/production/deployments/saved`;
+  const current = () => panel.open && panel.isConnected && isCurrent();
+  const identityFields = ["reviewId", "operationId", "workId"];
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const commitSha = /^[a-f0-9]{40}$/;
+  const matches = (pattern, value) => typeof value === "string" && pattern.exec(value)?.[0] === value;
+  let generation = 0;
+
+  function clear() {
+    list.replaceChildren();
+    list.hidden = true;
+  }
+
+  function renderDelivery(delivery) {
+    const item = commandElement("li", "");
+    const identity = commandElement("p", "");
+    identity.append("Revision ", commandElement("code", "", delivery.commit),
+      " · Work ", commandElement("code", "", delivery.workId));
+    item.append(commandElement("strong", "", productionBuildStatus.get(delivery.state)), identity);
+    return item;
+  }
+
+  async function read() {
+    if (!current()) return;
+    const version = ++generation;
+    clear();
+    message.textContent = "Checking saved deliveries…";
+    try {
+      const result = await requestJson(path, "GET");
+      if (!current() || generation !== version) return;
+      const deliveries = result?.deliveries;
+      if (!matchesProductionDeliveryScope(result, scope, app.id) || !Array.isArray(deliveries) || deliveries.length > 8 ||
+          deliveries.some(delivery => !identityFields.every(field => matches(uuid, delivery?.[field])) ||
+            !matches(commitSha, delivery.commit) || delivery.commit === "0".repeat(40) ||
+            !productionBuildStatus.has(delivery.state)) ||
+          identityFields.some(field => new Set(deliveries.map(delivery => delivery[field])).size !== deliveries.length)) {
+        throw new Error("Unexpected saved production deliveries.");
+      }
+      list.replaceChildren(...deliveries.map(renderDelivery));
+      list.hidden = deliveries.length === 0;
+      message.textContent = deliveries.length ? "" : "No saved production deliveries.";
+    } catch (error) {
+      if (!current() || generation !== version) return;
+      message.textContent = error.status === 401 ? "Sign in again to view saved deliveries."
+        : [403, 404].includes(error.status) ? "Saved deliveries are unavailable for this environment."
+          : "Saved deliveries could not be confirmed. Refresh to try again.";
+    }
+  }
+
+  panel.addEventListener("toggle", () => {
+    if (panel.open) void read();
+    else {
+      generation++;
+      clear();
+      message.textContent = "";
+    }
+  });
+  refresh.addEventListener("click", read);
+  return panel;
+}
+
+function productionReviewsPanel(app, applicationsPath, scope, isCurrent) {
+  const panel = document.createElement("details");
+  panel.className = "environment-settings guided-delivery-setup";
+  panel.innerHTML = `
+    <summary>Reviewed revisions</summary>
+    <p role="status"></p>
+    <ul aria-label="Reviewed production revisions" hidden></ul>
+    <button type="button" class="plain-button">Refresh reviews</button>`;
+  const message = panel.querySelector("[role=status]");
+  const list = panel.querySelector("ul");
+  const refresh = panel.querySelector("button");
+  const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/production/deployments`;
+  const current = () => panel.open && panel.isConnected && isCurrent();
+  const sameScope = result => matchesProductionDeliveryScope(result, scope, app.id);
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const commitSha = /^[a-f0-9]{40}$/;
+  const branchPrefix = "refs/heads/";
+  const validText = (pattern, value) => typeof value === "string" && pattern.exec(value)?.[0] === value;
+  let generation = 0;
+
+  function clearReviews() {
+    list.replaceChildren();
+    list.hidden = true;
+  }
+
+  function handleReadFailure(error) {
+    if ([401, 403, 404].includes(error.status)) clearReviews();
+    message.textContent = error.status === 401 ? "Sign in again to view production reviews."
+      : [403, 404].includes(error.status) ? "Production reviews are unavailable for this environment."
+        : "Production reviews could not be confirmed. Refresh to try again.";
+  }
+
+  function renderReview(review, version) {
+    const item = commandElement("li", "");
+    const branch = review.ref.slice(branchPrefix.length);
+    const source = commandElement("strong", "", `${review.repository} · ${branch}`);
+    const revision = commandElement("p", "");
+    revision.append(commandElement("code", "", review.commit));
+    const status = commandElement("p", "");
+    status.setAttribute("role", "status");
+    const check = commandElement("button", "plain-button", "Check build status");
+    check.type = "button";
+    check.setAttribute("aria-label", `Check build status for ${branch}, ${review.commit.slice(0, 12)}`);
+    let checking = false;
+
+    check.addEventListener("click", async () => {
+      if (!current() || generation !== version || checking) return;
+      checking = true;
+      status.textContent = "Checking build status…";
+      try {
+        const result = await requestJson(`${path}/${encodeURIComponent(review.reviewId)}`, "GET");
+        if (!current() || generation !== version) return;
+        const deployment = result?.deployment;
+        if (!sameScope(result) || deployment?.reviewId !== review.reviewId || deployment.commit !== review.commit ||
+            !validText(uuid, deployment.workId) || !validText(uuid, deployment.operationId) ||
+            !productionBuildStatus.has(deployment.state)) throw new Error("Unexpected deployment status.");
+        status.textContent = `${productionBuildStatus.get(deployment.state)} · Work ${deployment.workId}`;
+      } catch (error) {
+        if (!current() || generation !== version) return;
+        if ([401, 403].includes(error.status)) {
+          handleReadFailure(error);
+          refresh.focus();
+        } else if (error.status === 404) {
+          await readReviews(review.reviewId);
+        } else {
+          status.textContent = "Build status could not be confirmed. Check again to retry.";
+        }
+      } finally {
+        checking = false;
+      }
+    });
+    item.append(source, revision, check, status);
+    return item;
+  }
+
+  async function readReviews(checkedReviewId) {
+    if (!current()) return;
+    const version = ++generation;
+    clearReviews();
+    if (checkedReviewId) refresh.focus();
+    message.textContent = "Checking production reviews…";
+    try {
+      const result = await requestJson(path, "GET");
+      if (!current() || version !== generation) return;
+      const reviews = result?.reviews;
+      if (!sameScope(result) || !Array.isArray(reviews) || reviews.length > 8 ||
+          reviews.some(review => !validText(uuid, review?.reviewId) ||
+            !validText(/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i, review.repository) ||
+            typeof review.ref !== "string" || !review.ref.startsWith(branchPrefix) ||
+            review.ref.length === branchPrefix.length || new TextEncoder().encode(review.ref.slice(branchPrefix.length)).length > 255 ||
+            !validText(commitSha, review.commit) || review.commit === "0".repeat(40)) ||
+          new Set(reviews.map(review => review.reviewId)).size !== reviews.length) {
+        throw new Error("Unexpected production reviews.");
+      }
+      list.replaceChildren(...reviews.map(review => renderReview(review, version)));
+      list.hidden = reviews.length === 0;
+      const checkedReview = reviews.some(review => review.reviewId === checkedReviewId);
+      message.textContent = checkedReview ? "No build has been recorded for this revision."
+        : reviews.length ? "GitHub revisions eligible for production delivery."
+          : "No eligible production reviews.";
+    } catch (error) {
+      if (current() && version === generation) handleReadFailure(error);
+    }
+  }
+
+  panel.addEventListener("toggle", () => {
+    if (panel.open) void readReviews();
+    else {
+      generation++;
+      clearReviews();
+      message.textContent = "";
+    }
+  });
+  refresh.addEventListener("click", () => void readReviews());
+  return panel;
+}
+
 function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
   const item = document.createElement("li");
+  if (deliveryWorkbenchReady) item.classList.add("delivery-workbench");
   item.innerHTML = `
     <div class="registered-target-picker">
       <label class="organization-picker">Application <select></select></label>
       <label class="organization-picker">Environment <select></select></label>
     </div>
     <p class="deployment-scope-status" role="status"></p>
+    <div data-guided-delivery></div>
     <div class="deployment-evidence" hidden>
       <section aria-label="Live alias and published versions">
         <h3>Live alias and published versions</h3>
@@ -3326,48 +5079,185 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
       </section>
       <section aria-label="Candidate release">
         <h3>Candidate release</h3>
-        <p>Reviewed candidate evidence is unavailable in this view.</p>
+        <p data-candidate-summary>Reviewed candidate evidence is unavailable in this view.</p>
       </section>
     </div>`;
   const [application, environment] = item.querySelectorAll("select");
   const status = item.querySelector("[role='status']");
   const evidence = item.querySelector(".deployment-evidence");
+  const setup = item.querySelector("[data-guided-delivery]");
   const serving = item.querySelector("[data-serving-release]");
-  function update() {
+  const servingPane = serving.closest("section");
+  const servingHeading = servingPane.querySelector("h3");
+  const candidate = item.querySelector("[data-candidate-summary]");
+  const candidatePane = candidate.closest("section");
+  function update(openSetup) {
     const app = records.find(entry => entry.id === application.value);
     const target = environment.value;
     evidence.hidden = true;
+    setup.replaceChildren();
     serving.replaceChildren();
+    candidate.textContent = "Reviewed candidate evidence is unavailable in this view.";
     if (!app || !app.environments.includes(target)) {
       status.textContent = !records.length ? "No applications are registered for this company."
         : app && !app.environments.length ? "This application has no registered environments."
         : "Choose an application and environment to review release evidence.";
       return;
     }
+    if (target === "preview") {
+      const panel = deliverySetupPanel(app, applicationsPath, scope,
+        () => !workspaceClosed && revision === projectRevision && application.value === app.id && environment.value === target);
+      setup.append(panel);
+      if (openSetup === true) panel.open = true;
+    }
+    if (target === "production") {
+      const isCurrent = () => !workspaceClosed && revision === projectRevision && application.value === app.id && environment.value === target;
+      const repository = productionRepositoryPanel(app, applicationsPath, scope, isCurrent);
+      const domainsLink = commandElement("a", "mission-link", "Open Domains & Edge");
+      domainsLink.href = `${scopeNavigationHref("domains", scope)}?${new URLSearchParams({ application: app.id, environment: target })}`;
+      setup.append(repository, productionReleasePanel(app, applicationsPath, scope, isCurrent),
+        productionSavedDeliveriesPanel(app, applicationsPath, scope, isCurrent),
+        productionReviewsPanel(app, applicationsPath, scope, isCurrent), domainsLink);
+      if (openSetup === true) repository.open = true;
+    }
     if (target === "preview" && app.privatePreviewActions?.length) {
       status.textContent = "";
-      serving.append(privatePreviewReleasePanel(app, applicationsPath));
+      const showCandidate = deliveryWorkbenchReady && app.privatePreviewActions.includes("metadata");
+      serving.append(privatePreviewReleasePanel(app, applicationsPath, showCandidate ? candidate : null));
       evidence.hidden = false;
-      evidence.querySelector("h3").textContent = "Private Preview";
-      evidence.querySelector("section:last-child").hidden = true;
+      servingHeading.textContent = deliveryWorkbenchReady ? "Serving readback · Private Preview" : "Private Preview";
+      if (deliveryWorkbenchReady) servingPane.setAttribute("aria-label", servingHeading.textContent);
+      candidatePane.hidden = !showCandidate;
       return;
     }
-    evidence.querySelector("h3").textContent = "Live alias and published versions";
-    evidence.querySelector("section:last-child").hidden = false;
+    servingHeading.textContent = deliveryWorkbenchReady ? "Serving readback" : "Live alias and published versions";
+    if (deliveryWorkbenchReady) servingPane.setAttribute("aria-label", servingHeading.textContent);
+    candidatePane.hidden = false;
     if (!releaseInventoryReady || app.releaseInventoryEnvironment !== target) {
-      status.textContent = "No deployment evidence for this application and environment.";
+      status.textContent = target === "production" ? ""
+        : "No deployment evidence for this application and environment.";
       return;
     }
     status.textContent = "";
     serving.append(workloadReleaseInventory(app, applicationsPath, revision));
     evidence.hidden = false;
   }
-  if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, update)) update();
+  if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, update)) update(Boolean(scope.registeredTarget));
   else status.textContent = "That application or environment is unavailable in this company.";
   return item;
 }
 
-function privatePreviewReleasePanel(app, applicationsPath) {
+function configurationWorkbenchItem(records, applicationsPath, scope, revision, canWrite) {
+  const item = commandElement("li", "configuration-workbench");
+  item.innerHTML = `
+    <div class="registered-target-picker">
+      <label class="organization-picker">Application <select></select></label>
+      <label class="organization-picker">Environment <select></select></label>
+    </div>
+    <p role="status" data-configuration-message></p>
+    <section class="configuration-comparison" hidden aria-label="Configuration revisions">
+      <header><h3>Configuration revisions</h3><p data-configuration-scope></p></header>
+      <div class="configuration-revisions">
+        <article><h4>Consumed</h4><strong data-configuration-consumed></strong><p data-configuration-observed></p></article>
+        <article><h4>Saved</h4><strong data-configuration-saved></strong><p>Latest stored revision</p></article>
+      </div>
+      <table>
+        <caption>Non-secret settings</caption>
+        <thead><tr><th scope="col">Setting</th><th scope="col">Consumed</th><th scope="col">Saved</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Log level</th><td data-configuration-live="log"></td><td data-configuration-value="log"></td></tr>
+          <tr><th scope="row">Request timeout</th><td data-configuration-live="timeout"></td><td data-configuration-value="timeout"></td></tr>
+        </tbody>
+      </table>
+      <p>Saving stores a revision. A serving release consumes the revision it was configured to use.</p>
+      <div data-configuration-controls></div>
+    </section>`;
+  const [application, environment] = item.querySelectorAll("select");
+  const comparison = item.querySelector(".configuration-comparison");
+  const message = item.querySelector("[data-configuration-message]");
+  const controls = item.querySelector("[data-configuration-controls]");
+  const write = (selector, value) => { item.querySelector(selector).textContent = value; };
+  let targetGeneration = 0;
+  function update() {
+    const app = records.find(record => record.id === application.value);
+    const target = environment.value;
+    const generation = ++targetGeneration;
+    comparison.hidden = true;
+    controls.replaceChildren();
+    if (!app?.environments.includes(target)) {
+      message.textContent = records.length ? "Choose a registered application and environment." : "No applications are registered for this company.";
+      return;
+    }
+    message.textContent = "";
+    write("[data-configuration-scope]", `${app.name} / ${target}`);
+    const compare = (saved, observed) => {
+      if (saved) message.textContent = "";
+      const consumed = observed?.consumedConfiguration;
+      const desired = saved?.configuration;
+      write("[data-configuration-consumed]", consumed ? `r${consumed.revision}` : "Unverified");
+      write("[data-configuration-observed]", consumed
+        ? `Release v${observed.release.version} · ${new Date(observed.observedAt).toLocaleString()}`
+        : app.inspectionEnvironment === target ? "Check the running workload for a receipt." : "No workload inspection is bound.");
+      write("[data-configuration-saved]", desired ? `r${saved.revision}` : saved ? "None saved" : "Unavailable");
+      write("[data-configuration-value='log']", desired?.logLevel ?? "—");
+      write("[data-configuration-value='timeout']", desired ? `${desired.requestTimeoutMs} ms` : "—");
+      write("[data-configuration-live='log']", "—");
+      write("[data-configuration-live='timeout']", "—");
+      const receipt = ++comparisonReceipt;
+      if (saved && Number.isInteger(consumed?.revision) && consumed.revision > 0) {
+        const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/${encodeURIComponent(target)}/configuration/revisions/${encodeURIComponent(consumed.revision)}`;
+        const current = () => item.isConnected && projectRevision === revision && generation === targetGeneration && receipt === comparisonReceipt;
+        void requestJson(path, "GET").then(record => {
+          if (!current()) return;
+          if (record.revision !== consumed.revision || !record.configuration) {
+            write("[data-configuration-observed]", "Observed revision. Its settings could not be verified.");
+            return;
+          }
+          write("[data-configuration-live='log']", record.configuration.logLevel);
+          write("[data-configuration-live='timeout']", `${record.configuration.requestTimeoutMs} ms`);
+        }).catch(error => {
+          if (!current()) return;
+          if (error.status === 401) {
+            clearWorkspace();
+            location.replace("/sign-in");
+          } else if (error.status === 403 || error.status === 404) {
+            settings.invalidateScope();
+            message.textContent = "Could not read the consumed revision. Reopen Configuration to check access and read saved settings again.";
+          } else {
+            write("[data-configuration-observed]", "Observed revision. Its settings could not be verified.");
+          }
+        });
+      }
+    };
+    let comparisonReceipt = 0;
+    const settings = environmentConfiguration(app, target, applicationsPath, revision, canWrite, compare);
+    controls.append(settings.details);
+    if (app.inspectionEnvironment === target) {
+      controls.append(workloadInspection(app, applicationsPath, revision, settings, {
+        organization: scope.organization, project: scope.project, application: app.id,
+        environment: target, label: `${app.name} · ${target}`, canReadReleases: false
+      }));
+    }
+    comparison.hidden = false;
+    settings.details.open = true;
+  }
+  const selectTarget = () => {
+    if (!application.value || !environment.value) {
+      update();
+      return;
+    }
+    const parameters = new URLSearchParams({ application: application.value, environment: environment.value });
+    location.hash = `${projectWorkspaceHash(scope.organization, scope.project, scope.section)}?${parameters}`;
+  };
+  const query = scope.registeredTarget;
+  const exactQuery = query && [...query.keys()].some(key => key !== "application" && key !== "environment")
+    ? new URLSearchParams() : query;
+  if (setupRegisteredTargetPicker(records, application, environment, exactQuery, selectTarget)) update();
+  else message.textContent = "That application or environment is unavailable in this company.";
+  return item;
+}
+
+function privatePreviewReleasePanel(app, applicationsPath, candidateSummary) {
   const panel = document.createElement("div");
   const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/preview/private-preview`;
   const info = document.createElement("p");
@@ -3440,6 +5330,9 @@ function privatePreviewReleasePanel(app, applicationsPath) {
     file.disabled = prior.disabled = builds.disabled = submit.disabled = busy;
     submissionDetails.textContent = selected ?
       `${{ pending: "Review requested", approved: "Artifact approved", rejected: "Review rejected", expired: "Review expired" }[selected.status]}. SHA-256 ${selected.digest}. ${selected.bytes} bytes. ${selected.decision ? `Reviewer ${selected.decision.reviewer}. ` : ""}Review expires ${new Date(selected.expiresAt).toLocaleString()}.` : "No submitted builds.";
+    if (candidateSummary) candidateSummary.textContent = !snapshot ? "Candidate release evidence is unavailable."
+      : selected ? `Selected build · ${selected.status} · ${selected.digest.slice(0, 16)}…`
+        : "No submitted builds for this Preview.";
   }
   function clearReview() {
     reviewGeneration++;
@@ -3450,6 +5343,8 @@ function privatePreviewReleasePanel(app, applicationsPath) {
     const previousBuild = builds.value;
     clearReview();
     snapshot = undefined;
+    builds.replaceChildren();
+    prior.replaceChildren();
     updateControls();
     info.textContent = "Checking the private Preview…";
     try {
@@ -3525,6 +5420,10 @@ function privatePreviewReleasePanel(app, applicationsPath) {
     const expected = snapshot?.serving?.digest;
     try {
       const response = await fetch(path + "/content", { cache: "no-store", redirect: "error" });
+      if ([401, 403, 404].includes(response.status)) {
+        if (panel.isConnected) await refresh();
+        return;
+      }
       if (!response.ok) throw new Error("Preview verification unavailable");
       const checksum = new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()));
       const digest = Array.from(checksum, byte => byte.toString(16).padStart(2, "0")).join("");
@@ -3566,6 +5465,9 @@ function privatePreviewReleasePanel(app, applicationsPath) {
       } else if (error.status === 409) {
         await refresh();
         info.textContent = "The Preview changed. Review the current release before trying again.";
+      } else if ([401, 403, 404].includes(error.status)) {
+        await refresh();
+        if (panel.isConnected && snapshot) info.textContent = "This change is unavailable in your current scope.";
       } else if (error.status >= 400 && error.status < 500) {
         clearReview();
         info.textContent = error.status === 400 ? "This file does not match the reviewed artifact." : "This change is unavailable in your current scope.";
@@ -3585,6 +5487,165 @@ function privatePreviewReleasePanel(app, applicationsPath) {
   });
   queueMicrotask(() => { if (panel.isConnected) void refresh(); });
   return panel;
+}
+
+function registryWorkbenchItem(records, project, scope, renderApplication, preferredApplication, applicationEditor) {
+  const item = commandElement("li", "registry-workbench");
+  const environmentsView = scope.section === "environments";
+  const header = commandElement("header", "registry-workbench-header");
+  const scopeLabel = commandElement("small", "", `${activeOrganization()?.name ?? ""} / ${project.name}`);
+  const identity = commandElement("div");
+  identity.append(scopeLabel, commandElement("h2", "", environmentsView ? "Environment inventory" : `${project.name} registry`));
+  const status = commandElement("span", "registry-workbench-state", project.role === "owner" ? "Live registry" : "Read-only registry");
+  header.append(identity, status);
+  item.append(header);
+  const openEditor = (title, editor) => {
+    const button = commandElement("button", "button button-dark registry-workbench-link", title);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      editor.open = true;
+      editor.querySelector("input")?.focus();
+    });
+    return button;
+  };
+  if (!environmentsView && applicationEditor) header.append(openEditor("Register application", applicationEditor));
+  const query = scope.registeredTarget;
+  const requested = query?.get("application");
+  const requestedEnvironment = query?.get("environment");
+  const invalidQuery = query && (!requested || query.getAll("application").length !== 1 ||
+    query.getAll("environment").length > 1 || (query.has("environment") && !requestedEnvironment) ||
+    [...query.keys()].some(key => key !== "application" && key !== "environment"));
+  if (!records.length) {
+    const empty = commandElement("section", "registry-workbench-empty");
+    empty.append(commandElement("h3", "", query ? "Application unavailable" : "No applications registered"),
+      commandElement("p", "", environmentsView ? "Register an application before adding environments." : "Registered applications and their environments will appear here."));
+    item.append(empty);
+    return item;
+  }
+
+  const makePanel = (title, className = "") => {
+    const panel = commandElement("section", `registry-workbench-panel ${className}`);
+    const heading = commandElement("h3", "", title);
+    panel.append(heading);
+    return { panel, heading };
+  };
+  const grid = commandElement("div", `registry-workbench-grid${environmentsView ? " registry-workbench-environments" : ""}`);
+  const toolbar = commandElement("div", "registry-workbench-toolbar");
+  const inventory = makePanel("Applications");
+  const targets = makePanel(environmentsView ? "Registered environments" : "Environments & dependencies");
+  const inspector = makePanel(environmentsView ? "Environment inspector" : "Application inspector");
+  const choices = commandElement("div", "registry-workbench-choices");
+  const appSelect = environmentsView ? commandElement("select", "registry-workbench-app-select") : undefined;
+  const targetBody = commandElement("div", "registry-workbench-body registry-workbench-targets");
+  const inspectorBody = commandElement("div", "registry-workbench-body");
+  const link = (title, section, app, environment) => {
+    const result = commandElement("a", "mission-link registry-workbench-link", title);
+    const query = new URLSearchParams({ application: app.id });
+    if (environment) query.set("environment", environment);
+    const target = projectWorkspaceHash(scope.organization, project.id, section);
+    result.href = section === "repositories" && !environment ? target : `${target}?${query}`;
+    return result;
+  };
+  let selected = invalidQuery ? undefined : query ? records.find(app => app.id === requested)
+    : (records.find(app => app.id === preferredApplication) ?? records[0]);
+  let environment = selected?.environments.includes(requestedEnvironment) ? requestedEnvironment : undefined;
+  const appButtons = new Map();
+  const selectTarget = (app, target) => {
+    const parameters = new URLSearchParams({ application: app.id });
+    if (target) parameters.set("environment", target);
+    location.hash = `${projectWorkspaceHash(scope.organization, project.id, scope.section)}?${parameters}`;
+  };
+
+  const fact = (facts, label, value) => {
+    facts.append(commandElement("dt", "", label), commandElement("dd", "", value));
+  };
+  const openSelection = (app, target, unavailableTarget = false) => {
+    selected = app;
+    environment = target;
+    for (const [id, button] of appButtons) button.setAttribute("aria-pressed", String(id === selected?.id));
+    targetBody.replaceChildren();
+    inspectorBody.replaceChildren();
+    if (!selected) {
+      targetBody.append(commandElement("p", "", "This application is unavailable in the current registry. Select an application to continue."));
+      return;
+    }
+    for (const id of selected.environments) {
+      const targetCard = commandElement("div", "registry-workbench-environment");
+      const row = commandElement("div", "registry-workbench-environment-head");
+      const targetName = commandElement("strong", "", id);
+      row.append(targetName, commandElement("small", "", "Registered"));
+      targetCard.append(row);
+      if (environmentsView) {
+        const select = link(`Inspect ${id}`, "environments", app, id);
+        if (id === environment) select.setAttribute("aria-current", "location");
+        targetCard.append(select);
+      } else {
+        targetCard.append(link("Open environment", "environments", selected, id));
+      }
+      targetBody.append(targetCard);
+    }
+    if (!selected.environments.length) targetBody.append(commandElement("p", "", "No environments registered for this application."));
+    if (unavailableTarget) inspectorBody.append(commandElement("p", "", "This environment is unavailable. Select a registered environment to continue."));
+    if (unavailableTarget) return;
+    const selectedName = commandElement("strong", "registry-workbench-selected", environmentsView && environment ? environment : selected.name);
+    selectedName.dataset.registrySelected = selected.id;
+    const facts = commandElement("dl", "registry-workbench-facts");
+    fact(facts, "Application ID", selected.id);
+    fact(facts, "Project access", project.role);
+    fact(facts, "Registered repository", selected.sourceRepository || "None recorded");
+    if (environment) fact(facts, "Workload inspection", selected.inspectionEnvironment === environment ? "Available on demand" : "No inspection binding recorded");
+    inspectorBody.append(selectedName, facts);
+    if (!environmentsView) {
+      const actions = commandElement("div", "registry-workbench-actions");
+      const singleEnvironment = selected.environments.length === 1 ? selected.environments[0] : undefined;
+      actions.append(link("Repository connections", "repositories", selected, singleEnvironment), link("Environments", "environments", selected));
+      inspectorBody.append(actions);
+    }
+    if (environmentsView && !unavailableTarget) {
+      const operational = commandElement("ul", "registry-workbench-operations");
+      operational.setAttribute("aria-label", "Environment configuration and registration");
+      const record = renderApplication(selected, environment);
+      const environmentEditor = record.querySelector("[data-company-environment-editor]");
+      if (environmentEditor) toolbar.append(openEditor("Add environment", environmentEditor));
+      operational.append(record);
+      inspectorBody.append(operational);
+    }
+  };
+
+  for (const app of records) {
+    if (appSelect) {
+      const option = commandElement("option", "", app.name);
+      option.value = app.id;
+      appSelect.append(option);
+      continue;
+    }
+    const button = commandElement("button", "registry-workbench-choice");
+    button.append(commandElement("strong", "", app.name), commandElement("small", "", `${app.environments.length} ${app.environments.length === 1 ? "environment" : "environments"}`));
+    button.addEventListener("click", () => selectTarget(app));
+    appButtons.set(app.id, button);
+    choices.append(button);
+  }
+  if (appSelect) {
+    const label = commandElement("label", "", "Application");
+    label.append(appSelect);
+    appSelect.value = selected?.id ?? "";
+    appSelect.addEventListener("change", () => {
+      const app = records.find(record => record.id === appSelect.value);
+      if (app) selectTarget(app, app.environments[0]);
+    });
+    toolbar.append(label);
+    item.append(toolbar);
+  } else {
+    inventory.panel.append(choices);
+    grid.append(inventory.panel);
+  }
+  targets.panel.append(targetBody);
+  inspector.panel.append(inspectorBody);
+  grid.append(targets.panel, inspector.panel);
+  item.append(grid);
+  openSelection(selected, environment ?? (environmentsView && !query?.has("environment") ? selected?.environments[0] : undefined),
+    Boolean(requestedEnvironment && !environment));
+  return item;
 }
 
 function renderProject(project, registryPath, revision, pendingRelease, focused = false) {
@@ -3626,9 +5687,19 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
         rememberProjectTrigger(organizationControl.value, project.id);
       }
     });
+    if (registryWorkbenchReady) {
+      const destinations = [["applications", "Open registry"], ["environments", "Open environments"]];
+      if (configurationWorkbenchReady) destinations.push(["configuration", "Open configuration"]);
+      for (const [section, label] of destinations) {
+        const destination = commandElement("a", `mission-link registry-directory-link registry-directory-${section}`, label);
+        destination.href = projectWorkspaceHash(organizationControl.value, project.id, section);
+        destination.setAttribute("aria-label", `${label} for ${project.name}`);
+        row.prepend(destination);
+      }
+    }
     row.prepend(open);
   }
-  function renderApplication(app) {
+  function renderApplication(app, selectedEnvironment) {
     const item = document.createElement("li");
     if (focused && commandReady) item.dataset.applicationRecord = app.id;
     const label = document.createElement("strong");
@@ -3648,12 +5719,13 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
     const configuration = document.createElement("div");
     configuration.className = "environment-settings";
     configuration.dataset.missionFeature = "configuration";
-    const settings = new Map(app.environments.map(environment => [
+    const shownEnvironments = typeof selectedEnvironment === "string" ? [selectedEnvironment] : app.environments;
+    const settings = new Map(shownEnvironments.map(environment => [
       environment, environmentConfiguration(app, environment, applicationsPath, revision, project.role === "owner")
     ]));
     configuration.append(...Array.from(settings.values(), result => result.details));
     item.append(configuration);
-    if (app.inspectionEnvironment) {
+    if (app.inspectionEnvironment && settings.has(app.inspectionEnvironment)) {
       item.append(workloadInspection(app, applicationsPath, revision, settings.get(app.inspectionEnvironment), {
         organization: organizationControl.value,
         project: project.id,
@@ -3668,7 +5740,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       unavailable.textContent = "No workload inspection is bound to this application.";
       item.append(unavailable);
     }
-    if (releaseInventoryReady && app.releaseInventoryEnvironment) {
+    if (releaseInventoryReady && app.releaseInventoryEnvironment && settings.has(app.releaseInventoryEnvironment)) {
       item.append(workloadReleaseInventory(app, applicationsPath, revision, settings.get(app.releaseInventoryEnvironment)));
     }
     const template = find("#environment-editor");
@@ -3701,6 +5773,9 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
     applicationEditor.hidden = true;
     applicationEditor.dataset.missionFeature = "registry";
     applicationEditor.querySelector("button[type='submit']").textContent = "Review registration";
+    if (registryWorkbenchReady && scope?.section === "applications") {
+      applicationEditor.querySelector("summary").textContent = "Register application";
+    }
     wireEditor(applicationEditor, saveApplication, {
       organization: registrationOrganization.name,
       company: `${project.name} · ${project.id}`,
@@ -3734,13 +5809,22 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       const reviewingRepository = scope?.section === "repositories";
       const reviewingDeployments = scope?.section === "deployments";
       const inspectingCompute = scope?.section === "infrastructure";
+      const observingWorkload = serviceWorkbenchReady && scope?.section === "observability";
+      const comparingConfiguration = configurationWorkbenchReady && scope?.section === "configuration";
+      const registryWorkbench = registryWorkbenchReady && ["applications", "environments"].includes(scope?.section);
       const items = reviewingRepository
         ? [repositoryReviewItem(records, applicationsPath, scope, revision)]
         : reviewingDeployments
           ? [deploymentEvidenceItem(records, applicationsPath, scope, revision)]
           : inspectingCompute
             ? [computeWorkbenchItem(records, applicationsPath, scope, revision, project.name)]
-            : records.map(renderApplication);
+            : observingWorkload
+              ? [observabilityWorkbenchItem(records, applicationsPath, scope, revision)]
+              : comparingConfiguration
+                ? [configurationWorkbenchItem(records, applicationsPath, scope, revision, project.role === "owner")]
+                : registryWorkbench
+                  ? [registryWorkbenchItem(records, project, scope, renderApplication, appId, applicationEditor)]
+                  : records.map(renderApplication);
       apps.replaceChildren(...items);
       if (commandReady && privatePreviewPanel && scope?.section === "overview" && project.role === "owner" && scope.project === project.id) {
         const configured = records.some(hasPrivatePreview);
@@ -3762,7 +5846,7 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
       }
       resetEditor(applicationEditor);
       if (applicationEditor) applicationEditor.hidden = false;
-      message.textContent = announcement || (records.length || reviewingRepository || reviewingDeployments || inspectingCompute ? "" : "No applications registered.");
+      message.textContent = announcement || (items.length || records.length ? "" : "No applications registered.");
       if (releaseTarget && details.open && isReleaseNavigationCurrent(releaseTarget)) {
         const index = records.findIndex(app => app.id === releaseTarget.application &&
           app.releaseInventoryEnvironment === releaseTarget.environment);
@@ -3773,7 +5857,9 @@ function renderProject(project, registryPath, revision, pendingRelease, focused 
           control.focus();
         }
       }
-      const target = items[records.findIndex(app => app.id === appId)]?.querySelector("strong");
+      const selectedRecord = registryWorkbench && appId ? items[0]?.querySelector("[data-registry-selected]") : undefined;
+      const target = registryWorkbench ? (selectedRecord?.dataset.registrySelected === appId ? selectedRecord : undefined)
+        : items[records.findIndex(app => app.id === appId)]?.querySelector("strong");
       if (target && details.open && focusCurrent()) {
         target.tabIndex = -1;
         target.focus();
@@ -3917,8 +6003,18 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         : focused.section === "preview-setup" ? "First application" : companySectionLabel(focused.section) ?? project.name;
       if (topologyReady) find("[data-mission-scope]").textContent = `${selected.name} / ${project.name}`;
       document.title = `${project.name} · PAIGE Cloud`;
+      const accountLink = find("[data-mission-account]");
+      if (accountLink) accountLink.href = scopeNavigationHref("account", focused);
       showCompanyDashboard(focused, "Checking registered applications and environments…");
       projectStatus.textContent = "";
+      if (focused.section === "developer") {
+        companyStatus.textContent = "";
+        find("#projects").hidden = true;
+        setDeveloperScope(focused);
+        developerPage.hidden = false;
+        void loadDeveloperReference();
+        return;
+      }
       if (focused.section === "preview-setup") {
         companyStatus.textContent = "";
         if (project.role !== "owner") {
@@ -3930,9 +6026,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
       }
       const unavailable = topologyReady && unavailablePages.get(focused.section);
       if (unavailable) {
-        const capability = find("[data-mission-capability]");
-        capability.hidden = false;
-        find("[data-mission-capability-state]").textContent = unavailable;
+        showServiceView(focused.section, selected, project);
         companyStatus.textContent = "";
         return;
       }
@@ -4018,12 +6112,17 @@ function renderOrganizations(records, selectedId) {
     new Option(organization.name, organization.id)));
   if (selectedId) organizationControl.value = selectedId;
   find("[data-organization-picker]").hidden = !organizations.length;
+  if (!find("[data-account-content]").hidden && workspace.dataset.missionView === "organization") void loadWorkspaceAccess();
   if (!projectWorkspaceRoute()) void loadProjects();
 }
 
 organizationControl?.addEventListener("change", () => {
   dashboard?.presence.sync();
   resetDashboardInspector();
+  if (workspace.dataset.missionView === "organization") void loadWorkspaceAccess();
+  if (serviceWorkbenchReady && unavailablePages.has(workspace.dataset.missionView)) {
+    showServiceView(workspace.dataset.missionView, activeOrganization());
+  }
   if (projectWorkspaceRoute()) {
     ++projectRevision;
     previousProjectTrigger = undefined;
@@ -4056,6 +6155,7 @@ projectRetry?.addEventListener("click", () => {
 async function showWorkspace() {
   const account = await readAccount();
   if (!account || workspaceClosed) return;
+  initializeDeliveryRecovery(account.number);
   find("[data-account-number]").textContent = account.number;
   find("[data-account-email]").textContent = account.email;
   renderOrganizations(account.organizations);
@@ -4090,8 +6190,34 @@ async function showProfile() {
   if (!account) return;
   find("[data-profile-email]").textContent = account.email;
   profile.elements.displayName.value = account.displayName ?? "";
+  if (getComputedStyle(document.body).getPropertyValue("--account-sessions-workbench").trim() === "1") {
+    document.title = "Account & sessions · PAIGE Cloud";
+    find("[data-account-heading]").textContent = "Account & sessions";
+    find(".account-entry").classList.add("account-session-page");
+    const grid = commandElement("div", "account-profile-grid");
+    const identity = commandElement("section", "profile-workbench-panel");
+    const sessions = commandElement("section", "profile-workbench-panel");
+    const accountNumber = commandElement("dl", "profile-workbench-facts");
+    accountNumber.append(commandElement("dt", "", "Account number"), commandElement("dd", "", account.number));
+    identity.append(commandElement("h2", "", "Profile"), accountNumber);
+    sessions.append(commandElement("h2", "", "Current session"),
+      commandElement("p", "", "You’re signed in on this browser."),
+      commandElement("p", "", "Other sessions and security methods can’t be managed from this page."),
+      profile.querySelector("[data-sign-out]"));
+    profile.before(grid);
+    identity.append(profile);
+    grid.append(identity, sessions);
+  }
   profile.hidden = false;
-  find("[data-workspace-link]").hidden = false;
+  const workspaceLink = find("[data-workspace-link]");
+  const options = new URLSearchParams(location.hash.slice(1));
+  const hash = options.size === 1 ? options.get("return") : null;
+  const origin = companyReturn(hash, true);
+  if (origin && account.organizations.some(organization => organization.id === origin.organization)) {
+    workspaceLink.href = `/mission-control${hash}`;
+    workspaceLink.textContent = "Return to company workspace";
+  }
+  workspaceLink.hidden = false;
   status.textContent = "";
 }
 
@@ -4107,6 +6233,7 @@ profile?.addEventListener("submit", event => {
 for (const button of document.querySelectorAll("[data-sign-out]")) {
   button.addEventListener("click", () => run(button, async () => {
     await request("/sign-out", "POST");
+    clearDeliveryRecovery();
     clearWorkspace();
     sessionUpdates?.postMessage("changed");
     location.replace("/sign-in");

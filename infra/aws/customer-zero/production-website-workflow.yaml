@@ -1,0 +1,150 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Versioned website Work execution and independent serving confirmation for enrolled PAIGE Cloud applications.
+
+Parameters:
+  WorkflowName:
+    Type: String
+    Default: paige-cloud-production-website
+    AllowedPattern: '[A-Za-z0-9_-]{1,65}'
+  ExecuteFunctionName:
+    Type: String
+    Default: paige-cloud-production-website-publisher
+    AllowedValues: [paige-cloud-production-website-publisher]
+  ExecuteFunctionVersion:
+    Type: String
+    AllowedPattern: '[1-9][0-9]{0,9}'
+  ObserveFunctionName:
+    Type: String
+    Default: paige-cloud-production-website-observer
+    AllowedValues: [paige-cloud-production-website-observer]
+  ObserveFunctionVersion:
+    Type: String
+    AllowedPattern: '[1-9][0-9]{0,9}'
+
+Rules:
+  IndependentObserver:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ExecuteFunctionName, !Ref ObserveFunctionName]]
+        AssertDescription: Website execution and observation must use separate protected functions.
+
+Conditions:
+  Ohio: !Equals [!Ref AWS::Region, us-east-2]
+
+Resources:
+  WorkflowRole:
+    Type: AWS::IAM::Role
+    Condition: Ohio
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: !Sub 'states.${AWS::URLSuffix}'
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${WorkflowName}'
+                  - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${WorkflowName}:*'
+      Policies:
+        - PolicyName: website-work-functions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ExecuteFunctionName}:${ExecuteFunctionVersion}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ObserveFunctionName}:${ObserveFunctionVersion}'
+
+  Workflow:
+    Type: AWS::StepFunctions::StateMachine
+    Condition: Ohio
+    Properties:
+      StateMachineName: !Ref WorkflowName
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt WorkflowRole.Arn
+      DefinitionString: !Sub |-
+        {
+          "StartAt": "Initialize attempts",
+          "TimeoutSeconds": 1500,
+          "States": {
+            "Initialize attempts": {
+              "Type": "Pass", "Result": {"send": 0, "observe": 0}, "ResultPath": "$.attempts", "Next": "Count execute pass"
+            },
+            "Count execute pass": {
+              "Type": "Pass",
+              "Parameters": {"send.$": "States.MathAdd($.attempts.send, 1)", "observe.$": "$.attempts.observe"},
+              "ResultPath": "$.attempts", "Next": "Execute original Work"
+            },
+            "Execute original Work": {
+              "Type": "Task", "TimeoutSeconds": 60,
+              "Resource": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ExecuteFunctionName}:${ExecuteFunctionVersion}",
+              "Parameters": {"contract.$": "$.contract", "pointer.$": "$.pointer"},
+              "ResultPath": "$.execution", "Next": "Check execution status",
+              "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.executionFailure", "Next": "Retry execute if bounded"}]
+            },
+            "Check execution status": {
+              "Type": "Choice",
+              "Choices": [
+                {"Variable": "$.execution.status", "StringEquals": "settled", "Next": "Serving confirmed"},
+                {"Variable": "$.execution.status", "StringEquals": "observing", "Next": "Wait before observation"},
+                {"Or": [
+                  {"Variable": "$.execution.status", "StringEquals": "retry"},
+                  {"Variable": "$.execution.status", "StringEquals": "waiting_for_checks"}
+                ], "Next": "Retry execute if bounded"}
+              ], "Default": "Execution stopped before serving confirmation"
+            },
+            "Retry execute if bounded": {
+              "Type": "Choice",
+              "Choices": [{"Variable": "$.attempts.send", "NumericLessThan": 10, "Next": "Wait before retry"}],
+              "Default": "Execution unconfirmed"
+            },
+            "Wait before retry": {"Type": "Wait", "Seconds": 12, "Next": "Count execute pass"},
+            "Wait before observation": {"Type": "Wait", "Seconds": 30, "Next": "Count observation pass"},
+            "Count observation pass": {
+              "Type": "Pass",
+              "Parameters": {"send.$": "$.attempts.send", "observe.$": "States.MathAdd($.attempts.observe, 1)"},
+              "ResultPath": "$.attempts", "Next": "Observe canonical website"
+            },
+            "Observe canonical website": {
+              "Type": "Task", "TimeoutSeconds": 60,
+              "Resource": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ObserveFunctionName}:${ObserveFunctionVersion}",
+              "Parameters": {"contract.$": "$.contract", "pointer.$": "$.pointer"},
+              "ResultPath": "$.observation", "Next": "Check serving status",
+              "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.observationFailure", "Next": "Retry observation if bounded"}]
+            },
+            "Check serving status": {
+              "Type": "Choice",
+              "Choices": [
+                {"Variable": "$.observation.status", "StringEquals": "settled", "Next": "Serving confirmed"},
+                {"Variable": "$.observation.status", "StringEquals": "observing", "Next": "Retry observation if bounded"}
+              ], "Default": "Execution unconfirmed"
+            },
+            "Retry observation if bounded": {
+              "Type": "Choice",
+              "Choices": [{"Variable": "$.attempts.observe", "NumericLessThan": 32, "Next": "Wait before observation"}],
+              "Default": "Execution unconfirmed"
+            },
+            "Serving confirmed": {"Type": "Succeed"},
+            "Execution stopped before serving confirmation": {"Type": "Fail", "Error": "WebsiteWorkStopped"},
+            "Execution unconfirmed": {"Type": "Fail", "Error": "WebsiteWorkUnconfirmed"}
+          }
+        }
+
+  WorkflowVersion:
+    Type: AWS::StepFunctions::StateMachineVersion
+    Condition: Ohio
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      StateMachineArn: !Ref Workflow
+      StateMachineRevisionId: !GetAtt Workflow.StateMachineRevisionId
+
+Outputs:
+  WorkflowVersionArn:
+    Condition: Ohio
+    Value: !Ref WorkflowVersion

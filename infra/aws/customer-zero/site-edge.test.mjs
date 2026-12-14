@@ -4,13 +4,34 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const template = readFileSync(new URL("site-edge.yaml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-const code = template.split("FunctionCode: !Sub |\n")[1].split("\n  AccountsRequestPolicy:")[0];
+const code = template.split("FunctionCode: !Sub\n      - |\n")[1].split("\n      - HasPublicDomain:")[0];
 const evaluatorIp = "192.0.2.1";
 const externalIps = ["198.51.100.4", "203.0.113.59", "2001:db8::20"];
 const signup = "/api/cloud/auth/sign-up";
 const workspace = "/mission-control";
 const registry = "/api/cloud/v1/organizations/00000000-0000-4000-8000-000000000001/projects";
 const settings = `${registry}/platform/applications/independent/environments/development/configuration/revisions/33`;
+
+test("repository delivery and exact GitHub returns require an ordinary account session", () => {
+  const fn = handler("route-governed");
+  const ip = externalIps[0];
+  const delivery = `${registry}/platform/applications/independent/environments/preview/delivery/setup`;
+  for (const path of [delivery, "/api/cloud/v1/delivery/github/setup", "/api/cloud/v1/delivery/github/callback"]) {
+    assert.equal(request(fn, ip, path).statusCode, 401);
+    assert.equal(request(fn, ip, path, "GET", "a.b.c").uri, path);
+  }
+  assert.equal(request(fn, ip, delivery, "POST", "a.b.c").uri, delivery);
+  assert.equal(request(fn, ip, delivery.replace("/preview/", "/production/"), "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(fn, ip, "/api/cloud/v1/delivery/github/callback", "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(fn, ip, "/api/cloud/v1/delivery/github/other", "GET", "a.b.c").statusCode, 404);
+  const webhook = "/api/cloud/v1/delivery/github/webhook";
+  assert.equal(request(fn, ip, webhook, "POST").uri, webhook);
+  assert.equal(request(fn, ip, webhook, "GET", "a.b.c").statusCode, 404);
+  const policy = template.split("  RepositoryGitHubRequestPolicy:\n")[1].split("\n  PreviewReleaseRequestPolicy:")[0];
+  assert.match(policy, /QueryStringBehavior: whitelist\s+QueryStrings: \[state, installation_id, setup_action, code, error\]/);
+  assert.match(template, /PathPattern: \/api\/cloud\/v1\/delivery\/github\/\*[\s\S]*?OriginRequestPolicyId: !Ref RepositoryGitHubRequestPolicy/);
+  assert.match(policy, /Headers: \[Content-Type, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery\]/);
+});
 
 test("public interactive experience serves only static read-only assets", () => {
   const fn = handler("route-governed");
@@ -44,11 +65,28 @@ test("sample responses have their own policy and cannot send form or network req
 function handler(mode, certificate = "", privatePreview = "false", folioRelease = "") {
   const functionCode = code.replaceAll("${EvaluatorIp}", evaluatorIp)
     .replaceAll("${SiteAccessMode}", mode)
-    .replaceAll("${PublicCertificateArn}", certificate)
+    .replaceAll("${HasPublicDomain}", String(Boolean(certificate)))
     .replaceAll("${PrivatePreviewDelivery}", privatePreview)
     .replaceAll("${FolioWebsiteRevision}", folioRelease);
   return runInNewContext(functionCode + "\nhandler");
 }
+
+test("production delivery admits signed-in inspection and rollback without a direct publish route", () => {
+  const production = template.split("  ProductionDeliveryAccess:\n")[1]
+    .split("FunctionCode: !Sub\n      - |\n")[1].split("\n      - HasPublicDomain:")[0];
+  assert.ok(Buffer.byteLength(production) < 10_000);
+  const fn = runInNewContext(production.replaceAll("${HasPublicDomain}", "true") + "\nhandler");
+  const path = `${registry}/platform/applications/store/environments/production/deployments`;
+  for (const ip of externalIps) {
+    assert.equal(request(fn, ip, path + "/lifecycle").statusCode, 401);
+    assert.equal(request(fn, ip, path + "/lifecycle", "POST").statusCode, 401);
+    assert.equal(request(fn, ip, path + "/lifecycle", "GET", "a.b.c").uri, path + "/lifecycle");
+    assert.equal(request(fn, ip, path + "/lifecycle", "POST", "a.b.c").uri, path + "/lifecycle");
+    assert.equal(request(fn, ip, path + "/00000000-0000-4000-8000-000000000001", "POST", "a.b.c").statusCode, 404);
+  }
+  assert.equal(request(fn, externalIps[0], path, "GET", "a.b.c", "www.paigecloud.tech").statusCode, 403);
+  assert.match(template, /ProductionDeliveryEnabled\s+- PathPattern: \/api\/cloud\/v1\/organizations\/\*\/projects\/\*\/applications\/\*\/environments\/production\/deployments\*/);
+});
 
 test("the public Folio release serves a bounded static workspace without Cloud account authority", () => {
   const revision = "a".repeat(64);
@@ -65,7 +103,11 @@ test("the public Folio release serves a bounded static workspace without Cloud a
       assert.equal(request(fn, ip, `${path}/`, method).uri, `${path}/index.html`);
     }
   }
-  for (const relative of ["files/workspace.html", "present/studio.html", "present/room.html", "assets/cover.webp", "assets/folio.css", "assets/folio.js"]) {
+  for (const relative of [
+    "files/workspace.html", "present/studio.html", "present/room.html",
+    "assets/cover.webp", "assets/folio.css", "assets/folio.js",
+    "files/visuals.html", "present/visuals.html", "experience/index.html", "assets/visuals.css", "assets/experience.js"
+  ]) {
     for (const method of ["GET", "HEAD"]) {
       const path = `/folio/${relative}`;
       assert.equal(request(fn, ip, path, method).uri, path);
@@ -75,6 +117,17 @@ test("the public Folio release serves a bounded static workspace without Cloud a
     assert.equal(request(fn, ip, path).statusCode, 404);
   }
   assert.equal(request(fn, ip, "/folio/files/", "POST", "a.b.c").statusCode, 403);
+  assert.equal(request(fn, ip, "/folio/experience/index.html", "POST", "a.b.c").statusCode, 403);
+  const onAlias = (path, query) => request(fn, ip, path, "GET", undefined, "www.paigecloud.tech", query)
+    .headers.location.value;
+  for (const app of ["files", "present"]) {
+    assert.equal(onAlias("/folio/experience/index.html", { app: { value: app }, private: { value: "ignored" } }),
+      `https://paigecloud.tech/folio/experience/index.html?app=${app}`);
+  }
+  assert.equal(onAlias("/folio/experience/index.html", { app: { value: "other" } }),
+    "https://paigecloud.tech/folio/experience/index.html");
+  assert.equal(onAlias("/folio/files/visuals.html", { app: { value: "present" } }),
+    "https://paigecloud.tech/folio/files/visuals.html");
   assert.equal(request(fn, ip, "/folio/present/room.html", "GET", undefined, "www.paigecloud.tech", {
     edition: { value: "pinned" }, version: { value: "v13" }, title: { value: "Quarter+4%26Costs" }, extra: { value: "ignored" }
   }).headers.location.value, "https://paigecloud.tech/folio/present/room.html?version=v13&edition=pinned&title=Quarter+4%26Costs");
@@ -91,6 +144,18 @@ test("the public Folio release serves a bounded static workspace without Cloud a
   assert.doesNotMatch(policy, /allow-same-origin/);
   assert.match(policy, /connect-src 'none'; form-action 'none'/);
   assert.match(template, /PathPattern: \/folio\/\*\n\s+TargetOriginId: folio-website[\s\S]*?ResponseHeadersPolicyId: !Ref FolioWebsiteSecurity/);
+});
+
+test("the interpolated viewer request function stays within the CloudFront size limit", () => {
+  const candidate = code.replace(/^ {8}/gm, "")
+    .replaceAll("${EvaluatorIp}", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+    .replaceAll("${SiteAccessMode}", "route-governed")
+    .replaceAll("${HasPublicDomain}", "false")
+    .replaceAll("${PrivatePreviewDelivery}", "false")
+    .replaceAll("${FolioWebsiteRevision}", "a".repeat(64));
+  assert.doesNotMatch(candidate, /\$\{[A-Za-z0-9]+\}/);
+  const bytes = Buffer.byteLength(candidate);
+  assert.ok(bytes < 10_000, `Interpolated code size is ${bytes} bytes`);
 });
 
 test("private Preview is opt-in and routes only the exact authenticated surface", () => {
@@ -243,6 +308,17 @@ test("repository binding is protected by the workspace account route", () => {
   assert.equal(request(governed, externalIps[0], route, "GET", "a.b.c").uri, route);
   assert.equal(request(governed, externalIps[0], route + "/revisions/1", "GET", "a.b.c").statusCode, 404);
   assert.equal(request(handler("marketing-public"), externalIps[0], route, "GET", "a.b.c").statusCode, 403);
+});
+
+test("HTTPS status is a signed-in production read", () => {
+  const route = `${registry}/platform/applications/independent/environments/production/https-status`;
+  const governed = handler("route-governed");
+  const ip = externalIps[0];
+  assert.equal(request(governed, ip, route).statusCode, 401);
+  assert.equal(request(governed, ip, route, "GET", "a.b.c").uri, route);
+  assert.equal(request(governed, ip, route, "POST", "a.b.c").statusCode, 404);
+  assert.equal(request(governed, ip, route.replace("/production/", "/development/"), "GET", "a.b.c").statusCode, 404);
+  assert.equal(request(governed, ip, `${route}/revisions/1`, "GET", "a.b.c").statusCode, 404);
 });
 
 test("developer discovery uses the protected account origin in route-governed mode", () => {

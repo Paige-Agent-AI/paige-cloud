@@ -17,7 +17,9 @@ import {
   SignUpCommand
 } from "@aws-sdk/client-cognito-identity-provider";
 import { ExecuteStatementCommand, RDSDataClient } from "@aws-sdk/client-rds-data";
-import { S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { createHostedApplicationReader } from "./production-hosted-application.mjs";
+import { ChangeResourceRecordSetsCommand, GetHostedZoneCommand, ListResourceRecordSetsCommand, Route53Client } from "@aws-sdk/client-route-53";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { FetchError, JwksValidationError, JwtBaseError } from "aws-jwt-verify/error";
 import { createAccountHandler } from "./handler.mjs";
@@ -26,6 +28,12 @@ import { createWorkloadObservation, parseInspectionScope, parseInspectionRecover
 import { createPrivatePreviewRelease, parsePrivatePreviewGrants } from "./private-preview-release.mjs";
 import { createPreviewAgentAuthentication } from "./private-preview-agent.mjs";
 import { privatePreviewStorage } from "./private-preview-storage.mjs";
+import { createScopedDnsRecords } from "./dns-records.mjs";
+import { createRoute53DnsRecords } from "./route53-dns-records.mjs";
+import { createDomainDnsProviderDetection, createPublicDnsRoutingCheck } from "./domain-dns-provider.mjs";
+import { createManagedHttpsStatus } from "./managed-https-status.mjs";
+import { createProductionDeploymentClient } from "./production-deployment-worker.mjs";
+import { createHostedEnrollmentLinks } from "./hosted-enrollment-link.mjs";
 
 function createCognitoIdentity({ userPoolId, clientId }) {
   const cognito = new CognitoIdentityProviderClient({});
@@ -57,20 +65,24 @@ function createCognitoIdentity({ userPoolId, clientId }) {
   }
 
   return {
-    async signUp(email) {
+    async signUp(email, profile) {
       return emailCognito.send(new SignUpCommand({
         ClientId: clientId, SecretHash: await secretHash(email), Username: email,
         // Public callers cannot choose or know a password before ownership of the email is established.
         Password: randomBytes(32).toString("base64url"),
-        UserAttributes: [{ Name: "email", Value: email }]
+        UserAttributes: [{ Name: "email", Value: email }, ...(profile ? [
+          { Name: "given_name", Value: profile.firstName }, { Name: "family_name", Value: profile.lastName }
+        ] : [])],
+        ...(profile && { ClientMetadata: profile.metadata })
       }));
     },
-    async confirmSignUp(email, code, password) {
-      await cognito.send(new ConfirmSignUpCommand({
+    async confirmSignUp(email, code, password, { hostedEnrollment = false } = {}) {
+      const enrollmentCognito = hostedEnrollment ? emailCognito : cognito;
+      await enrollmentCognito.send(new ConfirmSignUpCommand({
         ClientId: clientId, SecretHash: await secretHash(email), Username: email, ConfirmationCode: code
       }));
       try {
-        await cognito.send(new AdminSetUserPasswordCommand({
+        await enrollmentCognito.send(new AdminSetUserPasswordCommand({
           UserPoolId: userPoolId, Username: email, Password: password, Permanent: true
         }));
       } catch (error) {
@@ -79,9 +91,10 @@ function createCognitoIdentity({ userPoolId, clientId }) {
         throw unverified;
       }
     },
-    async resendCode(email) {
+    async resendCode(email, metadata) {
       return emailCognito.send(new ResendConfirmationCodeCommand({
-        ClientId: clientId, SecretHash: await secretHash(email), Username: email
+        ClientId: clientId, SecretHash: await secretHash(email), Username: email,
+        ...(metadata && { ClientMetadata: metadata })
       }));
     },
     signIn: createPasswordSignIn({
@@ -205,6 +218,16 @@ function createAccountRecords({ resourceArn, secretArn, database }) {
         CAST(:actor AS uuid), CAST(:organization AS uuid), :project, :id, :name) AS text)`,
         { actor, organization, project, id, name }, JSON.parse);
     },
+    registryReplaceUnboundRepository(actor, organization, project, application, expected, repository) {
+      return call(`SELECT CAST(cloud_accounts.registry_replace_unbound_repository(CAST(:actor AS uuid),
+        CAST(:organization AS uuid), :project, :application, NULLIF(:expected, ''), :repository) AS text)`,
+        { actor, organization, project, application, expected: expected ?? "", repository }, JSON.parse);
+    },
+    registryReplaceUnboundProductionRepository(actor, organization, project, application, expected, repository) {
+      return call(`SELECT CAST(cloud_accounts.registry_replace_unbound_production_repository(CAST(:actor AS uuid),
+        CAST(:organization AS uuid), :project, :application, NULLIF(:expected, ''), :repository) AS text)`,
+        { actor, organization, project, application, expected: expected ?? "", repository }, JSON.parse);
+    },
     reserveInspection(actor, { organization, project, application, environment }) {
       return call(`SELECT cloud_accounts.reserve_workload_observation(CAST(:actor AS uuid),
         CAST(:organization AS uuid), :project, :application, :environment)`,
@@ -214,6 +237,26 @@ function createAccountRecords({ resourceArn, secretArn, database }) {
       return call(`SELECT CAST(cloud_accounts.read_repository_binding(CAST(:actor AS uuid),
         CAST(:organization AS uuid), :project, :application, :environment) AS text)`,
         { actor, organization, project, application, environment }, JSON.parse);
+    },
+    readManagedDnsBinding(actor, { organization, project, application, environment }) {
+      return call(`SELECT CAST(cloud_accounts.read_managed_dns_binding(CAST(:actor AS uuid),
+        CAST(:organization AS uuid), :project, :application, :environment) AS text)`,
+        { actor, organization, project, application, environment }, JSON.parse);
+    },
+    readManagedHttpsBinding(actor, { organization, project, application, environment }) {
+      return call(`SELECT CAST(cloud_accounts.read_managed_https_binding(CAST(:actor AS uuid),
+        CAST(:organization AS uuid), :project, :application, :environment) AS text)`,
+        { actor, organization, project, application, environment }, JSON.parse);
+    },
+    reserveManagedDnsChange({ actor, scope, revision, name, type, beforeVersion, nextVersion }) {
+      return call(`SELECT CAST(cloud_accounts.reserve_managed_dns_change(CAST(:actor AS uuid),
+        CAST(:organization AS uuid), :project, :application, :environment, CAST(:revision AS uuid), :name, :type,
+        NULLIF(:beforeVersion, ''), NULLIF(:nextVersion, '')) AS text)`,
+        { actor, ...scope, revision, name, type, beforeVersion: beforeVersion ?? "", nextVersion: nextVersion ?? "" });
+    },
+    recordManagedDnsProviderResult(reservation, receipt) {
+      return call(`SELECT CAST(cloud_accounts.record_managed_dns_provider_result(CAST(:reservation AS uuid),
+        NULLIF(:receipt, '')) AS text)`, { reservation, receipt: receipt ?? "" }, value => value === "true");
     },
     readWorkloadConfiguration(actor, { organization, project, application, environment }, revision) {
       return call(`SELECT CAST(cloud_accounts.read_workload_configuration(CAST(:actor AS uuid),
@@ -315,8 +358,127 @@ if (CLOUD_PREVIEW_TARGET) {
   }
 }
 
+let dnsRecords;
+if (process.env.CLOUD_DNS_RECORDS_ENABLED === "true") {
+  const dnsClient = new Route53Client({ region: "us-east-1", maxAttempts: 1 });
+  const actions = { zone: GetHostedZoneCommand, list: ListResourceRecordSetsCommand, change: ChangeResourceRecordSetsCommand };
+  dnsRecords = createScopedDnsRecords({ readBinding: records.readManagedDnsBinding,
+    reserveChange: records.reserveManagedDnsChange, recordProviderResult: records.recordManagedDnsProviderResult,
+    provider: createRoute53DnsRecords((action, parameters) => dnsClient.send(new actions[action](parameters), {
+      abortSignal: AbortSignal.timeout(4_000),
+    })) });
+}
+
+let readHttpsStatus;
+if (process.env.CLOUD_HTTPS_STATUS_ENABLED === "true") {
+  try {
+    const accountId = /^arn:aws:rds:us-east-2:([0-9]{12}):cluster:/.exec(CLOUD_DB_CLUSTER_ARN)?.[1];
+    const { createHttpsProviderClients } = await import("./https-provider/clients.mjs");
+    readHttpsStatus = createManagedHttpsStatus({
+      accountId,
+      readBinding: records.readManagedHttpsBinding,
+      checkRouting: createPublicDnsRoutingCheck(),
+      ...createHttpsProviderClients(),
+    });
+  } catch {
+    console.error("Managed HTTPS status configuration is unavailable");
+  }
+}
+
+let productionGitHub = {};
+if (process.env.CLOUD_PRODUCTION_GITHUB_CONNECTION_ENABLED === "true") {
+  try {
+    const { createProductionGitHubConnectionPorts } = await import("./github-deployment-aws.mjs");
+    productionGitHub = createProductionGitHubConnectionPorts({
+      origin: CLOUD_SITE_ORIGIN,
+      clusterArn: CLOUD_DB_CLUSTER_ARN,
+      secretArn: process.env.CLOUD_PRODUCTION_GITHUB_OAUTH_SECRET_ARN,
+      hostVersionArn: process.env.CLOUD_PRODUCTION_GITHUB_CONSENT_WORKER_ARN,
+      approvalVersionArn: process.env.CLOUD_PRODUCTION_GITHUB_APPROVAL_WORKER_ARN,
+    });
+  } catch {
+    console.error("Production GitHub connection configuration is unavailable");
+  }
+}
+
+let productionDeployments;
+if (process.env.CLOUD_PRODUCTION_DEPLOYMENT_WORKER_ARN) {
+  try {
+    const { InvokeCommand, LambdaClient } = await import("@aws-sdk/client-lambda");
+    const lambda = new LambdaClient({ region: "us-east-2", maxAttempts: 1 });
+    const accountId = /^arn:aws:rds:us-east-2:([0-9]{12}):cluster:/.exec(CLOUD_DB_CLUSTER_ARN)?.[1];
+    productionDeployments = createProductionDeploymentClient({
+      functionArn: process.env.CLOUD_PRODUCTION_DEPLOYMENT_WORKER_ARN, accountId, allowStart: false,
+      invoke: (FunctionName, event) => lambda.send(new InvokeCommand({ FunctionName, InvocationType: "RequestResponse",
+        Payload: Buffer.from(JSON.stringify(event)) }), { abortSignal: AbortSignal.timeout(8_000) }),
+    });
+  } catch {
+    console.error("Production deployment configuration is unavailable");
+  }
+}
+
+let productionGitHubWorkflowReceiver;
+if (process.env.CLOUD_PRODUCTION_GITHUB_EVENT_WORKER_ARN) {
+  try {
+    const { createProductionGitHubWorkflowReceiver } = await import("./github-deployment-aws.mjs");
+    productionGitHubWorkflowReceiver = createProductionGitHubWorkflowReceiver({
+      clusterArn: CLOUD_DB_CLUSTER_ARN,
+      secretArn: process.env.CLOUD_PRODUCTION_GITHUB_WEBHOOK_SECRET_ARN,
+      functionArn: process.env.CLOUD_PRODUCTION_GITHUB_EVENT_WORKER_ARN,
+    });
+  } catch {
+    console.error("Production GitHub workflow receiver configuration is unavailable");
+  }
+}
+
+let readHostedApplication;
+if (process.env.CLOUD_HOSTED_RELEASES) {
+  try {
+    const assets = new S3Client({});
+    readHostedApplication = createHostedApplicationReader({
+      releases: JSON.parse(process.env.CLOUD_HOSTED_RELEASES),
+      async readObject({ bucket, key, version, maximum, signal }) {
+        const result = await assets.send(new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: version }),
+          { abortSignal: signal });
+        if (result.VersionId !== version || !Number.isSafeInteger(result.ContentLength) ||
+            result.ContentLength < 1 || result.ContentLength > maximum) throw new Error("Hosted release object differs");
+        return Buffer.from(await result.Body.transformToByteArray());
+      }
+    });
+  } catch {
+    console.error("Hosted application release configuration is unavailable");
+  }
+}
+
+let productionConversation;
+if (process.env.CLOUD_PRODUCTION_CONVERSATION_SUBJECT) {
+  try {
+    productionConversation = { ...JSON.parse(process.env.CLOUD_PRODUCTION_CONVERSATION_SUBJECT),
+      edgeKey: process.env.CLOUD_PRODUCTION_CONVERSATION_EDGE_KEY };
+  } catch {
+    console.error("Production Conversation subject configuration is unavailable");
+  }
+}
+
+let hostedEnrollment;
+if (process.env.CLOUD_HOSTED_ENROLLMENT_ORIGINS) {
+  try {
+    hostedEnrollment = createHostedEnrollmentLinks({
+      origins: process.env.CLOUD_HOSTED_ENROLLMENT_ORIGINS.split(","),
+      key: process.env.CLOUD_HOSTED_ENROLLMENT_KEY,
+      userPoolId: COGNITO_USER_POOL_ID, clientId: COGNITO_CLIENT_ID
+    });
+  } catch {
+    console.error("Hosted email-link enrollment configuration is unavailable");
+  }
+}
+
 export const handler = createAccountHandler({
   origin: CLOUD_SITE_ORIGIN,
+  hostedAccountOrigins: (process.env.CLOUD_HOSTED_ACCOUNT_ORIGINS ?? "").split(","),
+  hostedEnrollment,
+  productionConversation,
+  readHostedApplication,
   edgeKey: CLOUD_EDGE_KEY,
   consoleHtml: readFileSync(new URL("./mission-control.html", import.meta.url), "utf8"),
   evaluatorEmails: (CLOUD_EVALUATORS ?? "").split(",").filter(Boolean),
@@ -326,6 +488,12 @@ export const handler = createAccountHandler({
   }),
   records,
   workloadObservation,
+  ...productionGitHub,
+  productionGitHubWorkflowReceiver,
+  productionDeployments,
+  dnsRecords,
+  readHttpsStatus,
+  detectDnsProvider: createDomainDnsProviderDetection(),
   privatePreviewRelease,
   privatePreviewAgent
 });

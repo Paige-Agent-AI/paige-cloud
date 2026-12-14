@@ -1,0 +1,587 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: PAIGE Cloud production HTTPS for one application environment with a private, versioned release origin.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  SiteKey:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9-]{0,39}'
+    Description: Stable Cloud-generated identifier for the registered application environment.
+  WebsiteReleaseRevision:
+    Type: String
+    AllowedPattern: '[a-f0-9]{40}|[a-f0-9]{64}'
+    Description: Verified immutable release prefix. Restore an earlier revision to roll back.
+  CustomerHostname:
+    Type: String
+    Default: ''
+    MaxLength: 253
+    AllowedPattern: '(([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)?'
+    Description: Exact registered public hostname. Use with its issued certificate.
+  CertificateArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(arn:aws:acm:us-east-1:[0-9]{12}:certificate/[a-f0-9-]{36})?'
+    Description: Issued ACM certificate in the CloudFront account that covers CustomerHostname.
+  TrafficMode:
+    Type: String
+    Default: live
+    AllowedValues: [live, verification]
+    Description: Restrict the hosted account and conversation routes during pre-release verification.
+  VerificationViewerIp:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[a-fA-F0-9:.]{3,45})'
+    Description: Exact viewer address observed for the authorized verification browser.
+  VerificationBrowserDigest:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[a-f0-9]{64})'
+    Description: SHA-256 of the private browser capability for one email-link enrollment window.
+  VerificationExpiresAt:
+    Type: String
+    Default: '0'
+    AllowedPattern: '(0|[1-9][0-9]{12})'
+    Description: Verification cutoff in Unix milliseconds or zero for live traffic.
+  VerificationEnrollmentReleaseRevision:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[a-f0-9]{64})'
+    Description: An immutable website revision available only to the approved enrollment verification browser.
+  AccountsApiHostname:
+    Type: String
+    Default: ''
+    AllowedPattern: '([a-z0-9]+\.execute-api\.us-east-2\.amazonaws\.com)?'
+    Description: Qualified PAIGE Cloud Accounts HTTPS origin.
+  AccountsEdgeSecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(arn:[a-z0-9-]+:secretsmanager:us-east-2:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+)?'
+    Description: Existing protected credential used only on the Accounts origin connection.
+  HostedAccountAssetsRevision:
+    Type: String
+    Default: ''
+    AllowedPattern: '([a-f0-9]{40}|[a-f0-9]{64})?'
+    Description: Immutable release prefix used for the separately staged hosted sign-in pages.
+  HostedLinkEnrollment:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+    Description: Route the verified hosted registration and password setup API for this hostname.
+  ConversationApiHostname:
+    Type: String
+    Default: ''
+    AllowedPattern: '([a-z0-9]+\.execute-api\.us-east-2\.amazonaws\.com)?'
+    Description: Qualified production Conversation origin for the registered application.
+  ConversationEdgeSecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(arn:[a-z0-9-]+:secretsmanager:us-east-2:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+)?'
+
+Rules:
+  HostedLinkEnrollmentRequiresAccounts:
+    RuleCondition: !Equals [!Ref HostedLinkEnrollment, 'true']
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref CustomerHostname, '']]
+          - !Not [!Equals [!Ref AccountsApiHostname, '']]
+        AssertDescription: Only a configured customer hostname with its Accounts origin can serve link enrollment.
+  VerificationRequiresTimeAndViewer:
+    Assertions:
+      - Assert: !Or
+          - !And
+            - !Equals [!Ref TrafficMode, live]
+            - !Equals [!Ref VerificationViewerIp, '']
+            - !Equals [!Ref VerificationBrowserDigest, '']
+            - !Equals [!Ref VerificationExpiresAt, '0']
+          - !And
+            - !Equals [!Ref TrafficMode, verification]
+            - !Not [!Equals [!Ref CustomerHostname, '']]
+            - !Not [!Equals [!Ref AccountsApiHostname, '']]
+            - !Or
+              - !And
+                - !Not [!Equals [!Ref VerificationViewerIp, '']]
+                - !Equals [!Ref VerificationBrowserDigest, '']
+              - !And
+                - !Equals [!Ref VerificationViewerIp, '']
+                - !Not [!Equals [!Ref VerificationBrowserDigest, '']]
+                - !Equals [!Ref HostedLinkEnrollment, 'true']
+                - !Not [!Equals [!Ref VerificationEnrollmentReleaseRevision, '']]
+            - !Not [!Equals [!Ref VerificationExpiresAt, '0']]
+        AssertDescription: Verification requires an exact hostname, a cutoff and exactly one supported viewer gate.
+  HostnameRequiresCertificate:
+    Assertions:
+      - Assert: !Or
+          - !And
+            - !Equals [!Ref CustomerHostname, '']
+            - !Equals [!Ref CertificateArn, '']
+          - !And
+            - !Not [!Equals [!Ref CustomerHostname, '']]
+            - !Not [!Equals [!Ref CertificateArn, '']]
+        AssertDescription: Supply both the registered hostname and issued certificate, or leave both blank.
+  AccountsOriginRequiresEdgeCredentialAndAssets:
+    Assertions:
+      - Assert: !Or
+          - !And
+            - !Equals [!Ref AccountsApiHostname, '']
+            - !Equals [!Ref AccountsEdgeSecretArn, '']
+            - !Equals [!Ref HostedAccountAssetsRevision, '']
+          - !And
+            - !Not [!Equals [!Ref AccountsApiHostname, '']]
+            - !Not [!Equals [!Ref AccountsEdgeSecretArn, '']]
+            - !Not [!Equals [!Ref HostedAccountAssetsRevision, '']]
+        AssertDescription: Supply the qualified Accounts origin, edge credential and immutable sign-in assets together.
+  ConversationRequiresProtectedOrigins:
+    RuleCondition: !Not [!Equals [!Ref ConversationApiHostname, '']]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref AccountsApiHostname, '']]
+          - !Not [!Equals [!Ref ConversationEdgeSecretArn, '']]
+          - !Not [!Equals [!Ref ConversationApiHostname, !Ref AccountsApiHostname]]
+          - !Not [!Equals [!Ref ConversationEdgeSecretArn, !Ref AccountsEdgeSecretArn]]
+        AssertDescription: Use a distinct authorized production Conversation origin and its own edge credential.
+  EnrollmentVerificationIsAccountsOnly:
+    RuleCondition: !Not [!Equals [!Ref VerificationEnrollmentReleaseRevision, '']]
+    Assertions:
+      - Assert: !And
+          - !Equals [!Ref TrafficMode, verification]
+          - !Equals [!Ref ConversationApiHostname, '']
+          - !Equals [!Ref ConversationEdgeSecretArn, '']
+        AssertDescription: Enrollment verification uses the restricted Accounts window with no Conversation origin.
+
+Conditions:
+  HasCustomerHostname: !Not [!Equals [!Ref CustomerHostname, '']]
+  HasAccountsOrigin: !And [!Condition HasCustomerHostname, !Not [!Equals [!Ref AccountsApiHostname, '']]]
+  HasConversationOrigin: !And [!Condition HasAccountsOrigin, !Not [!Equals [!Ref ConversationApiHostname, '']]]
+  HasVerificationEnrollmentRelease: !Not [!Equals [!Ref VerificationEnrollmentReleaseRevision, '']]
+  HasLinkEnrollment: !Equals [!Ref HostedLinkEnrollment, 'true']
+
+Resources:
+  Website:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+
+  WebsiteOriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub 'paige-https-${SiteKey}'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  HostAccess:
+    Type: AWS::CloudFront::Function
+    Condition: HasCustomerHostname
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The commercial origin keeps serving its adopted revision while the selected browser tests a signed enrollment release.
+        must: Scope the override to fixed website paths and the approved viewer window on the existing private origin.
+    Properties:
+      Name: !Sub 'paige-host-${SiteKey}'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Allow only the customer hostname recorded for this distribution.
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        import cf from 'cloudfront';
+        import crypto from 'crypto';
+
+        function handler(event) {
+          var request = event.request;
+          var host = request.headers.host;
+          if (!host || typeof host.value !== 'string' || host.value.toLowerCase() !== '${CustomerHostname}') {
+            return { statusCode: 404, statusDescription: 'Not Found' };
+          }
+          if (['/signup.html', '/verify-email.html', '/account-enrollment.mjs'].includes(request.uri)) {
+            return { statusCode: 404, statusDescription: 'Not Found' };
+          }
+          if ('${TrafficMode}' === 'verification' && '${VerificationEnrollmentReleaseRevision}' &&
+              (request.method === 'GET' || request.method === 'HEAD') &&
+              ['/', '/index.html', '/account.html', '/account-session.mjs', '/landing.css'].includes(request.uri)) {
+            var remaining = Number('${VerificationExpiresAt}') - Date.now();
+            var cookie = request.cookies && request.cookies['__Host-paige_enrollment_window'];
+            var privateBrowser = '${VerificationBrowserDigest}' ?
+              cookie && !cookie.multiValue && /^[a-f0-9]{64}$/.test(cookie.value || '') &&
+                crypto.createHash('sha256').update(cookie.value).digest('hex') === '${VerificationBrowserDigest}' :
+              event.viewer && typeof event.viewer.ip === 'string' && event.viewer.ip.toLowerCase() === '${VerificationViewerIp}'.toLowerCase();
+            if (privateBrowser && remaining > 0 && remaining <= 15 * 60 * 1000) {
+              cf.selectRequestOriginById('verification-enrollment-release');
+              if (request.uri === '/') request.uri = '/index.html';
+            }
+          }
+          if (request.cookies) delete request.cookies['__Host-paige_enrollment_window'];
+          return request;
+        }
+
+  HostedAccess:
+    Type: AWS::CloudFront::Function
+    Condition: HasAccountsOrigin
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The fixed hosted Accounts routes use the original identity service and a short browser verification window.
+        must: Keep enrollment verification separate from the read-only app check and exclude Conversation from this window.
+    Properties:
+      Name: !Sub 'paige-hosted-${SiteKey}'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Enforce the registered hostname and verification controls for hosted application routes.
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        import crypto from 'crypto';
+
+        function handler(event) {
+          var request = event.request;
+          var host = request.headers.host;
+          if (!host || typeof host.value !== 'string' || host.value.toLowerCase() !== '${CustomerHostname}') {
+            return { statusCode: 404, statusDescription: 'Not Found' };
+          }
+          if ('${TrafficMode}' === 'verification') {
+            var remaining = Number('${VerificationExpiresAt}') - Date.now();
+            var cookie = request.cookies && request.cookies['__Host-paige_enrollment_window'];
+            var privateBrowser = '${VerificationBrowserDigest}' ?
+              cookie && !cookie.multiValue && /^[a-f0-9]{64}$/.test(cookie.value || '') &&
+                crypto.createHash('sha256').update(cookie.value).digest('hex') === '${VerificationBrowserDigest}' :
+              event.viewer && typeof event.viewer.ip === 'string' && event.viewer.ip.toLowerCase() === '${VerificationViewerIp}'.toLowerCase();
+            if (!privateBrowser || !(remaining > 0 && remaining <= 15 * 60 * 1000)) {
+              return { statusCode: 404, statusDescription: 'Not Found' };
+            }
+          }
+          if (request.cookies) delete request.cookies['__Host-paige_enrollment_window'];
+          var enrollmentCheck = '${TrafficMode}' === 'verification' && '${VerificationEnrollmentReleaseRevision}';
+          var linkEnrollment = '${HostedLinkEnrollment}' === 'true';
+          if (enrollmentCheck && (request.uri === '/app' || request.uri.startsWith('/app/') ||
+              request.uri.startsWith('/api/ask/'))) return { statusCode: 404, statusDescription: 'Not Found' };
+          if (request.uri && request.uri.startsWith('/api/cloud/auth/')) {
+            var read = request.method === 'GET' && request.uri === '/api/cloud/auth/session';
+            var codeWrite = /^\/api\/cloud\/auth\/(sign-up|verify-email|resend-code)$/.test(request.uri);
+            var linkWrite = /^\/api\/cloud\/auth\/register(\/(resend|complete))?$/.test(request.uri) &&
+              Object.keys(request.querystring || {}).length === 0;
+            var write = request.method === 'POST' &&
+              (/^\/api\/cloud\/auth\/(sign-in|sign-out|recover|reset-password)$/.test(request.uri) ||
+                (linkEnrollment ? linkWrite : codeWrite));
+            if ('${TrafficMode}' === 'verification' && write) {
+              var allowed = ['/api/cloud/auth/sign-in', '/api/cloud/auth/sign-out'];
+              if (enrollmentCheck) {
+                allowed = allowed.concat(linkEnrollment ? ['/api/cloud/auth/register', '/api/cloud/auth/register/complete'] :
+                  ['/api/cloud/auth/sign-up', '/api/cloud/auth/verify-email', '/api/cloud/auth/resend-code']);
+              }
+              if (!allowed.includes(request.uri)) return { statusCode: 404, statusDescription: 'Not Found' };
+            }
+            if (!read && !write) return { statusCode: 404, statusDescription: 'Not Found' };
+            request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
+          }
+          if (linkEnrollment && (request.method === 'GET' || request.method === 'HEAD') &&
+              ['/signup', '/verify-email'].includes(request.uri)) {
+            request.uri += '.html';
+          } else if ((request.method === 'GET' || request.method === 'HEAD') &&
+              ['/sign-in', '/signup', '/verify-email', '/recover', '/reset-password'].includes(request.uri)) {
+            request.uri = '/account-entry.html';
+          }
+          if (request.uri === '/app' && (request.method === 'GET' || request.method === 'HEAD')) {
+            return { statusCode: 308, statusDescription: 'Permanent Redirect',
+              headers: { location: { value: '/app/' } } };
+          }
+          if (request.uri === '/app/') request.uri = '/app';
+          if ('${TrafficMode}' === 'verification' && request.uri === '/app/verify-connection' &&
+              (request.method === 'GET' || request.method === 'HEAD')) {
+            request.uri = '/app/new';
+          }
+          if (request.uri && request.uri.startsWith('/api/ask/v1/')) {
+            var commands = request.uri === '/api/ask/v1/commands' && request.method === 'POST' &&
+              Object.keys(request.querystring || {}).length === 0;
+            var events = request.uri === '/api/ask/v1/events' && request.method === 'GET';
+            if (!commands && !events) return { statusCode: 404, statusDescription: 'Not Found' };
+          }
+          return request;
+        }
+
+  HostedEnrollmentHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Condition: HasLinkEnrollment
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub 'paige-signup-${SiteKey}'
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            Override: true
+          ContentTypeOptions:
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: no-referrer
+            Override: true
+
+  HostedAccountsRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Condition: HasAccountsOrigin
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub 'paige-https-${SiteKey}-accounts'
+        CookiesConfig:
+          CookieBehavior: whitelist
+          Cookies: [__Host-paige_cloud_session]
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers: [Origin, Content-Type, X-Paige-Viewer-Ip]
+        QueryStringsConfig:
+          QueryStringBehavior: none
+
+  HostedConversationRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Condition: HasConversationOrigin
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub 'paige-https-${SiteKey}-conversation'
+        CookiesConfig:
+          CookieBehavior: whitelist
+          Cookies: [__Host-paige_cloud_session]
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers: [Origin, Content-Type, Idempotency-Key, Last-Event-ID, Accept, X-Paige-Conversation-Scope]
+        QueryStringsConfig:
+          QueryStringBehavior: whitelist
+          QueryStrings: [chat_id, intent_id]
+
+  Edge:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub 'PAIGE Cloud production HTTPS for ${SiteKey}'
+        Enabled: !If [HasCustomerHostname, true, false]
+        Aliases: !If [HasCustomerHostname, [!Ref CustomerHostname], !Ref 'AWS::NoValue']
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        DefaultRootObject: index.html
+        Origins:
+          - Id: release
+            DomainName: !GetAtt Website.RegionalDomainName
+            OriginPath: !Sub '/releases/${WebsiteReleaseRevision}'
+            OriginAccessControlId: !Ref WebsiteOriginAccess
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - !If
+            - HasVerificationEnrollmentRelease
+            - Id: verification-enrollment-release
+              DomainName: !GetAtt Website.RegionalDomainName
+              OriginPath: !Sub '/releases/${VerificationEnrollmentReleaseRevision}'
+              OriginAccessControlId: !Ref WebsiteOriginAccess
+              S3OriginConfig:
+                OriginAccessIdentity: ''
+            - !Ref AWS::NoValue
+          - !If
+            - HasAccountsOrigin
+            - Id: hosted-account-assets
+              DomainName: !GetAtt Website.RegionalDomainName
+              OriginPath: !Sub '/releases/${HostedAccountAssetsRevision}'
+              OriginAccessControlId: !Ref WebsiteOriginAccess
+              S3OriginConfig:
+                OriginAccessIdentity: ''
+            - !Ref AWS::NoValue
+          - !If
+            - HasAccountsOrigin
+            - Id: hosted-accounts
+              DomainName: !Ref AccountsApiHostname
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                OriginSSLProtocols: [TLSv1.2]
+              OriginCustomHeaders:
+                - HeaderName: X-Paige-Cloud-Hosted-Origin
+                  HeaderValue: !Sub 'https://${CustomerHostname}'
+                - HeaderName: X-Paige-Cloud-Edge
+                  HeaderValue: !Sub '{{resolve:secretsmanager:${AccountsEdgeSecretArn}:SecretString}}'
+            - !Ref AWS::NoValue
+          - !If
+            - HasConversationOrigin
+            - Id: hosted-conversation
+              DomainName: !Ref ConversationApiHostname
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                OriginSSLProtocols: [TLSv1.2]
+              OriginCustomHeaders:
+                - HeaderName: X-Paige-Cloud-Hosted-Origin
+                  HeaderValue: !Sub 'https://${CustomerHostname}'
+                - HeaderName: X-Paige-Cloud-Conversation-Edge
+                  HeaderValue: !Sub '{{resolve:secretsmanager:${ConversationEdgeSecretArn}:SecretString}}'
+            - !Ref AWS::NoValue
+        CacheBehaviors: !If
+          - HasAccountsOrigin
+          - - PathPattern: /sign-in
+              TargetOriginId: hosted-account-assets
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt HostedAccess.FunctionARN
+            - PathPattern: /signup
+              TargetOriginId: !If [HasLinkEnrollment, !If [HasVerificationEnrollmentRelease, verification-enrollment-release, release], hosted-account-assets]
+              ResponseHeadersPolicyId: !If [HasLinkEnrollment, !Ref HostedEnrollmentHeaders, !Ref AWS::NoValue]
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt HostedAccess.FunctionARN
+            - PathPattern: /verify-email
+              TargetOriginId: !If [HasLinkEnrollment, !If [HasVerificationEnrollmentRelease, verification-enrollment-release, release], hosted-account-assets]
+              ResponseHeadersPolicyId: !If [HasLinkEnrollment, !Ref HostedEnrollmentHeaders, !Ref AWS::NoValue]
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt HostedAccess.FunctionARN
+            - !If
+              - HasLinkEnrollment
+              - PathPattern: /account-enrollment.mjs
+                TargetOriginId: !If [HasVerificationEnrollmentRelease, verification-enrollment-release, release]
+                ResponseHeadersPolicyId: !Ref HostedEnrollmentHeaders
+                ViewerProtocolPolicy: https-only
+                AllowedMethods: [GET, HEAD]
+                CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+                FunctionAssociations:
+                  - EventType: viewer-request
+                    FunctionARN: !GetAtt HostedAccess.FunctionARN
+              - !Ref AWS::NoValue
+            - PathPattern: /recover
+              TargetOriginId: hosted-account-assets
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt HostedAccess.FunctionARN
+            - PathPattern: /reset-password
+              TargetOriginId: hosted-account-assets
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt HostedAccess.FunctionARN
+            - PathPattern: /account-assets/*
+              TargetOriginId: hosted-account-assets
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt HostedAccess.FunctionARN
+            - PathPattern: /api/cloud/auth/*
+              TargetOriginId: hosted-accounts
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: !Ref HostedAccountsRequestPolicy
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt HostedAccess.FunctionARN
+            - PathPattern: /app
+              TargetOriginId: hosted-accounts
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: !Ref HostedAccountsRequestPolicy
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt HostedAccess.FunctionARN
+            - PathPattern: /app/*
+              TargetOriginId: hosted-accounts
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: !Ref HostedAccountsRequestPolicy
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt HostedAccess.FunctionARN
+            - !If
+              - HasConversationOrigin
+              - PathPattern: /api/ask/v1/commands
+                TargetOriginId: hosted-conversation
+                ViewerProtocolPolicy: https-only
+                AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+                CachedMethods: [GET, HEAD]
+                CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+                OriginRequestPolicyId: !Ref HostedConversationRequestPolicy
+                FunctionAssociations:
+                  - EventType: viewer-request
+                    FunctionARN: !GetAtt HostedAccess.FunctionARN
+              - !Ref AWS::NoValue
+            - !If
+              - HasConversationOrigin
+              - PathPattern: /api/ask/v1/events
+                TargetOriginId: hosted-conversation
+                ViewerProtocolPolicy: https-only
+                AllowedMethods: [GET, HEAD]
+                CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+                OriginRequestPolicyId: !Ref HostedConversationRequestPolicy
+                FunctionAssociations:
+                  - EventType: viewer-request
+                    FunctionARN: !GetAtt HostedAccess.FunctionARN
+              - !Ref AWS::NoValue
+          - !Ref AWS::NoValue
+        DefaultCacheBehavior:
+          TargetOriginId: release
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          # This first release flow restores an origin revision without invalidation.
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          FunctionAssociations: !If
+            - HasCustomerHostname
+            - - EventType: viewer-request
+                FunctionARN: !GetAtt HostAccess.FunctionARN
+            - !Ref 'AWS::NoValue'
+        ViewerCertificate: !If
+          - HasCustomerHostname
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+
+  WebsitePolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Website
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ReadReleaseAssets
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${Website.Arn}/releases/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Edge}'
+
+Outputs:
+  WebsiteBucket:
+    Value: !Ref Website
+  RoutingTarget:
+    Value: !GetAtt Edge.DomainName
+  CustomerHostname:
+    Condition: HasCustomerHostname
+    Value: !Ref CustomerHostname
+  ServingRevision:
+    Value: !Ref WebsiteReleaseRevision

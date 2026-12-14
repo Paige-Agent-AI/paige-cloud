@@ -1,0 +1,218 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private Ohio CodeBuild runner for the approved Ask PAIGE Preview source.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  SourceObjectVersion:
+    Type: String
+    MinLength: 1
+    MaxLength: 1024
+    AllowedPattern: '(?!null$)[A-Za-z0-9][A-Za-z0-9_./+=:@-]*'
+    ConstraintDescription: Supply the immutable version of the protected source ZIP.
+
+Mappings:
+  ApprovedSource:
+    AskPreview:
+      Commit: 306728536cb8c53a321f43b7172e8042846c7453
+      Bucket: paige-cloud-customer-zero-artifacts-artifacts-ncciq1oiqdup
+      InputKey: managed-builds/ask-paige/preview/source/306728536cb8c53a321f43b7172e8042846c7453.zip
+      OutputPath: managed-builds/ask-paige/preview/runs
+
+Conditions:
+  OhioPaigeCloud: !And
+    - !Equals [!Ref AWS::Region, us-east-2]
+    - !Equals [!Ref AWS::AccountId, '915087794461']
+
+Resources:
+  BuildLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: OhioPaigeCloud
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Preserve the build transcript for authorized Preview verification.
+        must: Keep access scoped to the exact build and retain the transcript for 14 days.
+    Properties:
+      LogGroupName: !Sub '/aws/codebuild/${AWS::StackName}'
+      RetentionInDays: 14
+  BuildRole:
+    Type: AWS::IAM::Role
+    Condition: OhioPaigeCloud
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Confine the build process to the approved source, its private output, and logs.
+        must: Keep CodeBuild's source check on the exact input key and its build pinned to the approved version. Scope writes to the private output namespace and project logs.
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/${AWS::StackName}'
+      Policies:
+        - PolicyName: ask-preview-build-artifacts
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DescribeExistingArtifactBucket
+                Effect: Allow
+                Action: [s3:GetBucketAcl, s3:GetBucketLocation]
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:s3:::${Bucket}'
+                  - Bucket: !FindInMap [ApprovedSource, AskPreview, Bucket]
+                Condition:
+                  StringEquals:
+                    aws:ResourceAccount: !Ref AWS::AccountId
+              - Sid: ReadExactSourceVersion
+                Effect: Allow
+                Action: s3:GetObjectVersion
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:s3:::${Bucket}/${Key}'
+                  - Bucket: !FindInMap [ApprovedSource, AskPreview, Bucket]
+                    Key: !FindInMap [ApprovedSource, AskPreview, InputKey]
+                Condition:
+                  StringEquals:
+                    aws:ResourceAccount: !Ref AWS::AccountId
+                    s3:VersionId: !Ref SourceObjectVersion
+              - Sid: CheckExactSourceKey
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:s3:::${Bucket}/${Key}'
+                  - Bucket: !FindInMap [ApprovedSource, AskPreview, Bucket]
+                    Key: !FindInMap [ApprovedSource, AskPreview, InputKey]
+                Condition:
+                  StringEquals:
+                    aws:ResourceAccount: !Ref AWS::AccountId
+              - Sid: WritePrivateBuildOutput
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:s3:::${Bucket}/${OutputPath}/*/web.zip'
+                  - Bucket: !FindInMap [ApprovedSource, AskPreview, Bucket]
+                    OutputPath: !FindInMap [ApprovedSource, AskPreview, OutputPath]
+                Condition:
+                  StringEquals:
+                    aws:ResourceAccount: !Ref AWS::AccountId
+              - Sid: EncryptOutputThroughS3
+                Effect: Allow
+                Action: [kms:GenerateDataKey, kms:Decrypt]
+                Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 's3.${AWS::Region}.${AWS::URLSuffix}'
+                  ForAnyValue:StringEquals:
+                    kms:ResourceAliases: alias/aws/s3
+                  StringLike:
+                    kms:EncryptionContext:aws:s3:arn: !Sub
+                      - 'arn:${AWS::Partition}:s3:::${Bucket}/${OutputPath}/*/web.zip'
+                      - Bucket: !FindInMap [ApprovedSource, AskPreview, Bucket]
+                        OutputPath: !FindInMap [ApprovedSource, AskPreview, OutputPath]
+              - Sid: WriteProjectLogStreams
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${AWS::StackName}:log-stream:*'
+  BuildProject:
+    Type: AWS::CodeBuild::Project
+    Condition: OhioPaigeCloud
+    DependsOn: BuildLogs
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Run the approved private Ask web artifact on managed on-demand compute.
+        must: Original authorized Work dispatches the pinned source and recipe; keep build output private until serving approval.
+    Properties:
+      Name: !Ref AWS::StackName
+      ServiceRole: !GetAtt BuildRole.Arn
+      Visibility: PRIVATE
+      BadgeEnabled: false
+      AutoRetryLimit: 0
+      ConcurrentBuildLimit: 1
+      TimeoutInMinutes: 10
+      QueuedTimeoutInMinutes: 5
+      Cache:
+        Type: NO_CACHE
+      EncryptionKey: alias/aws/s3
+      Source:
+        Type: S3
+        Location: !Sub
+          - '${Bucket}/${Key}'
+          - Bucket: !FindInMap [ApprovedSource, AskPreview, Bucket]
+            Key: !FindInMap [ApprovedSource, AskPreview, InputKey]
+        InsecureSsl: false
+        BuildSpec: |
+          version: 0.2
+          env:
+            shell: bash
+          phases:
+            install:
+              runtime-versions:
+                nodejs: 24.18.0
+              on-failure: ABORT
+              commands:
+                - |
+                  set -euo pipefail
+                  test "$(node --version)" = v24.18.0
+                  test -n "$PAIGE_SOURCE_VERSION"
+                  test "$CODEBUILD_SOURCE_VERSION" = "$PAIGE_SOURCE_VERSION"
+                  printf '%s  package-lock.json\n' 'df4e1bce95cddbce6bce68669a04562ac988a6818115192b4ca8c0b57e5cb105' | sha256sum --check --status
+                  if [ "$(npm --version)" != 11.16.0 ]; then
+                    npm install --global --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org npm@11.16.0
+                  fi
+                  test "$(npm --version)" = 11.16.0
+                  npm ci --ignore-scripts --no-audit --no-fund
+            build:
+              on-failure: ABORT
+              commands:
+                - node --test scripts/test-workbench-progress.mjs
+                - npm run build
+                - test -f dist/index.html
+          artifacts:
+            base-directory: dist
+            files:
+              - '**/*'
+      SourceVersion: !Ref SourceObjectVersion
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/standard:8.0
+        ImagePullCredentialsType: CODEBUILD
+        PrivilegedMode: false
+        EnvironmentVariables:
+          - Name: PAIGE_SOURCE_VERSION
+            Type: PLAINTEXT
+            Value: !Ref SourceObjectVersion
+      Artifacts:
+        Type: S3
+        Location: !FindInMap [ApprovedSource, AskPreview, Bucket]
+        Path: !FindInMap [ApprovedSource, AskPreview, OutputPath]
+        NamespaceType: BUILD_ID
+        Name: web.zip
+        Packaging: ZIP
+        OverrideArtifactName: false
+        EncryptionDisabled: false
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref BuildLogs
+        S3Logs:
+          Status: DISABLED
+      Tags:
+        - Key: Project
+          Value: ask-paige
+        - Key: Environment
+          Value: preview
+        - Key: SourceCommit
+          Value: !FindInMap [ApprovedSource, AskPreview, Commit]
+
+Outputs:
+  BuildProjectArn:
+    Condition: OhioPaigeCloud
+    Value: !GetAtt BuildProject.Arn

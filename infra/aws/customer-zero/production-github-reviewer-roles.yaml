@@ -1,0 +1,109 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Separate submit-only GitHub release reviewers under an existing approved private trust anchor.
+
+Parameters:
+  AccountsApiId:
+    Type: String
+    AllowedPattern: '[a-z0-9]{10}'
+  ReviewerTrustAnchorId:
+    Type: String
+    AllowedPattern: '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+  EnableReviewerSessions:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+
+Rules:
+  OhioOnly:
+    Assertions:
+      - Assert: !Equals [!Ref AWS::Region, us-east-2]
+        AssertDescription: The release review API and enrolled trust anchor must both be in Ohio.
+
+Conditions:
+  ReviewersEnabled: !Equals [!Ref EnableReviewerSessions, 'true']
+
+Resources:
+  CoderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: paige-cloud-production-github-review-coder
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: !If [ReviewersEnabled, Allow, Deny]
+            Principal: { Service: rolesanywhere.amazonaws.com }
+            Action: [sts:AssumeRole, sts:TagSession, sts:SetSourceIdentity]
+            Condition:
+              ArnEquals:
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:rolesanywhere:${AWS::Region}:${AWS::AccountId}:trust-anchor/${ReviewerTrustAnchorId}'
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+                'aws:PrincipalTag/x509Subject/CN': paige-cloud-production-github-review-coder
+      Policies:
+        - PolicyName: SubmitProductionGitHubReview
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: execute-api:Invoke
+                Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${AccountsApiId}/$default/POST/v1/github-production-review'
+  RiaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: paige-cloud-production-github-review-ria
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: !If [ReviewersEnabled, Allow, Deny]
+            Principal: { Service: rolesanywhere.amazonaws.com }
+            Action: [sts:AssumeRole, sts:TagSession, sts:SetSourceIdentity]
+            Condition:
+              ArnEquals:
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:rolesanywhere:${AWS::Region}:${AWS::AccountId}:trust-anchor/${ReviewerTrustAnchorId}'
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+                'aws:PrincipalTag/x509Subject/CN': paige-cloud-production-github-review-ria
+      Policies:
+        - PolicyName: SubmitProductionGitHubReview
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: execute-api:Invoke
+                Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${AccountsApiId}/$default/POST/v1/github-production-review'
+  CoderProfile:
+    Type: AWS::RolesAnywhere::Profile
+    Properties:
+      Name: paige-cloud-production-github-review-coder
+      RoleArns: [!GetAtt CoderRole.Arn]
+      Enabled: !If [ReviewersEnabled, true, false]
+      DurationSeconds: 900
+      AcceptRoleSessionName: false
+      AttributeMappings:
+        - CertificateField: x509Subject
+          MappingRules: [{ Specifier: CN }]
+  RiaProfile:
+    Type: AWS::RolesAnywhere::Profile
+    Properties:
+      Name: paige-cloud-production-github-review-ria
+      RoleArns: [!GetAtt RiaRole.Arn]
+      Enabled: !If [ReviewersEnabled, true, false]
+      DurationSeconds: 900
+      AcceptRoleSessionName: false
+      AttributeMappings:
+        - CertificateField: x509Subject
+          MappingRules: [{ Specifier: CN }]
+
+Outputs:
+  CoderRoleArn:
+    Value: !GetAtt CoderRole.Arn
+  CoderRoleId:
+    Value: !GetAtt CoderRole.RoleId
+  CoderProfileArn:
+    Value: !GetAtt CoderProfile.ProfileArn
+  RiaRoleArn:
+    Value: !GetAtt RiaRole.Arn
+  RiaRoleId:
+    Value: !GetAtt RiaRole.RoleId
+  RiaProfileArn:
+    Value: !GetAtt RiaProfile.ProfileArn
