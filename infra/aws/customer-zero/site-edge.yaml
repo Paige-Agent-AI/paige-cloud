@@ -37,6 +37,16 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['false', 'true']
+  EngineeringAgentConnectionsEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable the scoped owner connection directory and revocation.
+  EngineeringAgentRenewalEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+    Description: Enable renewable Agent routes after managed admission and the Accounts runtime qualify.
   ProductionDelivery:
     Type: String
     Default: 'false'
@@ -96,178 +106,148 @@ Resources:
       - |
         var mode = '${SiteAccessMode}';
         var publicDomain = '${HasPublicDomain}' === 'true';
-        var accountPages = ['/sign-in', '/signup', '/verify-email', '/recover', '/reset-password', '/account'];
-        var marketingAssets = ['/', '/index.html', '/site.css', '/site.js',
-          '/cloud-bracket.svg', '/favicon.svg', '/favicon.ico', '/instrument-sans.woff2', '/instrument-sans-OFL.txt'];
-        var accountAssets = ['/account.css', '/account.js'];
-        var experienceAssets = ['/experience/index.html', '/experience/index.css', '/experience/workspace.html',
-          '/experience/workspace.css', '/experience/workspace.js'];
-        var folioAssets = ['/files/index.html', '/files/workspace.html', '/files/visuals.html',
-          '/present/index.html', '/present/studio.html', '/present/room.html', '/present/visuals.html',
-          '/experience/index.html', '/assets/cover.webp', '/assets/folio.css', '/assets/folio.js',
-          '/assets/visuals.css', '/assets/experience.js'];
+        var accountPages = ['/sign-in','/signup','/verify-email','/recover','/reset-password','/account'];
+        var marketingAssets = ['/','/index.html','/site.css','/site.js','/cloud-bracket.svg','/favicon.svg','/favicon.ico','/instrument-sans.woff2','/instrument-sans-OFL.txt'];
+        var accountAssets = ['/account.css','/account.js'];
+        var experienceAssets = ['/experience/index.html','/experience/index.css','/experience/workspace.html','/experience/workspace.css','/experience/workspace.js'];
+        var folioAssets = ['/files/index.html','/files/workspace.html','/files/visuals.html','/present/index.html','/present/studio.html','/present/room.html','/present/visuals.html','/experience/index.html','/assets/cover.webp','/assets/folio.css','/assets/folio.js','/assets/visuals.css','/assets/experience.js'];
         var authPrefix = '/api/cloud/auth/';
-        var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[a-z0-9][a-z0-9-]{0,47}\/applications)?$/;
-        var githubReturn = /^\/api\/cloud\/v1\/delivery\/github\/(?:setup|callback)$/;
-        var environmentRoute = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[a-z0-9][a-z0-9-]{0,47}\/applications\/[a-z0-9][a-z0-9-]{0,47}\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(.+)$/;
-        var workload = /^(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?)$/;
-        var privatePreview = /^private-preview(?:\/(content|review\/[a-f0-9-]{36}))?$/;
+        var registry = /^\/api\/cloud\/v1\/organizations\/[a-fA-F0-9-]{36}\/projects(?:\/[^\/]+\/applications)?$/;
+        var environmentRoute = /^\/api\/cloud\/v1\/organizations\/[a-f0-9-]{36}\/projects\/[^\/]+\/applications\/[^\/]+\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(.+)$/;
+        var workload = /^(?:inspection|published-releases|repository-binding|configuration(?:\/revisions\/[1-9][0-9]{0,9})?|services|source-admission\/prepare|engineering-agents(?:\/[a-f0-9-]{36})?|dns-records|dns-provider)$/;
+        var privatePreview = /^private-preview(?:\/(content|check|review\/[a-f0-9-]{36}))?$/;
 
-        function response(status, description, type, method, body) {
+        function response(status, description, type, method, body){
           var result = { statusCode: status, statusDescription: description, headers: {
-            'content-type': { value: type + '; charset=utf-8' },
-            'cache-control': { value: 'no-store' },
-            'x-content-type-options': { value: 'nosniff' },
-            'referrer-policy': { value: 'no-referrer' },
-            'strict-transport-security': { value: 'max-age=31536000' }
+            'content-type': { value: type + '; charset=utf-8' },'cache-control': { value: 'no-store' },'x-content-type-options': { value: 'nosniff' },'referrer-policy': { value: 'no-referrer' },'strict-transport-security': { value: 'max-age=31536000' }
           }};
-          if (method !== 'HEAD') result.body = body;
+          if(method !== 'HEAD') result.body = body;
           return result;
         }
 
-        function fault(status, description, code, request, isApi, heading, message) {
-          if (isApi) return response(status, description, 'application/json', request.method, '{"error":"' + code + '"}');
-          var result = response(status, description, 'text/html', request.method,
-            '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
-            '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-            '<title>' + heading + ' &middot; PAIGE Cloud</title><link rel="icon" href="/favicon.svg">' +
-            '<link rel="stylesheet" href="/site.css"><link rel="stylesheet" href="/account.css"></head>' +
-            '<body class="account-surface"><header class="account-header">' +
-            '<a class="brand" href="/" aria-label="PAIGE Cloud home"><img src="/cloud-bracket.svg" alt="">' +
-            '<strong>PAIGE Cloud</strong></a></header><main class="account-entry">' +
-            '<h1>' + heading + '</h1><p>' + message + '</p><nav class="account-links" aria-label="Account options">' +
-            '<a href="/">Back to PAIGE Cloud</a><a href="/sign-in">Sign in</a></nav></main></body></html>');
+        function fault(status, description, code, request, isApi, heading, message){
+          if(isApi) return response(status, description,'application/json', request.method,'{"error":"' + code + '"}');
+          var result = response(status, description,'text/html', request.method,'<!doctype html><html lang="en"><head><meta charset="utf-8">' + '<meta name="viewport" content="width=device-width, initial-scale=1">' + '<title>' + heading + ' &middot; PAIGE Cloud</title><link rel="icon" href="/favicon.svg">' + '<link rel="stylesheet" href="/site.css"><link rel="stylesheet" href="/account.css"></head>' + '<body class="account-surface"><header class="account-header">' + '<a class="brand" href="/" aria-label="PAIGE Cloud home"><img src="/cloud-bracket.svg" alt="">' + '<strong>PAIGE Cloud</strong></a></header><main class="account-entry">' + '<h1>' + heading + '</h1><p>' + message + '</p><nav class="account-links" aria-label="Account options">' + '<a href="/">Back to PAIGE Cloud</a><a href="/sign-in">Sign in</a></nav></main></body></html>');
           result.headers['content-security-policy'] = { value: "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'" };
           result.headers['x-frame-options'] = { value: 'DENY' };
           return result;
         }
 
-        function signinRedirect(request) {
-          var result = response(303, 'See Other', 'text/html', request.method, '');
+        function signinRedirect(request){
+          var result = response(303,'See Other','text/html', request.method,'');
           result.headers.location = { value: '/sign-in' };
           return result;
         }
 
-        function requireSession(request) {
-          return hasSessionCookie(request) ? request :
-            fault(401, 'Unauthorized', 'sign_in_required', request, true, '', '');
+        function requireSession(request){
+          return hasSessionCookie(request) ? request : fault(401,'Unauthorized','sign_in_required', request, true,'','');
         }
 
-        function hasSessionCookie(request) {
+        function hasSessionCookie(request){
           var cookie = request.cookies && request.cookies['__Host-paige_cloud_session'];
-          return cookie && typeof cookie.value === 'string' && cookie.value.length <= 3800 &&
-            /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cookie.value);
+          return cookie && typeof cookie.value === 'string' && cookie.value.length <= 3800 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cookie.value);
         }
 
-        function folioQuery(query, uri) {
-          var fields = ['source', 'version', 'edition', 'title'].filter(function (name) {
+        function folioQuery(query, uri){
+          var fields = ['source','version','edition','title'].filter(function (name){
             var field = query && query[name];
             return field && /^(?:[A-Za-z0-9_.!~*'()+-]|%[A-Fa-f0-9]{2}){1,256}$/.test(field.value);
           }).map(function (name) { return name + '=' + query[name].value; });
           var app = query && query.app && query.app.value;
-          if (uri === '/folio/experience/index.html' && (app === 'files' || app === 'present')) fields.push('app=' + app);
+          if(uri === '/folio/experience/index.html' && (app === 'files' || app === 'present')) fields.push('app=' + app);
           return fields.length ? '?' + fields.join('&') : '';
         }
 
-        function handler(event) {
+        function handler(event){
           var request = event.request;
           var method = request.method;
           var uri = request.uri;
           var reads = method === 'GET' || method === 'HEAD';
           var isApi = uri.startsWith('/api/');
           var folio = uri === '/folio' || uri.startsWith('/folio/');
-          if (publicDomain && request.headers.host.value !== 'paigecloud.tech') {
-            if (!reads || isApi) return fault(403, 'Forbidden', 'canonical_host_required', request, isApi,
-              'Use PAIGE Cloud', 'Open this page at paigecloud.tech.');
+          if(publicDomain && request.headers.host.value !== 'paigecloud.tech'){
+            if(!reads || isApi) return fault(403,'Forbidden','canonical_host_required', request, isApi,'Use PAIGE Cloud','Open this page at paigecloud.tech.');
             var source = request.querystring && request.querystring.from && request.querystring.from.value;
-            var suffix = folio ? folioQuery(request.querystring, uri) :
-              (['get-started', 'header-sign-in', 'footer-sign-in'].includes(source) ? '?from=' + source : '');
-            var redirect = response(307, 'Temporary Redirect', 'text/html', method, '');
+            var suffix = folio ? folioQuery(request.querystring, uri) : (['get-started','header-sign-in','footer-sign-in'].includes(source) ? '?from=' + source : '');
+            var redirect = response(307,'Temporary Redirect','text/html', method,'');
             redirect.headers.location = { value: 'https://paigecloud.tech' + uri + suffix };
             return redirect;
           }
           var evaluator = event.viewer.ip === '${EvaluatorIp}';
-          if (folio) {
-            if (mode !== 'route-governed' || '${FolioWebsiteRevision}' === '' || !publicDomain) {
-              return response(404, 'Not Found', 'text/plain', method, 'Folio page not found.');
+          if(folio){
+            if(mode !== 'route-governed' || '${FolioWebsiteRevision}' === '' || !publicDomain){
+              return response(404,'Not Found','text/plain', method,'Folio page not found.');
             }
-            if (!reads) return response(403, 'Forbidden', 'text/plain', method, 'This website is read only.');
-            var folioDirectory = uri === '/folio' || uri === '/folio/' ? '/folio/files/' :
-              (uri === '/folio/files' || uri === '/folio/present' ? uri + '/' : '');
-            if (folioDirectory) {
-              var folioRedirect = response(308, 'Permanent Redirect', 'text/plain', method, '');
+            if(!reads) return response(403,'Forbidden','text/plain', method,'This website is read only.');
+            var folioDirectory = uri === '/folio' || uri === '/folio/' ? '/folio/files/' : (uri === '/folio/files' || uri === '/folio/present' ? uri + '/' : '');
+            if(folioDirectory){
+              var folioRedirect = response(308,'Permanent Redirect','text/plain', method,'');
               folioRedirect.headers.location = { value: folioDirectory + folioQuery(request.querystring) };
               return folioRedirect;
             }
-            if (uri === '/folio/files/' || uri === '/folio/present/') request.uri = uri + 'index.html';
-            if (folioAssets.includes(request.uri.slice('/folio'.length))) return request;
-            return response(404, 'Not Found', 'text/plain', method, 'Folio page not found.');
+            if(uri === '/folio/files/' || uri === '/folio/present/') request.uri = uri + 'index.html';
+            if(folioAssets.includes(request.uri.slice('/folio'.length))) return request;
+            return response(404,'Not Found','text/plain', method,'Folio page not found.');
           }
-          if (uri === '/experience' || uri.startsWith('/experience/')) {
-            if (!reads || (mode !== 'route-governed' && !evaluator)) {
-              return response(403, 'Forbidden', 'text/plain', method, 'This experience is unavailable.');
+          if(uri === '/experience' || uri.startsWith('/experience/')){
+            if(!reads || (mode !== 'route-governed' && !evaluator)){
+              return response(403,'Forbidden','text/plain', method,'This experience is unavailable.');
             }
-            if (uri === '/experience') {
-              var directory = response(308, 'Permanent Redirect', 'text/html', method, '');
+            if(uri === '/experience'){
+              var directory = response(308,'Permanent Redirect','text/html', method,'');
               directory.headers.location = { value: '/experience/' };
               return directory;
             }
-            if (uri === '/experience/') request.uri = '/experience/index.html';
-            if (experienceAssets.includes(request.uri)) return request;
-            return response(404, 'Not Found', 'text/plain', method, 'Experience not found.');
+            if(uri === '/experience/') request.uri = '/experience/index.html';
+            if(experienceAssets.includes(request.uri)) return request;
+            return response(404,'Not Found','text/plain', method,'Experience not found.');
           }
           request.headers['x-paige-viewer-ip'] = { value: event.viewer.ip };
           var accountPage = accountPages.includes(uri);
-          if (mode === 'marketing-public' && !evaluator) {
-            if (reads && marketingAssets.includes(uri)) return request;
-            return fault(403, 'Forbidden', 'evaluator_network_required', request, isApi,
-              'Private preview', 'Account access is available from the approved evaluator connection.');
+          if(mode === 'marketing-public' && !evaluator){
+            if(reads && marketingAssets.includes(uri)) return request;
+            return fault(403,'Forbidden','evaluator_network_required', request, isApi,'Private preview','Account access is available from the approved evaluator connection.');
           }
-          if (mode !== 'route-governed') {
-            if (!evaluator) {
-              if (isApi) return fault(403, 'Forbidden', 'evaluator_network_required', request, true, '', '');
-              return response(403, 'Forbidden', 'text/plain', method, 'Open this page from the approved evaluator connection.');
+          if(mode !== 'route-governed'){
+            if(!evaluator){
+              if(isApi) return fault(403,'Forbidden','evaluator_network_required', request, true,'','');
+              return response(403,'Forbidden','text/plain', method,'Open this page from the approved evaluator connection.');
             }
-            if (accountPage) request.uri = '/account-entry.html';
+            if(accountPage) request.uri = '/account-entry.html';
             return request;
           }
-          if (reads && (marketingAssets.includes(uri) || accountAssets.includes(uri))) return request;
+          if(reads && (marketingAssets.includes(uri) || accountAssets.includes(uri))) return request;
 
           var auth = uri.startsWith(authPrefix) ? uri.slice(authPrefix.length) : '';
-          if (method === 'POST' && uri === '/api/cloud/v1/delivery/github/webhook') return request;
-          if (reads && accountPage) {
-            if (uri === '/account' && !hasSessionCookie(request)) return signinRedirect(request);
+          if(method === 'POST' && uri === '/api/cloud/v1/delivery/github/webhook') return request;
+          if(reads && accountPage){
+            if(uri === '/account' && !hasSessionCookie(request)) return signinRedirect(request);
             request.uri = '/account-entry.html';
             return request;
           }
-          if (method === 'POST' &&
-              ['sign-up', 'verify-email', 'resend-code', 'sign-in', 'sign-out', 'recover', 'reset-password'].includes(auth)) return request;
+          if(method === 'POST' && ['sign-up','verify-email','resend-code','sign-in','sign-out','recover','reset-password'].includes(auth)) return request;
 
-          if (reads && uri === '/mission-control') {
-            if (!hasSessionCookie(request)) return signinRedirect(request);
+          if(reads && uri === '/mission-control'){
+            if(!hasSessionCookie(request)) return signinRedirect(request);
             return request;
           }
           var target = uri.match(environmentRoute);
           var isPreview = target && target[1] === 'preview';
           var preview = isPreview && target[2].match(privatePreview);
-          if (preview) {
-            if ('${PrivatePreviewDelivery}' !== 'true' ||
-                !(method === 'GET' || (method === 'POST' && !preview[1]))) {
-              return fault(404, 'Not Found', 'not_found', request, true, '', '');
+          if(preview){
+            if('${PrivatePreviewDelivery}' !== 'true' || !(method === 'GET' || (method === 'POST' && !preview[1]))){
+              return fault(404,'Not Found','not_found', request, true,'','');
             }
             var assertion = request.headers['x-paige-preview-assertion'];
             var agent = !preview[1] && assertion && typeof assertion.value === 'string' && assertion.value.length <= 2048;
             return agent ? request : requireSession(request);
           }
-          if ((method === 'GET' && (uri === '/api/cloud/v1/developer/capabilities' || githubReturn.test(uri) ||
-              (target && target[1] === 'production' && target[2] === 'https-status'))) ||
-              (isPreview && target[2] === 'delivery/setup' && (method === 'GET' || method === 'POST')) ||
-              auth === 'account' || /^organizations(?:\/[a-fA-F0-9-]{36})?$/.test(auth) ||
-              registry.test(uri) || (target && workload.test(target[2]))) {
-            return requireSession(request);
+          if((method === 'GET' && (uri === '/api/cloud/v1/developer/capabilities' || /^\/api\/cloud\/v1\/delivery\/github\/(?:setup|callback)$/.test(uri) || (target && target[1] === 'production' && target[2] === 'https-status'))) || (isPreview && target[2] === 'delivery/setup' && (method === 'GET' || method === 'POST')) || auth === 'account' || /^organizations(?:\/[a-fA-F0-9-]{36})?$/.test(auth) || registry.test(uri) || (target && workload.test(target[2]) && (method === 'GET' || target[2] !== 'services') && (method === 'POST' || target[2] !== 'source-admission/prepare'))){
+            if(!hasSessionCookie(request) && !(target && target[2] === 'services' && request.headers['x-paige-engineering-agent']))
+              return fault(401,'Unauthorized','sign_in_required', request, true,'','');
+            return request;
           }
-          return fault(404, 'Not Found', 'not_found', request, isApi,
-            'Page not found', 'Check the address or return to the PAIGE Cloud website.');
+          return fault(404,'Not Found','not_found', request, isApi,'Page not found','Check the address or return to the website.');
         }
       - HasPublicDomain: !If [PublicDomain, 'true', 'false']
 
@@ -380,6 +360,25 @@ Resources:
           Headers: [Origin, Content-Type, X-Paige-Viewer-IP, X-Paige-Engineering-Agent]
         QueryStringsConfig:
           QueryStringBehavior: none
+
+  EngineeringAgentConnectionRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Forward the scoped directory pagination cursor to Accounts.
+        must: Keep the owner cookie and origin auth context with no general query forwarding or caching.
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-agent-connections'
+        CookiesConfig:
+          CookieBehavior: whitelist
+          Cookies: [__Host-paige_cloud_session]
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers: [Origin, Content-Type, X-Paige-Viewer-IP]
+        QueryStringsConfig:
+          QueryStringBehavior: whitelist
+          QueryStrings: [after]
 
   RepositoryGitHubRequestPolicy:
     Type: AWS::CloudFront::OriginRequestPolicy
@@ -628,6 +627,17 @@ Resources:
                 - EventType: viewer-request
                   FunctionARN: !GetAtt EvaluatorAccess.FunctionARN
             - !Ref AWS::NoValue
+          - PathPattern: /api/cloud/v1/organizations/*/projects/*/applications/*/environments/*/engineering-agent-connections*
+            TargetOriginId: accounts
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: !Ref EngineeringAgentConnectionRequestPolicy
+            ResponseHeadersPolicyId: !Ref BrowserSecurity
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt EngineeringAgentConnectionAccess.FunctionARN
           - PathPattern: /api/cloud/v1/delivery/github/*
             TargetOriginId: accounts
             ViewerProtocolPolicy: https-only

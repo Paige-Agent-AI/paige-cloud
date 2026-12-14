@@ -6,6 +6,8 @@ import { developerCapabilities, developerCapabilitiesPath } from "./developer-ca
 import { environmentServiceCatalog } from "./service-catalog.mjs";
 import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
 import { previewAgentHeader } from "./private-preview-agent.mjs";
+import { engineeringAgentHeader, engineeringAgentId } from "./engineering-agent.mjs";
+import { isEngineeringAgentPublicKey } from "./engineering-agent-renewal.mjs";
 import { githubDeliverySetupPath, githubDeliveryCallbackPath, githubDeliveryReturnEnvironment } from "./github-delivery-authorization.mjs";
 import { githubDeploymentWebhookPath } from "./github-deployment-events.mjs";
 import { projectProductionDeliveries, projectProductionLifecycle, projectProductionReviews, validProductionCommit } from "./production-deployments.mjs";
@@ -14,13 +16,14 @@ import { createProductionConversationSubject } from "./production-conversation-s
 
 const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
+const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|source-admission\/prepare|services|engineering-agents|dns-records|dns-provider|https-status)(?:\/revisions\/([1-9][0-9]{0,9})|\/([a-f0-9-]{36}))?$/;
+const engineeringAgentConnectionPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/engineering-agent-connections(?:\/([a-f0-9-]{36})(\/token)?)?$/;
+const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content|check)|\/review\/([a-f0-9-]{36}))?$/;
 const registrySourcePath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/source-repository$/;
-const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|dns-records|dns-provider|https-status)(?:\/revisions\/([1-9][0-9]{0,9}))?$/;
 const deliverySetupPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/preview\/delivery\/setup$/;
 const productionDeliverySetupPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/production\/delivery\/setup$/;
 const productionConnectReviewPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/production\/delivery\/connection-review$/;
 const productionDeploymentPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/production\/deployments(?:\/([a-f0-9-]{36}|saved|lifecycle))?$/;
-const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content)|\/review\/([a-f0-9-]{36}))?$/;
 const maxConfigurationRevision = 2147483647;
 const resourceId = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const repositoryName = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/;
@@ -143,6 +146,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
   privatePreviewRelease, privatePreviewAgent, deliverySetup, githubDeliveryAuthorization, githubDeploymentEvents,
   productionGitHubWorkflowReceiver, dnsRecords, readHttpsStatus,
   productionDeployments, productionGitHubDeliveryAuthorization, productionRepositoryConnect, detectDnsProvider,
+  engineeringAgentAccess, engineeringAgentConnectionsEnabled = false, engineeringAgentRenewal,
+  sourceAdmissionPreparation,
   enrollmentMode = "evaluator-only", hostedAccountOrigins = [], readHostedApplication, productionConversation, hostedEnrollment }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
@@ -475,6 +480,38 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     const result = await records.readRepositoryBinding(actor, { organization, project, application, environment });
     if (result == null) throw new RequestError(404, "not_found");
     return reply(200, result);
+  }
+
+  async function handleSourceAdmissionPreparation(event, method, [, organization, project, application, environment]) {
+    if (!sourceAdmissionPreparation || method !== "POST" || !uuid.test(organization)) throw new RequestError(404, "not_found");
+    if (event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    if (event.headers?.[engineeringAgentHeader] !== undefined || event.headers?.[previewAgentHeader] !== undefined) {
+      throw new RequestError(401, "sign_in_required");
+    }
+    const actor = await requireAccount(event);
+    const { operationId, sourceCommit } = readJson(event, ["operationId", "sourceCommit"], 512);
+    if (typeof operationId !== "string" || !uuid.test(operationId) ||
+        typeof sourceCommit !== "string" || !gitCommit.test(sourceCommit)) {
+      throw new RequestError(400, "invalid_source_intent");
+    }
+    const result = await sourceAdmissionPreparation.prepare({
+      actor, scope: Object.freeze({ organization, project, application, environment }),
+      operationId: operationId.toLowerCase(), sourceCommit
+    });
+    if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
+    if (result?.status === 404) throw new RequestError(404, "not_found");
+    if (result?.status === 409) throw new RequestError(409, "source_evidence_conflict");
+    const prepared = result?.result;
+    if (result?.status !== 200 || prepared?.state !== "source_intent_prepared" ||
+        prepared.operationId !== operationId.toLowerCase() || prepared.sourceCommit !== sourceCommit ||
+        typeof prepared.artifactSha256 !== "string" || !sha256.test(prepared.artifactSha256) ||
+        typeof prepared.intentSha256 !== "string" || !sha256.test(prepared.intentSha256)) {
+      throw new RequestError(503, "source_evidence_unavailable");
+    }
+    return reply(200, {
+      state: prepared.state, operationId: prepared.operationId, sourceCommit: prepared.sourceCommit,
+      artifactSha256: prepared.artifactSha256, intentSha256: prepared.intentSha256
+    });
   }
 
   async function handleDnsRecords(event, method, [, organization, project, application, environment]) {
@@ -852,7 +889,11 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (path === developerCapabilitiesPath) {
       if (method !== "GET") throw new RequestError(404, "not_found");
       await requireAccount(event);
-      return reply(200, developerCapabilities(workloadObservation, productionDeployments, detectDnsProvider));
+      return reply(200, developerCapabilities(workloadObservation, productionDeployments, detectDnsProvider,
+        Boolean(privatePreviewRelease), Boolean(engineeringAgentAccess),
+        Boolean(engineeringAgentAccess) && !publicAccounts,
+        engineeringAgentConnectionsEnabled && Boolean(engineeringAgentAccess), Boolean(engineeringAgentRenewal),
+        Boolean(sourceAdmissionPreparation)));
     }
     if (method === "GET" && path === "/mission-control" && consoleHtml) {
       try {
@@ -876,6 +917,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (workload?.[5] === "inspection" && !workload[6]) return handleObservation(event, method, workload);
     if (workload?.[5] === "published-releases" && !workload[6]) return handleReleaseInventory(event, method, workload);
     if (workload?.[5] === "repository-binding" && !workload[6]) return handleRepositoryBinding(event, method, workload);
+    if (workload?.[5] === "source-admission/prepare" && !workload[6]) return handleSourceAdmissionPreparation(event, method, workload);
+    if (workload?.[5] === "services" && !workload[6]) return handleServiceCatalog(event, method, workload);
     if (workload?.[5] === "dns-records" && !workload[6]) return handleDnsRecords(event, method, workload);
     if (workload?.[5] === "dns-provider" && !workload[6]) return handleDnsProvider(event, method, workload);
     if (workload?.[5] === "https-status" && !workload[6]) return handleHttpsStatus(event, method, workload);

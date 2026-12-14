@@ -5,6 +5,8 @@ import { runInNewContext } from "node:vm";
 
 const template = readFileSync(new URL("site-edge.yaml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 const code = template.split("FunctionCode: !Sub\n      - |\n")[1].split("\n      - HasPublicDomain:")[0];
+const connectionCode = template.split("EngineeringAgentConnectionAccess:")[1]
+  .split("FunctionCode: !Sub |\n")[1].split("\n\n  AccountsRequestPolicy:")[0];
 const evaluatorIp = "192.0.2.1";
 const externalIps = ["198.51.100.4", "203.0.113.59", "2001:db8::20"];
 const signup = "/api/cloud/auth/sign-up";
@@ -151,13 +153,15 @@ test("the interpolated viewer request function stays within the CloudFront size 
     .replaceAll("${EvaluatorIp}", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
     .replaceAll("${SiteAccessMode}", "route-governed")
     .replaceAll("${HasPublicDomain}", "false")
+    .replaceAll("${PublicCertificateArn}", "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000001")
     .replaceAll("${PrivatePreviewDelivery}", "false")
-    .replaceAll("${FolioWebsiteRevision}", "a".repeat(64));
+    .replaceAll("${FolioWebsiteRevision}", "a".repeat(64))
+    .replaceAll("${EngineeringAgentRenewalEnabled}", "false")
+    .replaceAll("${EngineeringAgentConnectionsEnabled}", "false");
   assert.doesNotMatch(candidate, /\$\{[A-Za-z0-9]+\}/);
   const bytes = Buffer.byteLength(candidate);
   assert.ok(bytes < 10_000, `Interpolated code size is ${bytes} bytes`);
 });
-
 test("private Preview is opt-in and routes only the exact authenticated surface", () => {
   const path = `${registry}/platform/applications/design/environments/preview/private-preview`;
   const ip = externalIps[0];

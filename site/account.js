@@ -911,13 +911,25 @@ function addEngineeringGrantControls(section, scope) {
   });
 }
 
+function validCatalogServices(services) {
+  if (!Array.isArray(services)) return false;
+  const hasText = value => typeof value === "string" && value.trim().length > 0;
+  const validRows = services.every(service => hasText(service?.id) && hasText(service.family) &&
+    hasText(service.name) && hasText(service.entitlement?.state) &&
+    hasText(service.operationalAvailability?.state) && hasText(service.recordEvidence?.state) &&
+    (service.recordEvidence.state !== "recorded" ||
+      (hasText(service.recordEvidence.source) && typeof service.recordEvidence.recordedAt === "string" &&
+        Number.isFinite(Date.parse(service.recordEvidence.recordedAt)))));
+  return validRows && new Set(services.map(service => service.id)).size === services.length;
+}
+
 function addScopedServiceRecordCheck(item, serviceId, scope) {
   addScopedWorkbenchCheck(item, scope, {
     label: "Check service record", path: "/services", schema: "paige.cloud.environment-service-catalog.v1",
     waiting: "Checking this environment…",
     signIn: "Sign in again to check this record.", retry: "Could not check the record. Try again.",
     render(status, catalog) {
-      if (!Array.isArray(catalog.services)) throw new Error("Unexpected service catalog");
+      if (!validCatalogServices(catalog.services)) throw new Error("Unexpected service catalog");
       const record = catalog.services.find(service => service?.id === serviceId)?.recordEvidence;
       const time = workbenchCheckTime(record?.recordedAt);
       if (record?.state === "recorded" && time) status.replaceChildren("Record saved ", time, ".");
