@@ -26,8 +26,9 @@ export async function packageKnowledgePaste(sourceDirectory, target) {
       .replace("from './knowledge-ingest-scope.ts'", "from './knowledge-ingest-scope.mjs'");
     staged.push([name.replace(/\.ts$/, '.mjs'), js]);
   }
-  const bridge = await readFile(new URL('./knowledge-paste-carrier.mjs', import.meta.url), 'utf8');
-  staged.push(['knowledge-paste-carrier.mjs', bridge]);
+  for (const name of ['knowledge-paste-carrier.mjs','knowledge-paste-history.mjs']) {
+    staged.push([name, await readFile(new URL(`./${name}`, import.meta.url), 'utf8')]);
+  }
   const output = Object.fromEntries(staged.map(([name, content]) => [name, sha256(content)]));
   for (const [name, content] of staged) await writeFile(join(target, name), content, { flag: 'wx' });
   await writeFile(join(target, 'source.json'), JSON.stringify({ revision, source, output })+'\n', { flag: 'wx' });

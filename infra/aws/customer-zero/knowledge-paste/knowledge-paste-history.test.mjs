@@ -1,77 +1,138 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { reopenKnowledgePaste } from './knowledge-paste-history.mjs';
+import { readSavedPasteResult } from './knowledge-paste-history.mjs';
 
-const id = n => `90000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const scope = { organization: id(1), project: 'reference', application: 'knowledge', environment: 'qualification' };
-const locator = { scope, operationId: id(2), workId: id(3) };
-const other = { scope, operationId: id(4), workId: id(5) };
+const id=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
+const scope={organization:id(1),project:'cedar',application:'knowledge',environment:'production'};
+const a={scope,operationId:id(2),workId:id(3),actorId:id(4),tenantId:id(5),documentId:id(6),
+  workVersion:'9007199254740993',attempt:1,revision:2,sourceKind:'paste'};
+const b={...a,operationId:id(7),workId:id(8),documentId:id(9),workVersion:'9007199254740995',attempt:2};
+const row=(mark,content,receiptId)=>({status:'authorized',binding:structuredClone(mark),pending:{
+  contract_version:1,tenant_id:mark.tenantId,document_id:mark.documentId,revision:mark.revision,
+  title:'Saved extraction',record_state:'draft',review_available:true,extraction_work_id:mark.workId,
+  source_binding:null,extraction_source_binding:null,extraction_outcome:'capability_succeeded',
+  pending_review:{schema_version:1,extracted_content:content,reviewed_content:null,extraction_version:'utf8-v1',coverage:'complete'},
+  work:{work_id:mark.workId,work_kind:'knowledge_extract',capability_key:'knowledge.extract',work_status:'succeeded',attempt_count:mark.attempt,max_attempts:3}},
+  receipt:{id:receiptId,tenant_id:mark.tenantId,actor_id:mark.actorId,source_kind:'capability_run',source_id:mark.workId,
+    source_revision:0,capability_key:'knowledge_extract',outcome:'capability_succeeded',job_attempt_id:`${mark.workId}:${mark.attempt}`,
+    detail:{document_id:mark.documentId,revision:mark.revision,phase:'awaiting_review',
+      result_sha256:createHash('sha256').update(content,'utf8').digest('hex')}},
+  raw_input:'never disclose',measured:999});
+const one=()=>row(a,'Cedar Caf\u00e9',id(10));
+const two=()=>row(b,'Maple',id(11));
+const current=()=>true;
+const read=(r,mark=a)=>readSavedPasteResult(mark,async()=>r,current);
+const closed={status:'unavailable'};
 
-function saved(target, documentId, receiptId, content) {
-  const sha256 = createHash('sha256').update(content, 'utf8').digest('hex');
-  return { ...target, capability: 'knowledge.extract', source: 'paste', phase: 'awaiting_review',
-    attempt: 2, revision: 7, documentId, outcome: 'capability_succeeded', result: { content, sha256 },
-    receipt: { id: receiptId, operationId: target.operationId, workId: target.workId, attempt: 2,
-      documentId, revision: 7, resultSha256: sha256 } };
-}
-
-const one = saved(locator, id(6), id(7), 'First saved objective, café.');
-const two = saved(other, id(8), id(9), 'Second saved objective.');
-
-test('two retained Work items reopen independently with their original attempt, revision and receipt', async () => {
-  const reads = [];
-  const rows = new Map([[one.workId, one], [two.workId, two]]);
-  const read = async request => { reads.push(request); return rows.get(request.workId); };
-  const a = await reopenKnowledgePaste(locator, read);
-  assert.equal((await reopenKnowledgePaste(other, read)).receiptId, two.receipt.id);
-  assert.deepEqual(await reopenKnowledgePaste(locator, read), a);
-  assert.deepEqual(a, { ...locator, attempt: 2, revision: 7, documentId: one.documentId, phase: 'awaiting_review',
-    result: one.result, receiptState: 'recorded', receiptId: one.receipt.id });
-  assert.deepEqual(reads, [locator, locator, other, other, locator, locator]);
+test('same-attempt receipt binds the retained original UTF-8 bytes',async()=>{
+  const legacy=one();
+  delete legacy.receipt.detail.result_sha256;
+  assert.deepEqual((await read(legacy)).receipt,{state:'unverified'});
+  const drift=one();
+  drift.pending.pending_review.extracted_content='Cedar Cafe';
+  assert.deepEqual(await read(drift),closed);
+  const otherDigest=one();
+  otherDigest.receipt.detail.result_sha256=two().receipt.detail.result_sha256;
+  assert.deepEqual(await read(otherDigest),closed);
 });
 
-test('refuses foreign Work, scope, purpose or mismatching artifact digest', async () => {
-  for (const row of [two, { ...one, scope: { ...scope, environment: 'foreign' } },
-    { ...one, source: 'file' }, { ...one, capability: 'knowledge.publish' },
-    { ...one, result: { ...one.result, content: 'Other bytes' } }]) {
-    assert.equal(await reopenKnowledgePaste(locator, async () => row), null);
+test('A/B/reopen A: exact original marked identities, returning session, only retained reads',async()=>{
+  const records=new Map([[a.workId,one()],[b.workId,two()]]);
+  const calls=[];
+  const earlier=()=>async mark=>{calls.push(mark);return structuredClone(records.get(mark.workId));};
+  const first=await readSavedPasteResult(a,earlier(),current);
+  const second=await readSavedPasteResult(b,earlier(),current);
+  const reopened=await readSavedPasteResult(a,earlier(),current);
+  assert.equal(first.result.content,'Cedar Caf\u00e9');
+  assert.equal(second.result.content,'Maple');
+  assert.equal(second.attempt,2);
+  assert.deepEqual(first,reopened);
+  assert.deepEqual(first.receipt,{state:'verified',receiptId:id(10)});
+  assert.deepEqual(second.receipt,{state:'verified',receiptId:id(11)});
+  assert.deepEqual(calls.map(x=>x.workId),[a.workId,b.workId,a.workId]);
+  assert.equal(calls[0].workVersion,'9007199254740993');
+  assert.equal(records.size,2);
+  assert.deepEqual(first.consumption,{state:'unverified'});
+  assert.equal(JSON.stringify(first).includes('never disclose'),false);
+});
+
+test('missing joint authority, ended local context and native refusal fail closed',async()=>{
+  let calls=0;
+  const joint=async()=>{calls++;return one();};
+  assert.deepEqual(await readSavedPasteResult(a,null,current),closed);
+  assert.deepEqual(await readSavedPasteResult(a,joint,()=>false),closed);
+  assert.equal(calls,0);
+  assert.deepEqual(await read({status:'denied',pending:one().pending}),closed);
+  assert.deepEqual(await readSavedPasteResult(a,async()=>{throw new Error('private native error');},current),closed);
+  let active=true;
+  assert.deepEqual(await readSavedPasteResult(a,async()=>{active=false;return one();},()=>active),closed);
+});
+
+test('refuse mismatched operation, mark, attempt, scope, tenant, actor, result and version',async()=>{
+  for(const change of [
+    r=>r.binding.operationId=b.operationId,r=>r.binding.workId=b.workId,r=>r.binding.attempt=2,
+    r=>r.binding.scope.environment='other',r=>r.binding.scope.organization=id(40),r=>r.binding.scope.project='other',
+    r=>r.binding.scope.application='other',r=>r.binding.tenantId=id(41),r=>r.binding.actorId=id(42),
+    r=>r.binding.documentId=b.documentId,r=>r.binding.workVersion='9007199254740992',r=>r.binding.revision=3,
+    r=>r.pending.tenant_id=id(43),r=>r.pending.document_id=b.documentId,r=>r.pending.revision=3,
+    r=>r.pending.extraction_work_id=b.workId,r=>r.pending.work.work_id=b.workId,r=>r.pending.work.attempt_count=2]) {
+    const r=one();change(r);assert.deepEqual(await read(r),closed);
+  }
+  for(const workVersion of [9007199254740992,'0','01','9223372036854775808']) {
+    let calls=0;
+    assert.deepEqual(await readSavedPasteResult({...a,workVersion},async()=>{calls++;return one();},current),closed);
+    assert.equal(calls,0);
   }
 });
 
-test('missing or mismatched receipt preserves only the current authorized result', async () => {
-  for (const receipt of [null, { ...one.receipt, attempt: 1 }, { ...one.receipt, operationId: other.operationId },
-    { ...one.receipt, revision: 8 }, { ...one.receipt, resultSha256: two.result.sha256 }]) {
-    const response = await reopenKnowledgePaste(locator, async () => ({ ...one, receipt }));
-    assert.equal(response.receiptState, 'receipt_unavailable');
-    assert.equal(response.receiptId, null);
-    assert.deepEqual(response.result, one.result);
-  }
-  const retained = await reopenKnowledgePaste(locator, async () => ({ ...one, outcome: 'capability_completed_unrecorded' }));
-  assert.equal(retained.receiptState, 'completed_unrecorded');
-  assert.equal(retained.receiptId, null);
+test('legacy receipt with null attempt is NOT immutable attempt evidence',async()=>{
+  const r=one();r.receipt.job_attempt_id=null;
+  const got=await read(r);
+  assert.equal(got.extractionOutcome,'capability_succeeded');
+  assert.equal(got.result.content,'Cedar Caf\u00e9');
+  assert.deepEqual(got.receipt,{state:'unverified'});
+  assert.deepEqual(got.consumption,{state:'unverified'});
 });
 
-test('final authority denial, artifact drift or receipt drift withholds the read', async () => {
-  for (const second of [null, { ...one, result: two.result }, { ...one, receipt: null },
-    { ...one, attempt: 3 }, { ...one, receipt: { ...one.receipt, id: id(10) } }]) {
-    const responses = [one, second];
-    assert.equal(await reopenKnowledgePaste(locator, async () => responses.shift()), null);
-    assert.equal(responses.length, 0);
+test('wrong or absent native Rail evidence is never exposed or inferred',async()=>{
+  for(const change of [r=>r.receipt=null,r=>r.receipt.tenant_id=id(80),r=>r.receipt.actor_id=id(81),
+    r=>r.receipt.source_id=b.workId,r=>r.receipt.source_kind='other',r=>r.receipt.source_revision=1,
+    r=>r.receipt.job_attempt_id=`${a.workId}:2`,r=>r.receipt.capability_key='knowledge_publish',
+    r=>r.receipt.detail.document_id=b.documentId,r=>r.receipt.detail.revision=3,r=>r.receipt.detail.phase='published',
+    r=>r.receipt.outcome='capability_failed',r=>r.receipt.id='not-an-id']) {
+    const r=one();change(r);const got=await read(r);
+    assert.deepEqual(got.receipt,{state:'unverified'});
+    assert.deepEqual(got.consumption,{state:'unverified'});
   }
 });
 
-test('selects a stable locator and projects authorized fields without copying internal data', async () => {
-  const request = structuredClone(locator);
-  let calls = 0;
-  const output = await reopenKnowledgePaste(request, async x => {
-    if (++calls === 1) request.scope.environment = 'foreign';
-    assert.deepEqual(x, locator);
-    return { ...one, providerToken: 'synthetic', usage: 90, result: { ...one.result, serverKey: 'synthetic' } };
-  });
-  assert.equal(output.scope.environment, scope.environment);
-  assert.equal(output.usage, undefined);
-  assert.equal(output.providerToken, undefined);
-  assert.equal(output.result.serverKey, undefined);
-  await assert.rejects(reopenKnowledgePaste(locator, async () => { throw Error('read unavailable'); }), /read unavailable/);
+test('completed but unrecorded retains exact result without receipt or measured consumption',async()=>{
+  const r=one();r.pending.extraction_outcome='capability_completed_unrecorded';r.receipt=null;
+  const got=await read(r);
+  assert.equal(got.status,'succeeded');assert.equal(got.result.content,'Cedar Caf\u00e9');
+  assert.equal(got.extractionOutcome,'capability_completed_unrecorded');
+  assert.deepEqual(got.receipt,{state:'unrecorded'});
+  assert.deepEqual(got.consumption,{state:'unverified'});
+});
+
+test('nonterminal and unsuccessful Work never display a result or receipt',async()=>{
+  for(const state of ['claimed','failed','blocked','cancelled','expired','outcome_unknown']) {
+    const r=one();r.pending.work.work_status=state;r.pending.extraction_outcome='unknown';
+    r.pending.review_available=false;r.pending.pending_review=null;r.receipt=null;
+    const got=await read(r);assert.equal(got.status,state);assert.equal(got.result,null);
+    assert.deepEqual(got.receipt,{state:'unverified'});
+    r.pending.pending_review=one().pending.pending_review;assert.deepEqual(await read(r),closed);
+  }
+});
+
+test('not a generic history reader: reject changed or missing draft, binaries and invalid completion',async()=>{
+  for(const change of [r=>r.pending.review_available=false,r=>r.pending.pending_review=null,
+    r=>r.pending.record_state='canonical',r=>r.pending.pending_review.reviewed_content='edited',
+    r=>r.pending.source_binding={},r=>r.pending.extraction_source_binding={},r=>r.binding.sourceKind='file',
+    r=>r.pending.pending_review.extraction_version='pdf-v1',r=>r.pending.pending_review.coverage='partial',
+    r=>r.pending.extraction_outcome='unknown',r=>r.pending.pending_review.extracted_content='\0',
+    r=>r.pending.work.max_attempts=0]) {
+    const r=one();change(r);assert.deepEqual(await read(r),closed);
+  }
 });
