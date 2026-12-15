@@ -14,6 +14,9 @@ const row=(mark,content,receiptId)=>({status:'authorized',binding:structuredClon
   source_binding:null,extraction_source_binding:null,extraction_outcome:'capability_succeeded',
   pending_review:{schema_version:1,extracted_content:content,reviewed_content:null,extraction_version:'utf8-v1',coverage:'complete'},
   work:{work_id:mark.workId,work_kind:'knowledge_extract',capability_key:'knowledge.extract',work_status:'succeeded',attempt_count:mark.attempt,max_attempts:3}},
+  terminal_outcome:{verified_readback:true,document_id:mark.documentId,revision:mark.revision,work_id:mark.workId,
+    phase:'awaiting_review',outcome:'capability_succeeded',receipt_id:receiptId,receipt_attempt:mark.attempt,
+    result_sha256:createHash('sha256').update(content,'utf8').digest('hex')},
   receipt:{id:receiptId,tenant_id:mark.tenantId,actor_id:mark.actorId,source_kind:'capability_run',source_id:mark.workId,
     source_revision:0,capability_key:'knowledge_extract',outcome:'capability_succeeded',job_attempt_id:`${mark.workId}:${mark.attempt}`,
     detail:{document_id:mark.documentId,revision:mark.revision,phase:'awaiting_review',
@@ -35,6 +38,40 @@ test('same-attempt receipt binds the retained original UTF-8 bytes',async()=>{
   const otherDigest=one();
   otherDigest.receipt.detail.result_sha256=two().receipt.detail.result_sha256;
   assert.deepEqual(await read(otherDigest),closed);
+});
+
+function removeTerminalLink(r) {
+  for(const k of ['receipt_id','receipt_attempt','result_sha256'])delete r.terminal_outcome[k];
+}
+
+test('a matching original Rail row cannot establish a terminal Work receipt alone',async()=>{
+  for(const alter of [r=>delete r.terminal_outcome,r=>r.terminal_outcome=null,removeTerminalLink]){
+    const r=one();alter(r);const got=await read(r);
+    assert.equal(got.result.content,'Cedar Caf\u00e9');
+    assert.deepEqual(got.receipt,{state:'unverified'});
+    assert.deepEqual(got.consumption,{state:'unverified'});
+  }
+});
+
+test('contradictory or partial original terminal linkage withholds the projection',async()=>{
+  for(const alter of [r=>r.terminal_outcome.work_id=b.workId,r=>r.terminal_outcome.document_id=b.documentId,
+    r=>r.terminal_outcome.revision=3,r=>r.terminal_outcome.verified_readback=false,
+    r=>r.terminal_outcome.phase='published',r=>r.terminal_outcome.outcome='capability_completed_unrecorded',
+    r=>r.terminal_outcome.receipt_id=id(99),r=>r.receipt.id=id(99),r=>r.terminal_outcome.receipt_attempt=2,
+    r=>r.terminal_outcome.result_sha256=two().receipt.detail.result_sha256,
+    r=>delete r.terminal_outcome.receipt_attempt,r=>r.terminal_outcome.result_sha256=null,
+    r=>r.terminal_outcome.receipt_id=null,r=>r.terminal_outcome=[]]){
+    const r=one();alter(r);assert.deepEqual(await read(r),closed);
+  }
+});
+
+test('terminal links do not upgrade an unrecorded completion or missing Rail evidence',async()=>{
+  const conflict=one();conflict.pending.extraction_outcome='capability_completed_unrecorded';
+  conflict.terminal_outcome.outcome='capability_completed_unrecorded';
+  assert.deepEqual(await read(conflict),closed);
+  const absent=one();absent.receipt=null;
+  const got=await read(absent);assert.equal(got.result.content,'Cedar Caf\u00e9');
+  assert.deepEqual(got.receipt,{state:'unverified'});assert.deepEqual(got.consumption,{state:'unverified'});
 });
 
 test('A/B/reopen A: exact original marked identities, returning session, only retained reads',async()=>{
@@ -87,7 +124,7 @@ test('refuse mismatched operation, mark, attempt, scope, tenant, actor, result a
 });
 
 test('legacy receipt with null attempt is NOT immutable attempt evidence',async()=>{
-  const r=one();r.receipt.job_attempt_id=null;
+  const r=one();r.receipt.job_attempt_id=null;removeTerminalLink(r);
   const got=await read(r);
   assert.equal(got.extractionOutcome,'capability_succeeded');
   assert.equal(got.result.content,'Cedar Caf\u00e9');
@@ -109,6 +146,7 @@ test('wrong or absent native Rail evidence is never exposed or inferred',async()
 
 test('completed but unrecorded retains exact result without receipt or measured consumption',async()=>{
   const r=one();r.pending.extraction_outcome='capability_completed_unrecorded';r.receipt=null;
+  r.terminal_outcome.outcome='capability_completed_unrecorded';removeTerminalLink(r);
   const got=await read(r);
   assert.equal(got.status,'succeeded');assert.equal(got.result.content,'Cedar Caf\u00e9');
   assert.equal(got.extractionOutcome,'capability_completed_unrecorded');
