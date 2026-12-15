@@ -91,3 +91,28 @@ test("closing and expiry remove service and history deterministically", async ()
   assert.deepEqual(await f.units.cleanup(), [closed.id, open.id].sort());
   assert.deepEqual(await f.units.list(), []);
 });
+
+test("two customers on the same repository complete isolated preview journeys", async () => {
+  const f = setup();
+  const second = { ...scope, project: "shop" };
+  const other = "00000000-0000-4000-8000-000000000004";
+  const first = await f.units.open({ scope, repositoryId: "1474828190", pullNumber: 7, commit: commit("a"),
+    grants: [f.grant(publisher)], expiresAt: "2026-12-01T05:00:00Z" });
+  const foreign = await f.units.open({ scope: second, repositoryId: "1474828190", pullNumber: 7, commit: commit("b"),
+    grants: [f.grant(other)], expiresAt: "2026-12-01T05:00:00Z" });
+  assert.notEqual(first.id, foreign.id);
+  assert.equal((await f.units.open({ scope, repositoryId: "1474828190", pullNumber: 7, commit: commit("c"),
+    grants: [f.grant(publisher)], expiresAt: "2026-12-01T05:00:00Z" })).commit, commit("c"));
+  const shared = await f.units.share(first.id, { ...f.grant(reviewer), expiresAt: "2026-12-01T04:00:00Z" }, scope);
+  assert.deepEqual(shared.grants.map(grant => grant.account), [publisher, reviewer].sort());
+  const read = { actor: reviewer, scope, kind: "account", action: "metadata", registeredApplications: f.applications };
+  assert.equal((await f.units.execute(first.id, read))?.status, 200);
+  assert.equal(await f.units.execute(first.id, { ...read, scope: second }), null);
+  await f.units.revoke(first.id, reviewer, scope);
+  assert.notEqual((await f.units.execute(first.id, read))?.status, 200);
+  await f.units.close(first.id, scope);
+  assert.equal((await f.units.status(foreign.id, second)).revokedAt, null);
+  f.advance("2026-12-01T05:00:00Z");
+  assert.ok((await f.units.cleanup()).includes(foreign.id));
+  assert.deepEqual(await f.units.list(), []);
+});
