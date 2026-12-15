@@ -200,6 +200,18 @@ credentials?.addEventListener("submit", event => {
       }
       throw error;
     }
+    if (submitted === "/sign-in") {
+      try {
+        const account = await request("/account");
+        const expectedEmail = typeof values.email === "string" ? values.email.trim().toLowerCase() : "";
+        if (!expectedEmail || typeof account?.email !== "string" ||
+            account.email.trim().toLowerCase() !== expectedEmail) {
+          throw new Error("Unexpected account identity");
+        }
+      } catch {
+        throw new Error("PAIGE Cloud could not confirm your session. Try signing in again.");
+      }
+    }
     if (submitted === "/sign-in" || submitted === "/reset-password") sessionUpdates?.postMessage("changed");
     if (!isCurrent()) return;
     switch (submitted) {
@@ -353,7 +365,7 @@ const commercialFamilies = new Map([
   ["service-operations", ["Operations", "Reliability, recovery and cost evidence.", ["observability", "recovery", "backups", "usage"]]]
 ]);
 const commercialDestinations = new Map(missionCatalog.flat().map(row => [row[0], row]));
-const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "backups"]);
+const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "secrets", "backups", "usage"]);
 let commercial;
 let commercialAccount;
 
@@ -609,7 +621,9 @@ function addRenewableAgentControls(section, scope) {
       id.append(commandElement("code", "", connection.id));
       const state = commandElement("span", "",
         !page.approvalsAvailable && connection.state === "eligible" ? "Renewal paused" : states[connection.state]);
-      row.append(id, state);
+      const accepted = commandElement("span");
+      accepted.append("Accepted ", workbenchCheckTime(connection.acceptedAt));
+      row.append(id, state, accepted);
       if (connection.state !== "revoked") {
         const revoke = commandElement("button", "plain-button", "Revoke");
         revoke.type = "button";
@@ -797,14 +811,22 @@ function addEngineeringGrantControls(section, scope) {
       const detail = commandElement("div");
       if (grant.revokedAt !== null) detail.append("Revoked ", workbenchCheckTime(grant.revokedAt));
       else detail.append(unexpired ? "Expires " : "Expired ", workbenchCheckTime(grant.expiresAt));
-      row.append(identity, detail);
+      const issued = commandElement("div");
+      issued.append("Issued ", workbenchCheckTime(grant.issuedAt));
+      row.append(identity, issued, detail);
       if (grant.revokedAt === null && unexpired) {
         const revoke = button("Revoke");
         revoke.setAttribute("aria-label", "Revoke grant " + grant.id);
         revoke.addEventListener("click", () => changeAccess(async () => {
           await requestJson(grantsPath + "/" + grant.id, "DELETE");
-          if (current()) status.textContent = "Agent access revoked.";
-        }, "Could not confirm revocation. Refresh access to check this grant."));
+          if (!current()) return;
+          if (shownGrant === grant.id) forgetCredential();
+          const grants = await readGrants();
+          if (!current()) return;
+          status.textContent = grants?.some(record => record.id === grant.id && record.revokedAt !== null)
+            ? "Agent access revoked."
+            : "The revocation record could not be confirmed. Refresh access before retrying.";
+        }, "Could not confirm revocation. Refresh access to check this grant.", false));
         row.append(revoke);
       }
       list.append(row);
@@ -816,7 +838,8 @@ function addEngineeringGrantControls(section, scope) {
     const result = await requestJson(grantsPath, "GET");
     if (!current()) return;
     const grants = result?.agents;
-    if (!Array.isArray(grants) || grants.length > 32 || grants.some(grant => !validEngineeringGrant(grant) ||
+    if (typeof result?.canIssue !== "boolean" || !Array.isArray(grants) || grants.length > 32 ||
+        grants.some(grant => !validEngineeringGrant(grant) ||
         (grant.revokedAt !== null && (typeof grant.revokedAt !== "string" || !Number.isFinite(Date.parse(grant.revokedAt)))))) {
       throw new Error("Unexpected Engineering Agent grant records");
     }
@@ -824,14 +847,14 @@ function addEngineeringGrantControls(section, scope) {
     if (shownGrant && !grants.some(grant => grant.id === shownGrant && grant.revokedAt === null)) forgetCredential();
     const pending = pendingEngineeringGrants.get(grantsPath);
     const recorded = grants.find(grant => grant.id === pending);
-    const canIssue = result.canIssue !== false;
+    const canIssue = result.canIssue;
     ready = canIssue;
     issue.hidden = !canIssue;
     refresh.textContent = "Refresh access";
     if (!canIssue) {
       pendingEngineeringGrants.delete(grantsPath);
       if (status.textContent === "Checking Agent access…") status.textContent = "New Agent connections require qualified admission.";
-      return;
+      return grants;
     }
     if (pending && !recorded) {
       status.textContent = "The previous request is unconfirmed. Connect to retry the same request.";
@@ -841,9 +864,10 @@ function addEngineeringGrantControls(section, scope) {
     } else if (recorded) {
       pendingEngineeringGrants.delete(grantsPath);
     }
+    return grants;
   }
 
-  async function changeAccess(action, retry) {
+  async function changeAccess(action, retry, refreshAfter = true) {
     if (busy || !current()) return;
     busy = true;
     section.setAttribute("aria-busy", "true");
@@ -853,7 +877,7 @@ function addEngineeringGrantControls(section, scope) {
     try {
       await action();
       completed = true;
-      if (current()) await readGrants();
+      if (current() && refreshAfter) await readGrants();
       if (current() && status.textContent === "Checking Agent access…") status.textContent = "Agent access is up to date.";
     } catch (error) {
       if (!current()) return;
@@ -945,6 +969,33 @@ function addAutomationServiceCheck(item, serviceId, scope) {
   });
 }
 
+function addScopedSecurityServiceCheck(item, serviceId, scope) {
+  addScopedWorkbenchCheck(item, scope, {
+    label: "Check environment availability", path: "/services",
+    schema: "paige.cloud.environment-service-catalog.v1",
+    waiting: "Checking this environment…",
+    signIn: "Sign in again to check availability.",
+    retry: "Could not check availability. Try again.",
+    render(status, catalog) {
+      if (catalog?.catalogVersion !== 1 || !validCatalogServices(catalog.services)) {
+        throw new Error("Unexpected service catalog");
+      }
+      const service = catalog.services.find(entry => entry.id === serviceId);
+      if (service && service.family !== "security-governance") {
+        throw new Error("Unexpected service family");
+      }
+      if (!service) {
+        status.textContent = "This service is absent from the environment catalog.";
+        return;
+      }
+      status.textContent = service.entitlement.state === "unknown" &&
+        service.operationalAvailability.state === "unverified"
+        ? "The service is listed. Access and availability are unverified."
+        : "Open Developer Platform to inspect the current service status.";
+    }
+  });
+}
+
 function addPrivatePreviewCheck(item, scope) {
   addScopedWorkbenchCheck(item, scope, {
     label: "Check serving Preview", path: "/private-preview/check", schema: "paige.cloud.service-observation.v1",
@@ -992,6 +1043,9 @@ function showCommercialFamily(panel, heading, message, family, organization, pro
       if (recordId) addScopedServiceRecordCheck(item, recordId, scope);
       if (key === "events" || key === "execution") {
         addAutomationServiceCheck(item, key === "events" ? "cloud.event-job" : "cloud.agent-execution", scope);
+      }
+      if (key === "secrets" || key === "security") {
+        addScopedSecurityServiceCheck(item, key === "secrets" ? "cloud.credentials" : "cloud.access-governance", scope);
       }
       if (key === "deployments" && scope.environment === "preview" &&
           selection.application.privatePreviewActions?.includes("content")) addPrivatePreviewCheck(item, scope);
@@ -1066,7 +1120,7 @@ const serviceWorkbenches = {
   },
   usage: {
     title: "Usage and allocation", evidence: ["Metered usage", "Metering and attributable charges are unavailable in this scope."],
-    controls: ["Budget and forecast", "Budgets and forecasts require current usage and charge records."],
+    controls: ["Financial records", "Provider expenses and customer charges are unavailable in this view."],
     destination: ["infrastructure", "Open infrastructure"]
   },
   security: {
@@ -1504,7 +1558,7 @@ function readCompanyRoute(hash) {
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
-const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "backups", "overview", ...commercialFamilies.keys()];
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "secrets", "backups", "usage", "overview", ...commercialFamilies.keys()];
 
 function companyReturn(hash, allowDeveloper = false) {
   const scope = typeof hash === "string" && readCompanyRoute(hash);
@@ -1532,10 +1586,10 @@ function projectWorkspaceRoute() {
     ? ["applications", "environments", "repositories", "deployments", "infrastructure"]
     : ["repositories", "deployments", "infrastructure"];
   if (configurationWorkbenchReady) scopedSections.push("configuration");
-  if (serviceWorkbenchReady) scopedSections.push("observability", "security");
+  if (serviceWorkbenchReady) scopedSections.push("observability", "security", "secrets");
   if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
-  if (commercialReady) scopedSections.push("overview", "backups", ...commercialFamilies.keys());
-  if (section === "backups" && registeredTarget &&
+  if (commercialReady) scopedSections.push("overview", "backups", "usage", ...commercialFamilies.keys());
+  if (["secrets", "backups", "usage"].includes(section) && registeredTarget &&
       (!registeredTarget.has("application") || !registeredTarget.has("environment"))) return null;
   if (!recognized || (registeredTarget && (!scopedSections.includes(section) ||
       (commercialReady && !companyReturn(location.hash, true))))) return null;
@@ -3540,7 +3594,7 @@ function showServiceView(route, organization, project, selection) {
     scope.append(commandElement("dt", "", project ? "Company workspace" : "Organization"),
       commandElement("dd", "", project?.name ?? organization.name),
       commandElement("dt", "", "Your access"), commandElement("dd", "", project?.role ?? organization.role));
-    if ((companySecurity || route === "backups") && selection?.environment) {
+    if ((companySecurity || route === "secrets" || route === "backups" || route === "usage") && selection?.environment) {
       scope.append(commandElement("dt", "", "Environment"),
         commandElement("dd", "", `${selection.application.name} / ${selection.environment}`));
     }
@@ -3551,6 +3605,12 @@ function showServiceView(route, organization, project, selection) {
     const section = commandElement("section", "access-workbench-panel");
     section.append(commandElement("h3", "", title), commandElement("p", "", detail));
     grid.append(section);
+  }
+  if (organization && project && selection?.environment && (route === "secrets" || companySecurity)) {
+    addScopedSecurityServiceCheck(grid.firstElementChild,
+      route === "secrets" ? "cloud.credentials" : "cloud.access-governance",
+      { organization: organization.id, project: project.id,
+        application: selection.application.id, environment: selection.environment });
   }
   if (companySecurity && project.role === "owner") {
     const grants = commandElement("section", "access-workbench-panel agent-grants");
@@ -3570,10 +3630,16 @@ function showServiceView(route, organization, project, selection) {
   const [destination, text] = companySecurity ? ["organization", "Open organization access"] : design.destination;
   const link = commandElement("a", "mission-link service-next", text);
   const companyRoute = companySectionForRoute(destination);
-  link.href = project && companyRoute
-    ? scopeNavigationHref(destination, { organization: organization.id, project: project.id, section: route })
-    : `#${destination}`;
+  const registeredTarget = route === "usage" && selection?.environment
+    ? new URLSearchParams({ application: selection.application.id, environment: selection.environment }) : null;
+  const linkScope = project && { organization: organization.id, project: project.id, section: route, registeredTarget };
+  link.href = linkScope && companyRoute ? scopeNavigationHref(destination, linkScope) : `#${destination}`;
   grid.lastElementChild.append(link);
+  if (linkScope && registeredTarget) {
+    const observability = commandElement("a", "mission-link service-next", "Open observability");
+    observability.href = scopeNavigationHref("observability", linkScope);
+    grid.lastElementChild.append(observability);
+  }
   body.append(grid);
   message.after(body);
 }
@@ -5022,17 +5088,26 @@ function observabilityWorkbenchItem(records, applicationsPath, scope, revision) 
     </div>
     <div class="access-workbench-grid">
       <section class="access-workbench-panel"><h3>Workload signals</h3><p role="status"></p><div data-live-signal-check></div></section>
-      <section class="access-workbench-panel"><h3>Telemetry coverage</h3><p>Time-series metrics, logs and traces are unavailable in this workspace.</p></section>
+      <section class="access-workbench-panel"><h3>Telemetry coverage</h3><p>Time-series metrics, logs, traces and alert history are unavailable in this workspace.</p></section>
     </div>`;
   const [application, environment] = item.querySelectorAll("select");
   const status = item.querySelector("[role=status]");
   const checks = item.querySelector("[data-live-signal-check]");
+  const usage = commandElement("a", "mission-link", "Usage & costs for this environment");
+  usage.hidden = true;
+  checks.after(usage);
   const update = () => {
     checks.replaceChildren();
     const app = records.find(record => record.id === application.value);
     const target = environment.value;
     observabilityTarget = app?.environments.includes(target)
       ? { project: scope.project, application: app.id, environment: target } : undefined;
+    usage.hidden = !commercialReady || !observabilityTarget;
+    usage.removeAttribute("href");
+    if (!usage.hidden) {
+      const selection = new URLSearchParams({ application: app.id, environment: target });
+      usage.href = `${projectWorkspaceHash(scope.organization, scope.project, "usage")}?${selection}`;
+    }
     clearObservedAttention();
     if (commandReady) filterCommandActivity();
     if (!app?.environments.includes(target)) {
@@ -6677,7 +6752,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         settleCommercialRestore(true);
       }
       if (commercialReady && (commercialFamilies.has(focused.section) ||
-          (serviceWorkbenchReady && ["security", "backups"].includes(focused.section)))) {
+          (serviceWorkbenchReady && ["security", "secrets", "backups", "usage"].includes(focused.section)))) {
         let selection;
         if (focused.registeredTarget) {
           const apps = await readRegistryList(path + "/" + encodeURIComponent(project.id) + "/applications");
@@ -6890,6 +6965,19 @@ async function showProfile() {
   status.textContent = "Checking your account…";
   const account = await readAccount();
   if (!account) return;
+  const refreshProfile = () => {
+    profile.hidden = true;
+    find("[data-profile-email]").textContent = "";
+    profile.elements.displayName.value = "";
+    find(".account-profile-grid")?.setAttribute("hidden", "");
+    location.reload();
+  };
+  sessionUpdates?.addEventListener("message", event => {
+    if (event.data === "changed") refreshProfile();
+  });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) refreshProfile();
+  });
   find("[data-profile-email]").textContent = account.email;
   profile.elements.displayName.value = account.displayName ?? "";
   if (getComputedStyle(document.body).getPropertyValue("--account-sessions-workbench").trim() === "1") {
@@ -6938,10 +7026,19 @@ profile?.addEventListener("submit", event => {
 for (const button of document.querySelectorAll("[data-sign-out]")) {
   button.addEventListener("click", () => run(button, async () => {
     await request("/sign-out", "POST");
-    clearDeliveryRecovery();
-    clearWorkspace();
-    sessionUpdates?.postMessage("changed");
-    location.replace("/sign-in");
+    try {
+      await request("/account");
+    } catch (error) {
+      if (error.status !== 401 || error.code !== "sign_in_required") {
+        throw new Error("PAIGE Cloud could not confirm that you signed out. Try again.");
+      }
+      clearDeliveryRecovery();
+      clearWorkspace();
+      sessionUpdates?.postMessage("changed");
+      location.replace("/sign-in");
+      return;
+    }
+    throw new Error("Your session is still active. Try signing out again.");
   }));
 }
 
