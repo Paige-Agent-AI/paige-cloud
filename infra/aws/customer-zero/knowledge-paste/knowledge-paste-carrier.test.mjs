@@ -28,6 +28,7 @@ test('exact source package and bounded original ports', async t=>{
     const manifest=await packageKnowledgePaste(inputDir,dest);
     assert.equal(manifest.revision,revision);
     for(const [name,digest] of Object.entries(manifest.output)) assert.equal(createHash('sha256').update(await readFile(join(dest,name))).digest('hex'),digest);
+    assert.equal(typeof (await import(pathToFileURL(join(dest,'knowledge-paste-history.mjs')))).readSavedPasteResult,'function');
     const {submitPasteOnly,runAdmittedPasteOnly}=await import(pathToFileURL(join(dest,'knowledge-paste-carrier.mjs')));
     await t.test('refuse altered canonical intake source before writing any package code',async()=>{
       const wrong=join(root,'wrong'); await mkdir(wrong);
