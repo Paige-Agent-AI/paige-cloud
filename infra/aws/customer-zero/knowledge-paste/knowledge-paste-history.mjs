@@ -10,6 +10,7 @@ const record = x => x !== null && typeof x === 'object' && !Array.isArray(x);
 const positive = x => Number.isSafeInteger(x) && x > 0;
 const version = x => typeof x === 'string' && /^[1-9][0-9]{0,18}$/.test(x) && BigInt(x) <= 9223372036854775807n;
 const bounded = (x, max) => typeof x === 'string' && x.length > 0 && x.length <= max && !x.includes('\0');
+const sha256 = x => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x);
 const states = new Set(['claimed','succeeded','failed','blocked','cancelled','expired','outcome_unknown']);
 const scopeKeys = ['organization','project','application','environment'];
 const bindingKeys = ['operationId','workId','actorId','tenantId','documentId','workVersion','attempt','revision','sourceKind'];
@@ -45,8 +46,11 @@ function exactReceipt(row,b) {
  * selection, not a public request or a value derived from a latest Work row.
  * The supplied jointRead must be implemented by the original custodians; it
  * must perform one authorized, read-only disclosure of binding, original
- * read_tenant_knowledge_pending projection and exact unique Rail receipt (or
- * null), refusing stale/mismatched marks, grants, results and ambiguous rows.
+ * read_tenant_knowledge_pending projection, the original Work terminal_outcome
+ * completion fields, and exact unique Rail receipt (or null), refusing stale/
+ * mismatched marks, grants, results and ambiguous rows. The terminal outcome
+ * is from the same native Work as the retained result, not a reconstructed
+ * receipt from a Rail lookup. Never return the raw terminal object to callers.
  * No fallback to independent RPCs, no execution, no retries or usage writes.
  */
 export async function readSavedPasteResult(expectedBinding, jointRead, isCurrent) {
@@ -86,12 +90,34 @@ export async function readSavedPasteResult(expectedBinding, jointRead, isCurrent
     const recorded = p.extraction_outcome === 'capability_succeeded';
     const candidateReceipt = recorded && exactReceipt(response.receipt,expected) ? response.receipt : null;
     const digest = candidateReceipt?.detail.result_sha256;
+    const resultDigest = createHash('sha256').update(review.extracted_content,'utf8').digest('hex');
     // Bind the receipt to the exact retained UTF-8 result, including when a
     // damaged projection claims the original document revision.
-    if (digest != null && digest !== createHash('sha256').update(review.extracted_content,'utf8').digest('hex')) {
+    if (digest != null && (!sha256(digest) || digest !== resultDigest)) {
       return unavailable();
     }
-    const receipt = !recorded ? {state:'unrecorded'} : candidateReceipt && digest != null
+    // Work successor 6751fd26 attaches receipt_id, receipt_attempt and
+    // result_sha256 only after the original append-only Rail row is read back.
+    // A matching Rail row, even with a digest, is not by itself proof that
+    // the Work terminal transition recorded that row. Missing legacy linkage
+    // stays unverified; contradictory supplied linkage is refused.
+    const terminal = response.terminal_outcome;
+    let terminalLinked = false;
+    if (terminal != null) {
+      if (!record(terminal) || terminal.verified_readback !== true ||
+          terminal.work_id !== expected.workId || terminal.document_id !== expected.documentId ||
+          terminal.revision !== expected.revision || terminal.phase !== 'awaiting_review' ||
+          terminal.outcome !== p.extraction_outcome) return unavailable();
+      const linked = ['receipt_id','receipt_attempt','result_sha256'].some(k=>Object.hasOwn(terminal,k));
+      if (linked) {
+        if (!recorded || !uuid(terminal.receipt_id) || terminal.receipt_attempt !== expected.attempt ||
+            !sha256(terminal.result_sha256) || terminal.result_sha256 !== resultDigest) return unavailable();
+        if (candidateReceipt && (candidateReceipt.id !== terminal.receipt_id ||
+            (digest != null && digest !== terminal.result_sha256))) return unavailable();
+        terminalLinked = candidateReceipt !== null && digest != null;
+      }
+    }
+    const receipt = !recorded ? {state:'unrecorded'} : terminalLinked
       ? {state:'verified',receiptId:candidateReceipt.id} : {state:'unverified'};
     return {...base,extractionOutcome:p.extraction_outcome,
       result:{documentId:expected.documentId,revision:expected.revision,title:p.title,content:review.extracted_content},
