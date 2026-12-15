@@ -39,11 +39,18 @@ export async function runAdmittedPasteOnly(binding, originalWorkerRpc) {
   }
   const target = Object.freeze({ ...binding });
   const verbs = new Set(['start_knowledge_extraction','complete_knowledge_extraction','settle_knowledge_extraction_failure']);
+  let startInvoked = false;
   const port = { async rpc(name, args) {
     if (!verbs.has(name) || args._work_id !== target.workId ||
         (name !== 'start_knowledge_extraction' && args._attempt !== target.attempt) ||
         (name === 'complete_knowledge_extraction' && (args._revision !== target.revision || '_evidence' in args))) {
       throw new Error('original_paste_operation_mismatch');
+    }
+    if (name === 'start_knowledge_extraction') {
+      if (startInvoked) throw new Error('original_paste_dispatch_unverified');
+      // The native start may commit its dispatch marker before the response
+      // arrives. From this boundary onward an exception cannot prove failure.
+      startInvoked = true;
     }
     const response = await originalWorkerRpc.rpc(name, args);
     if (response?.error) return response;
@@ -51,7 +58,8 @@ export async function runAdmittedPasteOnly(binding, originalWorkerRpc) {
     if (name === 'start_knowledge_extraction' && (w?.work_id !== target.workId ||
         (w.status !== 'blocked' && (w.status !== 'claimed' || w.source !== null ||
         w.actor_id !== target.actorId || w.tenant_id !== target.tenantId ||
-        w.document_id !== target.documentId || w.attempt !== target.attempt || w.revision !== target.revision)))) {
+        w.document_id !== target.documentId || w.attempt !== target.attempt || w.revision !== target.revision ||
+        typeof w.server_key !== 'string' || !w.server_key.trim())))) {
       // A bad acknowledgement is not a second dispatch right. The original
       // Work observer must reconcile it; do not pass data into extraction.
       throw new Error('original_paste_dispatch_unverified');
@@ -61,7 +69,17 @@ export async function runAdmittedPasteOnly(binding, originalWorkerRpc) {
         w.document_id !== target.documentId || !positive(w.revision) || w.revision !== target.revision + 1)) throw new Error('original_paste_completion_unverified');
     return response;
   } };
-  const result = await runKnowledgeExtraction(port, target.workId, denyFile);
+  let result;
+  try {
+    result = await runKnowledgeExtraction(port, target.workId, denyFile);
+  } catch (error) {
+    if (!startInvoked) throw error;
+    // No verified start/settlement response: do not retry, claim a failure,
+    // or manufacture a settlement from the possibly dispatched attempt.
+    // Original Work must reconcile this exact admitted binding before any
+    // recovery. Do not expose the raw transport/native exception.
+    return { ok:false, status:'outcome_unknown', work_id:target.workId };
+  }
   // Never expose raw input, native server keys, arbitrary response fields,
   // or an invented immutable receipt/usage. Read those through original ports.
   if (result.ok === true) return { ok:true, status:'succeeded', work_id:target.workId,
