@@ -59,6 +59,14 @@ test('exact source package and bounded original ports', async t=>{
       await assert.rejects(submitPasteOnly(request,caller,{async rpc(){n++;throw new Error('lost response')}},tenant),e=>e.intentId===intent);
       assert.equal(n,1);
     });
+    await t.test('same-intent native replay can omit revision and is not a new dispatch grant',async()=>{
+      let seen=0;
+      const replay={work_id:work,document_id:doc,status:'outcome_unknown',replayed:true};
+      const result=await submitPasteOnly(request,caller,{async rpc(name,args){
+        seen++; assert.equal(name,'submit_knowledge_extraction'); assert.equal(args._intent,intent); return ok(replay);
+      }},tenant);
+      assert.deepEqual(result,replay); assert.equal(seen,1);
+    });
     function worker({startReply=start,completeReply=complete,throwComplete=false}={}) {
       const seen=[];
       return {seen,async rpc(name,args){seen.push([name,args]);
@@ -78,8 +86,23 @@ test('exact source package and bounded original ports', async t=>{
       let w=worker(); await assert.rejects(runAdmittedPasteOnly({...binding,sourceKind:'file'},w)); assert.equal(w.seen.length,0);
       for(const changed of [{source:{object_name:'different.txt'}},{attempt:2},{actor_id:id(9)},{tenant_id:id(9)},{document_id:id(9)},{work_id:id(9)},{revision:2}]) {
         w=worker({startReply:{...start,...changed}});
-        await assert.rejects(runAdmittedPasteOnly(binding,w),/original_paste_dispatch_unverified/);
+        assert.deepEqual(await runAdmittedPasteOnly(binding,w),{ok:false,status:'outcome_unknown',work_id:work});
         assert.equal(w.seen.length,1);
+      }
+    });
+    await t.test('lost, erroneous and incomplete start acknowledgements reconcile the same Work without settlement or retry',async()=>{
+      for(const reply of [
+        ()=>{throw new Error('lost start acknowledgement with private detail')},
+        ()=>({error:{message:'native response could not be reconciled'},data:null}),
+        ()=>undefined,
+        ()=>ok(null),
+        ()=>ok({...start,server_key:undefined}),
+        ()=>ok({...start,server_key:' '})
+      ]) {
+        const seen=[];
+        const uncertain=await runAdmittedPasteOnly(binding,{async rpc(name,args){seen.push([name,args]);return reply()}});
+        assert.deepEqual(uncertain,{ok:false,status:'outcome_unknown',work_id:work});
+        assert.deepEqual(seen,[['start_knowledge_extraction',{_work_id:work}]]);
       }
     });
     await t.test('blocked and recorded/unrecorded are distinct',async()=>{
