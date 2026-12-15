@@ -83,7 +83,7 @@ BEGIN
       (t.organization_id,t.project_id,t.application_id,t.environment_id)
     WHERE (p.evidence_installation_id,b.repository_id,b.ref,p.workflow_id)=(_installation,_repository,_ref,_workflow)
       AND b.environment_id='production' AND b.delivery_method='paige-github-app.v1' AND b.revoked_at IS NULL
-      AND lower(app.source_repository)=lower(b.repository) AND i.recorded_at<=b.recorded_at
+      AND lower(t.production_repository)=lower(b.repository) AND i.recorded_at<=b.recorded_at
       AND m.revoked_at IS NULL AND g.role='owner' AND p.revoked_at IS NULL AND a.closed_at IS NULL
       AND least(p.valid_until,a.funded_until)>clock_timestamp()
     FOR SHARE OF p,b,t,app,i,m,g,a;
