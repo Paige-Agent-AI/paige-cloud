@@ -4,6 +4,7 @@ import test from "node:test";
 import { verifyRecoveryTarget } from "./recovery-readback.mjs";
 
 const now = Date.parse("2026-11-27T15:30:04Z");
+const bucket = "paige-cloud-customer-zero-artifacts-example";
 const runtimeRead = {
   schema: "paige.cloud.workload.inspect.v1", state: "healthy", observedAt: "2026-11-27T15:30:02Z",
   scope: { organization: "org-a", project: "test", application: "probe", environment: "development" },
@@ -15,14 +16,15 @@ const fixture = {
     functionArn: "arn:aws:lambda:us-east-2:123456789012:function:private-test",
     alias: "live",
     scope: { organization: "org-a", project: "test", application: "probe", environment: "development" },
-    version: "1", commit: "a".repeat(40), codeSha256: "A".repeat(43) + "="
+    version: "1", commit: "a".repeat(40), codeSha256: "A".repeat(43) + "=",
+    storage: { bucket, dataVersion: runtimeRead.objectVersion }
   },
   startedAt: "2026-11-27T15:30:00Z",
   invocation: { StatusCode: 200, ExecutedVersion: "1", Payload: JSON.stringify(runtimeRead) },
   configuration: {
     FunctionArn: "arn:aws:lambda:us-east-2:123456789012:function:private-test:1", Version: "1",
     State: "Active", CodeSha256: "A".repeat(43) + "=",
-    Environment: { Variables: { CLOUD_WORKLOAD_VERSION: runtimeRead.objectVersion } }
+    Environment: { Variables: { CLOUD_WORKLOAD_BUCKET: bucket, CLOUD_WORKLOAD_VERSION: runtimeRead.objectVersion } }
   },
   aliasBefore: {
     AliasArn: "arn:aws:lambda:us-east-2:123456789012:function:private-test:live", FunctionVersion: "1",
@@ -81,6 +83,34 @@ test("holds a healthy response that consumed a different version of the backing 
   }) };
   assert.deepEqual(verifyRecoveryTarget({ ...fixture, invocation }, now),
     { state: "unverified", reason: "runtime_observation_mismatch" });
+});
+
+test("holds an agreed but unapproved backing object version and a different bucket", () => {
+  const differentVersion = "different-private-version";
+  const invocation = { ...fixture.invocation, Payload: JSON.stringify({
+    ...runtimeRead, objectVersion: differentVersion
+  }) };
+  for (const [changedInvocation, Variables] of [
+    [invocation, { CLOUD_WORKLOAD_BUCKET: bucket, CLOUD_WORKLOAD_VERSION: differentVersion }],
+    [fixture.invocation, {
+      CLOUD_WORKLOAD_BUCKET: "paige-cloud-customer-zero-artifacts-other",
+      CLOUD_WORKLOAD_VERSION: runtimeRead.objectVersion
+    }]
+  ]) {
+    assert.deepEqual(verifyRecoveryTarget({
+      ...fixture, invocation: changedInvocation,
+      configuration: { ...fixture.configuration, Environment: { Variables } }
+    }, now), { state: "unverified", reason: "immutable_dependency_unverified" });
+  }
+});
+
+test("requires valid independently supplied storage pins in the approved target", () => {
+  for (const storage of [undefined, { bucket, dataVersion: "null" },
+    { bucket: "unregistered-bucket", dataVersion: runtimeRead.objectVersion }]) {
+    assert.deepEqual(verifyRecoveryTarget({
+      ...fixture, expected: { ...fixture.expected, storage }
+    }, now), { state: "unverified", reason: "invalid_target" });
+  }
 });
 
 test("holds stale, unhealthy, foreign and unverified observations without a retry signal", () => {
