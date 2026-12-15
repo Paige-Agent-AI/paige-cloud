@@ -1,0 +1,83 @@
+{
+  "schema": "paige.cloud.public-connections.v1",
+  "name": "PAIGE Cloud connections",
+  "url": "https://paigecloud.tech/connections.json",
+  "documentationUrl": "https://paigecloud.tech/#integrations",
+  "connections": [
+    {
+      "id": "console",
+      "name": "Console",
+      "availability": "available",
+      "description": "Set up your workspace and see what each environment can use.",
+      "gettingStarted": "Create an account or sign in. Choose an organization, project, application and environment.",
+      "documentationUrl": "https://paigecloud.tech/#connection-console",
+      "startUrl": "https://paigecloud.tech/sign-in?from=integrations"
+    },
+    {
+      "id": "rest-api",
+      "name": "REST API",
+      "availability": "available",
+      "description": "Find versioned HTTP operations and the access each one requires.",
+      "gettingStarted": "Sign in and open Developer Platform for your environment to view the API reference.",
+      "documentationUrl": "https://paigecloud.tech/#connection-rest-api",
+      "startUrl": "https://paigecloud.tech/sign-in?from=integrations"
+    },
+    {
+      "id": "github-ci",
+      "name": "GitHub and CI",
+      "availability": "limited",
+      "description": "View an existing GitHub repository binding. Self-service builds and deployments are in development.",
+      "gettingStarted": "Sign in, select an application and environment, and open Repository connections.",
+      "documentationUrl": "https://paigecloud.tech/#connection-github-ci",
+      "startUrl": "https://paigecloud.tech/sign-in?from=integrations"
+    },
+    {
+      "id": "mcp",
+      "name": "MCP",
+      "availability": "in-development",
+      "description": "Connect agents to scoped PAIGE Cloud tools using the Model Context Protocol.",
+      "gettingStarted": "Use Developer Platform to explore supported operations. Hosted MCP connection instructions are pending.",
+      "documentationUrl": "https://paigecloud.tech/#connection-mcp"
+    },
+    {
+      "id": "cli",
+      "name": "CLI",
+      "availability": "in-development",
+      "description": "Work with PAIGE Cloud from a terminal.",
+      "gettingStarted": "Use the Console or the API reference in Developer Platform while CLI setup is in development.",
+      "documentationUrl": "https://paigecloud.tech/#connection-cli"
+    },
+    {
+      "id": "sdk",
+      "name": "SDK",
+      "availability": "in-development",
+      "description": "Use client libraries to call PAIGE Cloud operations from your code.",
+      "gettingStarted": "Start with the versioned API reference in Developer Platform. Public SDK packages are pending.",
+      "documentationUrl": "https://paigecloud.tech/#connection-sdk"
+    },
+    {
+      "id": "webhooks",
+      "name": "Webhooks",
+      "availability": "in-development",
+      "description": "Connect event-driven workflows to PAIGE Cloud.",
+      "gettingStarted": "Customer webhook registration and event verification instructions are pending.",
+      "documentationUrl": "https://paigecloud.tech/#connection-webhooks"
+    },
+    {
+      "id": "conversation",
+      "name": "Conversation",
+      "availability": "in-development",
+      "description": "Ask for guidance and review scoped actions in conversation.",
+      "gettingStarted": "Open the Console for guidance. Running actions from a conversation is in development.",
+      "documentationUrl": "https://paigecloud.tech/#connection-conversation"
+    },
+    {
+      "id": "applications",
+      "name": "Applications",
+      "availability": "in-development",
+      "description": "Connect a running application to PAIGE Cloud services with its own identity.",
+      "gettingStarted": "Register the application and environment in the Console. Application service connections are in development.",
+      "documentationUrl": "https://paigecloud.tech/#connection-applications"
+    }
+  ]
+}

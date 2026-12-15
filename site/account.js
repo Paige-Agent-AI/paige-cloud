@@ -246,6 +246,9 @@ const organizationEditor = find("[data-rename-organization]");
 let organizations = [];
 let projectRevision = 0;
 let workspaceClosed = false;
+const pendingDeliveryByScope = new Map();
+const deliveryRecoveryStorageKey = "paige.cloud.delivery.pending.v1";
+let deliveryRecoveryAccount = null;
 const missionHeading = find("[data-mission-heading]");
 const missionViewsReady = missionHeading && getComputedStyle(workspace)
   .getPropertyValue("--mission-operating-views").trim() === "1";
@@ -332,7 +335,7 @@ const atlasDestination = find("[data-atlas-destination]");
 if (topologyReady) workspace.classList.add("mission-command-room", "intelligent-command");
 const missionCatalog = [
   [["overview", "Mission Control"], ["organization", "Organizations & members"], ["projects", "Projects & applications"], ["environments", "Environments"], ["workspaces", "Workspaces", "Engineering workspace leases are unavailable here. Use Projects & applications to manage registered Cloud resources."]],
-  [["repositories", "Repository connections"], ["deployments", "Deployments"], ["infrastructure", "Infrastructure / compute"], ["domains", "Domains & Edge", "Domain management is unavailable in this workspace."]],
+  [["repositories", "Repository connections"], ["deployments", "Deployments"], ["infrastructure", "Infrastructure / compute"], ["domains", "Domains & Edge", "Check a custom hostname and manage DNS for an application environment."]],
   [["databases", "Databases", "Application database management is unavailable in this workspace."], ["storage", "Object storage", "Application object storage is unavailable in this workspace."], ["functions", "APIs & functions", "Function management is unavailable in this workspace."], ["events", "Events, queues & jobs", "Event and job management is unavailable in this workspace."], ["configuration", "Configuration"], ["secrets", "Secrets & credentials", "Vault-backed credential management is unavailable in this workspace."]],
   [["execution", "Agent execution", "Agent execution is unavailable in this workspace."], ["observability", "Observability"], ["recovery", "Incidents & recovery", "Recovery controls are unavailable in this workspace. Use Deployments to review release evidence."], ["backups", "Backups & restore", "Application backup and restore is unavailable in this workspace."], ["usage", "Usage & costs", "Scoped resource and cost readback is unavailable in this workspace."]],
   [["developer", "Developer Platform"], ["security", "Security & access", "Organization access management is unavailable in this workspace. Use Account & sessions for your own sign-in settings."], ["account", "Account & sessions"]]
@@ -350,7 +353,7 @@ const commercialFamilies = new Map([
   ["service-operations", ["Operations", "Reliability, recovery and cost evidence.", ["observability", "recovery", "backups", "usage"]]]
 ]);
 const commercialDestinations = new Map(missionCatalog.flat().map(row => [row[0], row]));
-const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", "security"]);
+const commercialPairSections = new Set(["overview", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "backups"]);
 let commercial;
 let commercialAccount;
 
@@ -1475,7 +1478,7 @@ function readCompanyRoute(hash) {
     registeredTarget: query === undefined ? null : new URLSearchParams(query) };
 }
 
-const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "overview", ...commercialFamilies.keys()];
+const resourceTargetSections = ["applications", "environments", "repositories", "deployments", "infrastructure", "configuration", "observability", "security", "backups", "overview", ...commercialFamilies.keys()];
 
 function companyReturn(hash, allowDeveloper = false) {
   const scope = typeof hash === "string" && readCompanyRoute(hash);
@@ -1505,7 +1508,9 @@ function projectWorkspaceRoute() {
   if (configurationWorkbenchReady) scopedSections.push("configuration");
   if (serviceWorkbenchReady) scopedSections.push("observability", "security");
   if (serviceWorkbenchReady && developerReady) scopedSections.push("developer");
-  if (commercialReady) scopedSections.push("overview", ...commercialFamilies.keys());
+  if (commercialReady) scopedSections.push("overview", "backups", ...commercialFamilies.keys());
+  if (section === "backups" && registeredTarget &&
+      (!registeredTarget.has("application") || !registeredTarget.has("environment"))) return null;
   if (!recognized || (registeredTarget && (!scopedSections.includes(section) ||
       (commercialReady && !companyReturn(location.hash, true))))) return null;
   return scope;
@@ -3062,6 +3067,429 @@ missionObservationLink?.addEventListener("click", event => {
   pendingReleaseEvidence = attentionScope;
 });
 
+function mountDnsWorkbench(panel, message, organization, project) {
+  const heading = panel.querySelector("h2");
+  heading.textContent = "Connect a hostname";
+  message.textContent = organization ? "Choose an application environment, then check its public DNS." : "Select an organization to set up a hostname.";
+  if (!organization) return;
+
+  const body = commandElement("div", "service-workbench dns-workbench");
+  const scope = commandElement("div", "dns-scope");
+  scope.setAttribute("role", "group");
+  scope.setAttribute("aria-label", "Application environment");
+  const results = commandElement("div", "dns-results");
+  const status = commandElement("p", "dns-status");
+  status.setAttribute("role", "status");
+  body.append(scope);
+  message.after(body);
+  const root = `/organizations/${encodeURIComponent(organization.id)}/projects`;
+
+  function input(label, control) {
+    const wrapper = commandElement("label", "dns-label");
+    wrapper.append(commandElement("span", "", label), control);
+    return wrapper;
+  }
+
+  const projectInput = document.createElement("select");
+  const appInput = document.createElement("select");
+  const envInput = document.createElement("select");
+  for (const control of [projectInput, appInput, envInput]) control.required = true;
+  scope.append(input("Project", projectInput), input("Application", appInput), input("Environment", envInput));
+  const setup = commandElement("section", "dns-setup");
+  setup.hidden = true;
+  const setupHeading = commandElement("h3", "", "Public DNS");
+  const domainProvider = commandElement("form", "dns-provider-form");
+  const hostname = document.createElement("input");
+  hostname.required = true;
+  hostname.maxLength = 254;
+  hostname.inputMode = "url";
+  hostname.autocapitalize = "none";
+  hostname.spellcheck = false;
+  hostname.placeholder = "www.example.com";
+  const providerCheck = commandElement("button", "plain-button", "Check DNS");
+  providerCheck.type = "submit";
+  const providerStatus = commandElement("p", "dns-status");
+  providerStatus.setAttribute("role", "status");
+  const providerDetails = commandElement("div", "dns-provider-details");
+  providerStatus.id = "public-dns-status";
+  hostname.setAttribute("aria-describedby", providerStatus.id);
+  domainProvider.append(input("Custom hostname", hostname), providerCheck, providerStatus, providerDetails);
+  const tls = commandElement("div", "dns-https-next");
+  const tlsStatus = commandElement("p", "dns-status");
+  tlsStatus.setAttribute("role", "status");
+  const tlsDetails = commandElement("div", "dns-tls-details");
+  const checkHttps = commandElement("button", "mission-link", "Check HTTPS");
+  checkHttps.type = "button";
+  const deploymentLink = commandElement("a", "mission-link", "View deployments");
+  tls.append(commandElement("h3", "", "HTTPS and routing"), tlsStatus, tlsDetails, checkHttps, deploymentLink);
+  setup.append(setupHeading, domainProvider, tls);
+  const records = commandElement("section", "dns-managed-records");
+  records.hidden = true;
+  records.append(commandElement("h3", "", "Connected DNS records"), status, results);
+  scope.after(setup, records);
+
+  function options(control, label, items = [], preferred) {
+    control.replaceChildren(new Option(label, ""), ...items.map(item => new Option(item.name, item.id)));
+    control.disabled = !items.length;
+    if (items.some(item => item.id === preferred)) control.value = preferred;
+  }
+
+  options(projectInput, "Select a project");
+  options(appInput, "Select an application");
+  options(envInput, "Select an environment");
+  let applications = [];
+  let revision = 0;
+  let providerRevision = 0;
+  let currentProviderTarget = "";
+
+  function clearProvider() {
+    providerRevision++;
+    providerCheck.disabled = false;
+    providerStatus.textContent = "";
+    providerDetails.replaceChildren();
+  }
+
+  async function lookupProvider() {
+    if (!currentProviderTarget || !hostname.value || providerCheck.disabled) return;
+    const expected = ++providerRevision;
+    const requested = hostname.value;
+    const target = currentProviderTarget;
+    const current = () => body.isConnected && expected === providerRevision && target === currentProviderTarget;
+    providerDetails.replaceChildren();
+    providerStatus.textContent = "Checking name servers…";
+    providerCheck.disabled = true;
+    try {
+      const result = await requestJson(target + "/dns-provider", "POST", { hostname: requested });
+      if (!current()) return;
+      const selected = result?.scope;
+      if (selected?.organization !== organization.id || selected.project !== projectInput.value ||
+          selected.application !== appInput.value || selected.environment !== envInput.value ||
+          typeof result.zone !== "string" || !Array.isArray(result.nameservers) || !result.nameservers.length ||
+          result.nameservers.length > 16 || !result.nameservers.every(name => typeof name === "string" && /^[a-z0-9.-]{1,253}$/.test(name))) {
+        throw new Error("Unconfirmed DNS provider");
+      }
+      const namecheap = { basic: "BasicDNS", free: "FreeDNS", premium: "PremiumDNS", hosting: "hosting DNS" };
+      const profile = result.provider === "namecheap" && Object.hasOwn(namecheap, result.profile) ? namecheap[result.profile] : null;
+      providerStatus.textContent = profile ? `Namecheap ${profile} detected for ${result.zone}.`
+        : `DNS provider for ${result.zone} could not be identified.`;
+      const routing = result.routing;
+      const record = routing?.state === "cname" && typeof routing.target === "string" && /^[a-z0-9.-]{1,253}$/.test(routing.target)
+        ? `Public DNS points to ${routing.target}.`
+        : routing?.state === "address" ? "Public address records were found."
+          : routing?.state === "missing" ? "No public routing record was found." : "";
+      if (record) providerDetails.append(commandElement("p", "dns-routing-observation", record));
+      const names = commandElement("ul", "dns-provider-nameservers");
+      names.setAttribute("aria-label", "Detected name servers");
+      for (const server of result.nameservers) names.append(commandElement("li", "", server));
+      providerDetails.append(names);
+      if (profile) {
+        providerDetails.append(commandElement("p", "", result.profile === "hosting"
+          ? "Namecheap hosting DNS uses the cPanel Zone Editor."
+          : "Namecheap manages this zone in Advanced DNS."));
+      }
+    } catch (error) {
+      if (current()) {
+        providerStatus.textContent = {
+          invalid_domain_hostname: "Enter a hostname such as www.example.com.",
+          not_found: "Public DNS checks are unavailable for this environment."
+        }[error.code] ?? "DNS provider could not be verified. Try checking again.";
+      }
+    } finally {
+      if (current()) providerCheck.disabled = false;
+    }
+  }
+
+  hostname.addEventListener("input", clearProvider);
+  hostname.addEventListener("change", () => void lookupProvider());
+  domainProvider.addEventListener("submit", event => {
+    event.preventDefault();
+    void lookupProvider();
+  });
+
+  function report(error) {
+    const messages = {
+      dns_scope_unavailable: "No verified DNS zone is connected to this environment.",
+      not_found: "Connected DNS record management is unavailable for this environment.",
+      dns_read_only: "You don’t have permission to change records for this environment.",
+      invalid_dns_record: "Check the record name, value and TTL.",
+      dns_record_changed: "The record changed. Refresh the records before starting a new edit.",
+      dns_change_pending: "A previous change to this record is awaiting readback.",
+      dns_change_unconfirmed: "The provider did not confirm the change. Refresh to inspect the record. Changes to this record are blocked until it is reconciled.",
+      dns_read_unavailable: "DNS records are temporarily unavailable.",
+    };
+    status.textContent = messages[error?.code] ?? "DNS records are unavailable in this environment.";
+  }
+
+  function renderRecords(result, url, isCurrent) {
+    const titles = commandElement("div", "dns-zone-heading");
+    titles.append(commandElement("strong", "", result.zone));
+    const refresh = commandElement("button", "mission-link", "Refresh records");
+    refresh.type = "button";
+    refresh.addEventListener("click", loadRecords);
+    titles.append(refresh);
+    results.append(titles);
+    if (result.mode === "external") {
+      results.append(commandElement("p", "", "Manage these records at your current DNS provider."));
+      return;
+    }
+    if (Array.isArray(result.nameservers) && result.nameservers.length === 4 &&
+        result.nameservers.every(server => typeof server === "string" && /^[a-z0-9.-]{1,253}$/.test(server))) {
+      const details = commandElement("details", "registry-editor dns-nameservers");
+      const list = document.createElement("ul");
+      for (const server of result.nameservers) {
+        const item = document.createElement("li");
+        item.append(commandElement("code", "", server));
+        list.append(item);
+      }
+      details.append(commandElement("summary", "", "Assigned name servers"),
+        commandElement("p", "", "Check delegation at your DNS provider against these values."), list);
+      results.append(details);
+    }
+    if (!Array.isArray(result.records)) throw new Error("Invalid DNS inventory");
+
+    const table = commandElement("table", "dns-table");
+    const tableHead = document.createElement("thead").insertRow();
+    for (const label of ["Name", "Type", "Value", "TTL", "Actions"]) {
+      const th = commandElement("th", "", label);
+      th.scope = "col";
+      tableHead.append(th);
+    }
+    const rows = document.createElement("tbody");
+    table.prepend(tableHead.parentElement);
+    table.append(rows);
+    const tableRegion = commandElement("div", "dns-table-region");
+    tableRegion.append(table);
+    results.append(tableRegion);
+    if (!result.records.length) results.append(commandElement("p", "", "No DNS records yet."));
+
+    let submitting = false;
+    let needsRefresh = false;
+    const form = document.createElement("form");
+    form.className = "dns-form";
+    const name = document.createElement("input");
+    name.required = true;
+    name.placeholder = "www";
+    const type = document.createElement("select");
+    type.append(...["A", "AAAA", "CNAME", "TXT"].map(value => new Option(value, value)));
+    const values = document.createElement("textarea");
+    values.required = true;
+    values.rows = 2;
+    values.placeholder = "One value per line";
+    const ttl = document.createElement("input");
+    ttl.type = "number";
+    ttl.required = true;
+    ttl.min = "60";
+    ttl.max = "86400";
+    ttl.value = "300";
+    const save = commandElement("button", "mission-link", "Add record");
+    save.type = "submit";
+    const cancel = commandElement("button", "mission-link", "Cancel edit");
+    cancel.type = "button";
+    cancel.hidden = true;
+    let editing;
+
+    function clearEdit() {
+      editing = undefined;
+      form.reset();
+      name.disabled = false;
+      type.disabled = false;
+      ttl.value = "300";
+      save.textContent = "Add record";
+      cancel.hidden = true;
+    }
+
+    async function submit(change) {
+      if (submitting || needsRefresh || !isCurrent()) return;
+      submitting = true;
+      save.disabled = true;
+      status.textContent = "Submitting DNS change…";
+      try {
+        const receipt = await requestJson(url, "POST", change);
+        if (!isCurrent()) return;
+        if (receipt?.state !== "pending" || typeof receipt.changeId !== "string") throw new Error("Unknown DNS change state");
+        needsRefresh = true;
+        status.textContent = "Change submitted. Refresh to reload the records.";
+        clearEdit();
+      } catch (error) {
+        if (isCurrent()) {
+          needsRefresh = error?.status !== 400;
+          report(error);
+        }
+      } finally {
+        submitting = false;
+        if (isCurrent()) save.disabled = needsRefresh;
+      }
+    }
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      void submit({ action: editing ? "edit" : "add", name: name.value, type: type.value,
+        ...(editing && { expectedVersion: editing.version }), ttl: Number(ttl.value),
+        values: values.value.split(/\r?\n/).filter(value => value.length) });
+    });
+    cancel.addEventListener("click", clearEdit);
+    for (const record of result.records) {
+      const row = rows.insertRow();
+      for (const text of [record.name, record.type, record.values.join("\n"), String(record.ttl ?? "—")]) {
+        row.append(commandElement("td", "", text));
+      }
+      const actions = row.insertCell();
+      if (result.canWrite !== true || record.canEdit !== true) {
+        actions.textContent = "Read only";
+        continue;
+      }
+      const edit = commandElement("button", "mission-link", "Edit");
+      const remove = commandElement("button", "mission-link", "Remove");
+      edit.type = remove.type = "button";
+      edit.addEventListener("click", () => {
+        if (submitting || needsRefresh || !isCurrent()) return;
+        editing = record;
+        name.value = record.name;
+        type.value = record.type;
+        values.value = record.values.join("\n");
+        ttl.value = String(record.ttl);
+        name.disabled = type.disabled = true;
+        save.textContent = "Save changes";
+        cancel.hidden = false;
+        values.focus();
+      });
+      remove.addEventListener("click", () => {
+        if (!submitting && !needsRefresh && isCurrent() && window.confirm(`Remove the ${record.type} record set for ${record.name}?`)) {
+          void submit({ action: "remove", name: record.name, type: record.type, expectedVersion: record.version });
+        }
+      });
+      actions.append(edit, remove);
+    }
+    if (result.canWrite === true) {
+      form.append(input("Record name", name), input("Type", type), input("Values", values), input("TTL (seconds)", ttl), save, cancel);
+      results.append(form);
+    }
+  }
+
+  async function loadHttpsStatus(target, current) {
+    if (checkHttps.disabled || envInput.value !== "production" || !target) return;
+    checkHttps.disabled = true;
+    tlsDetails.replaceChildren();
+    tlsStatus.textContent = "Checking certificate and routing…";
+    try {
+      const result = await requestJson(target + "/https-status", "GET");
+      if (!current()) return;
+      const selected = result?.scope;
+      const hostname = result?.hostname;
+      if (selected?.organization !== organization.id || selected.project !== projectInput.value ||
+          selected.application !== appInput.value || selected.environment !== envInput.value ||
+          typeof hostname !== "string" || !/^[a-z0-9.-]{1,253}$/.test(hostname)) {
+        throw new Error("Unconfirmed HTTPS scope");
+      }
+      tlsStatus.textContent = hostname;
+      const state = result.certificate?.state;
+      const description = state === "issued" ? "Certificate issued" : state === "pending"
+        ? "Waiting for DNS validation" : "Certificate status unavailable";
+      tlsDetails.append(commandElement("p", "", description));
+      const record = result.certificate?.validationRecord;
+      if (state === "pending" && record?.type === "CNAME" && typeof record.name === "string" &&
+          record.name.endsWith("." + hostname) && typeof record.value === "string" &&
+          /^[a-z0-9_.-]{1,253}$/.test(record.name) && /^[a-z0-9_.-]{1,253}$/.test(record.value)) {
+        const values = commandElement("dl", "dns-tls-record");
+        values.append(commandElement("dt", "", "Type"), commandElement("dd", "", "CNAME"),
+          commandElement("dt", "", "Name"), commandElement("dd", "", record.name),
+          commandElement("dt", "", "Value"), commandElement("dd", "", record.value));
+        tlsDetails.append(commandElement("p", "", "Add this validation record at your DNS provider."), values);
+      }
+      const routing = result.routing;
+      if (routing?.state === "configured" && typeof routing.target === "string" && /^[a-z0-9]+\.cloudfront\.net$/.test(routing.target)) {
+        tlsDetails.append(commandElement("p", "", `Routing target: ${routing.target}`));
+      } else {
+        tlsDetails.append(commandElement("p", "", routing?.state === "disabled"
+          ? "The production edge is disabled." : "A routing target is pending."));
+      }
+    } catch (error) {
+      if (current()) tlsStatus.textContent = error?.status === 404
+        ? "HTTPS setup is unavailable for this environment." : "Certificate and routing status could not be verified.";
+    } finally {
+      if (current()) {
+        checkHttps.disabled = false;
+        checkHttps.textContent = "Check again";
+      }
+    }
+  }
+
+  checkHttps.addEventListener("click", () => {
+    const expected = revision;
+    void loadHttpsStatus(currentProviderTarget, () => body.isConnected && expected === revision);
+  });
+
+  async function loadRecords() {
+    const expected = ++revision;
+    results.replaceChildren();
+    status.textContent = "";
+    tlsDetails.replaceChildren();
+    tlsStatus.textContent = "";
+    const target = projectInput.value && appInput.value && envInput.value
+      ? `/api/cloud/v1${root}/${encodeURIComponent(projectInput.value)}/applications/${encodeURIComponent(appInput.value)}/environments/${encodeURIComponent(envInput.value)}` : "";
+    setup.hidden = records.hidden = !target;
+    checkHttps.hidden = envInput.value !== "production";
+    checkHttps.disabled = false;
+    checkHttps.textContent = "Check HTTPS";
+    if (target !== currentProviderTarget) {
+      currentProviderTarget = target;
+      hostname.value = "";
+      clearProvider();
+    }
+    if (!target) return;
+    deploymentLink.href = scopeNavigationHref("deployments", { organization: organization.id, project: projectInput.value });
+    tlsStatus.textContent = checkHttps.hidden
+      ? "Select a production environment to check HTTPS."
+      : "Check the certificate and routing for this environment.";
+    const url = target + "/dns-records";
+    const current = () => body.isConnected && expected === revision;
+    status.textContent = "Loading DNS records…";
+    try {
+      const result = await requestJson(url, "GET");
+      if (!current()) return;
+      status.textContent = "";
+      renderRecords(result, url, current);
+    } catch (error) {
+      if (current()) report(error);
+    }
+  }
+
+  async function selectProject() {
+    options(appInput, "Select an application");
+    options(envInput, "Select an environment");
+    void loadRecords();
+    const expected = revision;
+    if (!projectInput.value) return;
+    try {
+      const selected = await readRegistryList(`${root}/${encodeURIComponent(projectInput.value)}/applications`);
+      if (!body.isConnected || expected !== revision) return;
+      applications = selected;
+      options(appInput, "Select an application", applications, applications.length === 1 ? applications[0].id : undefined);
+      if (appInput.value) selectApplication();
+    } catch (error) {
+      if (body.isConnected && expected === revision) report(error);
+    }
+  }
+
+  function selectApplication() {
+    const environments = applications.find(app => app.id === appInput.value)?.environments ?? [];
+    options(envInput, "Select an environment", environments.map(id => ({ id, name: id })),
+      environments.length === 1 ? environments[0] : undefined);
+    void loadRecords();
+  }
+
+  projectInput.addEventListener("change", selectProject);
+  appInput.addEventListener("change", selectApplication);
+  envInput.addEventListener("change", loadRecords);
+  void readRegistryList(root).then(projects => {
+    if (!body.isConnected) return;
+    const visible = project ? projects.filter(item => item.id === project.id) : projects;
+    options(projectInput, "Select a project", visible, visible.length === 1 ? visible[0].id : undefined);
+    if (project && visible.length) projectInput.disabled = true;
+    if (projectInput.value) void selectProject();
+  }).catch(error => { if (body.isConnected) report(error); });
+}
+
 function showServiceView(route, organization, project, selection) {
   const panel = find("[data-mission-capability]");
   const message = find("[data-mission-capability-state]");
@@ -3075,6 +3503,7 @@ function showServiceView(route, organization, project, selection) {
   const description = panel.querySelector(".service-workbench");
   description?.remove();
   if (family) return showCommercialFamily(panel, heading, message, family, organization, project, selection);
+  if (route === "domains") return mountDnsWorkbench(panel, message, organization, project);
   const design = Object.hasOwn(serviceWorkbenches, route) ? serviceWorkbenches[route] : undefined;
   heading.textContent = companySecurity ? "Environment permissions" : design?.title ?? "Availability";
   if (!design) return;
@@ -3085,7 +3514,7 @@ function showServiceView(route, organization, project, selection) {
     scope.append(commandElement("dt", "", project ? "Company workspace" : "Organization"),
       commandElement("dd", "", project?.name ?? organization.name),
       commandElement("dt", "", "Your access"), commandElement("dd", "", project?.role ?? organization.role));
-    if (companySecurity && selection?.environment) {
+    if ((companySecurity || route === "backups") && selection?.environment) {
       scope.append(commandElement("dt", "", "Environment"),
         commandElement("dd", "", `${selection.application.name} / ${selection.environment}`));
     }
@@ -3221,6 +3650,8 @@ function isReleaseNavigationCurrent(target) {
 function clearWorkspace() {
   if (!workspace) return;
   workspaceClosed = true;
+  pendingDeliveryByScope.clear();
+  deliveryRecoveryAccount = null;
   pendingEngineeringGrants.clear();
   commercialAccount = undefined;
   pendingCommercialRestore = undefined;
@@ -4598,6 +5029,666 @@ function observabilityWorkbenchItem(records, applicationsPath, scope, revision) 
   return item;
 }
 
+function deliveryRecoveryRecord() {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(deliveryRecoveryStorageKey));
+    if (stored?.account === deliveryRecoveryAccount && stored.operations &&
+        typeof stored.operations === "object" && !Array.isArray(stored.operations)) return stored.operations;
+  } catch {
+    // Setup still works with in-memory recovery when tab storage is unavailable.
+  }
+  return {};
+}
+
+function clearDeliveryRecovery() {
+  try { sessionStorage.removeItem(deliveryRecoveryStorageKey); } catch { /* Tab storage may be unavailable. */ }
+}
+
+function initializeDeliveryRecovery(accountNumber) {
+  pendingDeliveryByScope.clear();
+  deliveryRecoveryAccount = typeof accountNumber === "string" && /^[1-9][0-9]{11}$/.test(accountNumber)
+    ? accountNumber : null;
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(deliveryRecoveryStorageKey));
+    if (stored && stored.account !== deliveryRecoveryAccount) clearDeliveryRecovery();
+  } catch { clearDeliveryRecovery(); }
+}
+
+function reconcileDeliveryRecovery(scopeKey, pending) {
+  if (!deliveryRecoveryAccount) return;
+  const stored = deliveryRecoveryRecord()[scopeKey];
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const connection = stored?.connection;
+  if (!pending.connection && connection && typeof connection.operationId === "string" && uuid.test(connection.operationId) &&
+      typeof connection.repositoryId === "string" && /^[1-9][0-9]{0,19}$/.test(connection.repositoryId) && typeof connection.ref === "string" &&
+      /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(connection.ref) && !/\/\/|\/$|\/-/.test(connection.ref)) {
+    const { operationId, repositoryId, ref } = connection;
+    pending.connection = { action: "connect", operationId, repositoryId, ref };
+  }
+  const reviewed = stored?.reviewed;
+  if (!pending.reviewed && reviewed && typeof reviewed.operationId === "string" && uuid.test(reviewed.operationId) &&
+      typeof reviewed.repositoryId === "string" && /^[1-9][0-9]{0,19}$/.test(reviewed.repositoryId) &&
+      typeof reviewed.ref === "string" && /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(reviewed.ref) &&
+      !/\/\/|\/$|\/-/.test(reviewed.ref) && typeof reviewed.reviewedCommit === "string" &&
+      /^(?!0{40}$)[a-f0-9]{40}$/.test(reviewed.reviewedCommit)) {
+    const { operationId, repositoryId, ref, reviewedCommit } = reviewed;
+    pending.reviewed = { operationId, repositoryId, ref, reviewedCommit };
+  }
+  const rollback = stored?.rollback;
+  if (!pending.rollback && rollback &&
+      [rollback.operationId, rollback.expectedOperation, rollback.targetOperationId].every(id => typeof id === "string" && uuid.test(id))) {
+    const { operationId, expectedOperation, targetOperationId } = rollback;
+    pending.rollback = { action: "rollback", operationId, expectedOperation, targetOperationId };
+  }
+}
+
+function saveDeliveryRecovery(scopeKey, pending) {
+  if (!deliveryRecoveryAccount) return;
+  const operations = deliveryRecoveryRecord();
+  if (pending.connection || pending.rollback || pending.reviewed) {
+    const { connection, rollback, reviewed } = pending;
+    operations[scopeKey] = { connection, rollback, reviewed };
+  }
+  else delete operations[scopeKey];
+  try {
+    if (Object.keys(operations).length) {
+      sessionStorage.setItem(deliveryRecoveryStorageKey, JSON.stringify({ account: deliveryRecoveryAccount, operations }));
+    } else clearDeliveryRecovery();
+  } catch { /* In-memory recovery remains available in this page. */ }
+}
+
+function deliverySetupPanel(app, applicationsPath, scope, isCurrent) {
+  const panel = document.createElement("details");
+  panel.className = "environment-settings guided-delivery-setup";
+  panel.innerHTML = `
+    <summary>Connect a repository</summary>
+    <p role="status" class="mission-state"></p>
+    <p class="mission-state" data-delivery-repository hidden></p>
+    <button type="button" class="plain-button" data-delivery-authorize hidden>Authorize GitHub</button>
+    <label class="organization-picker" data-delivery-review-branch hidden>Branch name <input type="text" maxlength="120" autocomplete="off" spellcheck="false"></label>
+    <button type="button" class="plain-button" data-delivery-review hidden>Review branch</button>
+    <p class="mission-state" data-delivery-reviewed hidden></p>
+    <button type="button" class="plain-button" data-delivery-approve hidden>Approve and connect</button>
+    <label class="organization-picker" data-delivery-ref hidden>Eligible branch <select></select></label>
+    <button type="button" class="plain-button" data-delivery-connect hidden>Connect branch</button>
+    <label data-delivery-workflow hidden>GitHub workflow <textarea rows="6" readonly></textarea></label>
+    <button type="button" class="plain-button" data-delivery-copy hidden>Copy workflow</button>
+    <a class="mission-link" data-delivery-pr hidden>Open GitHub review</a>
+    <p data-delivery-release hidden></p>
+    <a class="mission-link" data-delivery-open hidden>Open private Preview</a>
+    <button type="button" class="plain-button" data-delivery-rollback hidden>Review rollback</button>
+    <button type="button" class="plain-button" data-delivery-refresh hidden>Refresh status</button>`;
+  const status = panel.querySelector("[role=status]");
+  const repository = panel.querySelector("[data-delivery-repository]");
+  const authorize = panel.querySelector("[data-delivery-authorize]");
+  const reviewBranch = panel.querySelector("[data-delivery-review-branch]");
+  const reviewInput = reviewBranch.querySelector("input");
+  const reviewButton = panel.querySelector("[data-delivery-review]");
+  const reviewedBranch = panel.querySelector("[data-delivery-reviewed]");
+  const approveBranch = panel.querySelector("[data-delivery-approve]");
+  const branch = panel.querySelector("[data-delivery-ref]");
+  const refs = branch.querySelector("select");
+  const connect = panel.querySelector("[data-delivery-connect]");
+  const workflow = panel.querySelector("[data-delivery-workflow]");
+  const content = workflow.querySelector("textarea");
+  const copy = panel.querySelector("[data-delivery-copy]");
+  const pull = panel.querySelector("[data-delivery-pr]");
+  const release = panel.querySelector("[data-delivery-release]");
+  const open = panel.querySelector("[data-delivery-open]");
+  const rollback = panel.querySelector("[data-delivery-rollback]");
+  const refresh = panel.querySelector("[data-delivery-refresh]");
+  const path = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}/environments/preview/delivery/setup`;
+  const bindingPath = path.replace(/\/delivery\/setup$/, "/repository-binding");
+  const sameScope = value => value?.organization === scope.organization && value.project === scope.project &&
+    value.application === app.id && value.environment === "preview";
+  const current = () => panel.open && panel.isConnected && isCurrent();
+  const scopeKey = JSON.stringify([scope.organization, scope.project, app.id, "preview"]);
+  const pending = pendingDeliveryByScope.get(scopeKey) ?? {};
+  pendingDeliveryByScope.set(scopeKey, pending);
+  let check = 0;
+  let state;
+  let reviewed;
+  let rollbackTarget;
+  let rollbackConfirmed = false;
+  let connectionRetryReady = false;
+  const phases = {
+    authorization_required: "Authorize the repository in GitHub once to start private Preview setup.",
+    consent_recorded: "GitHub authorization was recorded. Branch connection is pending.",
+    choose_ref: "Choose an authorized branch for this Preview.",
+    workflow_required: "This connection uses GitHub Actions. Add its workflow to start deployments.",
+    awaiting_build: "Waiting for the next eligible revision from GitHub.",
+    building: "Building the approved revision.",
+    checking: "Cloud is verifying the build and release.",
+    serving: "Private Preview is serving the verified release.",
+    failed: "Deployment could not finish. Refresh to check the release status.",
+  };
+
+  function validLink(value, host, matcher) {
+    if (typeof value !== "string") return null;
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "https:" || url.username || url.password ||
+          (host && url.hostname !== host) || (matcher && !matcher.test(url.pathname))) return null;
+      return url;
+    } catch { return null; }
+  }
+
+  function render(setup, activeBinding = null) {
+    state = setup;
+    const previousConnection = pending.connection;
+    if (previousConnection && setup?.connection?.operationId === previousConnection.operationId &&
+        setup.connection.repositoryId === previousConnection.repositoryId && setup.connection.ref === previousConnection.ref) {
+      delete pending.connection;
+      saveDeliveryRecovery(scopeKey, pending);
+    }
+    connectionRetryReady = false;
+    rollbackTarget = null;
+    rollbackConfirmed = false;
+    for (const control of [repository, authorize, reviewBranch, reviewButton, reviewedBranch, approveBranch, branch, connect, workflow, copy, pull, release, open, rollback]) {
+      control.hidden = true;
+    }
+    for (const anchor of [open, pull]) anchor.removeAttribute("href");
+    status.textContent = setup ? phases[setup.phase] : "Repository setup is unavailable for this Preview.";
+    refresh.hidden = false;
+    if (!setup) {
+      content.value = "";
+      return;
+    }
+    if (typeof setup.repository?.name === "string") {
+      repository.textContent = setup.repository.name;
+      repository.hidden = false;
+    }
+    if (activeBinding && ["authorization_required", "consent_recorded"].includes(setup.phase)) {
+      if (!pending.reviewed) reviewed = undefined;
+      content.value = "";
+      repository.textContent = activeBinding.repository;
+      repository.hidden = false;
+      status.textContent = pending.reviewed
+        ? "The reviewed connection is still unconfirmed. Refresh for its exact receipt."
+        : `Connected · ${activeBinding.ref.slice("refs/heads/".length)}`;
+      if (pending.reviewed && reviewed?.phase === "connecting") showReviewedBranch();
+      return;
+    }
+    if (pending.reviewed && !reviewed) {
+      status.textContent = "The reviewed connection is still unconfirmed. Refresh for its exact receipt.";
+      return;
+    }
+    if (setup.phase === "consent_recorded") {
+      content.value = "";
+      reviewBranch.hidden = reviewButton.hidden = repository.hidden || Boolean(pending.connection) ||
+        typeof setup.repository.id !== "string" || !/^[1-9][0-9]{0,19}$/.test(setup.repository.id);
+      if (reviewed?.repositoryId === setup.repository?.id) showReviewedBranch();
+      return;
+    }
+    authorize.hidden = !setup.actions?.authorize;
+    const branches = Array.isArray(setup.eligibleRefs) ? setup.eligibleRefs.filter(
+      ref => typeof ref === "string" && /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(ref) && !/\/\/|\/$|\/-/.test(ref)) : [];
+    refs.replaceChildren(...branches.map(ref => new Option(ref.slice("refs/heads/".length), ref)));
+    branch.hidden = connect.hidden = !setup.actions?.connect || !branches.length ||
+      !/^[1-9][0-9]{0,19}$/.test(setup.repository?.id ?? "");
+    refs.disabled = Boolean(pending.connection);
+    if (pending.connection) {
+      authorize.hidden = true;
+      connectionRetryReady = setup.phase === "choose_ref" && !connect.hidden && setup.repository.id === pending.connection.repositoryId &&
+        branches.includes(pending.connection.ref);
+      branch.hidden = connect.hidden = !connectionRetryReady;
+      if (connectionRetryReady) refs.value = pending.connection.ref;
+    }
+    connect.disabled = performing;
+    connect.textContent = pending.connection ? "Retry branch connection" : "Connect branch";
+    if (setup.phase === "workflow_required" && typeof setup.workflow?.yaml === "string" && setup.workflow.yaml.length <= 16_384) {
+      content.value = setup.workflow.yaml;
+      workflow.hidden = copy.hidden = false;
+      const review = validLink(setup.workflow.reviewUrl, "github.com", /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/);
+      if (review) {
+        pull.href = review.href;
+        pull.hidden = false;
+      }
+    } else {
+      content.value = "";
+    }
+    const serving = setup.serving;
+    const url = validLink(serving?.url);
+    if (setup.phase === "serving" && /^[a-f0-9]{40}$/.test(serving?.commit ?? "")) {
+      if (pending.rollback && serving.operationId === pending.rollback.operationId) {
+        delete pending.rollback;
+        saveDeliveryRecovery(scopeKey, pending);
+      }
+      release.textContent = `Deployed commit · ${serving.commit}`;
+      release.hidden = false;
+      if (url) {
+        open.href = url.href;
+        open.hidden = false;
+      }
+      const previous = setup.rollback;
+      if (setup.actions?.rollback && previous &&
+          /^[a-f0-9]{40}$/.test(previous.commit ?? "") && typeof previous.operationId === "string" &&
+          typeof serving.operationId === "string") {
+        const target = { commit: previous.commit, targetOperationId: previous.operationId, expectedOperation: serving.operationId };
+        if (pending.rollback && (pending.rollback.expectedOperation !== target.expectedOperation ||
+            pending.rollback.targetOperationId !== target.targetOperationId)) {
+          status.textContent = "The earlier rollback is unconfirmed. Refresh before selecting another release.";
+          return;
+        }
+        rollbackTarget = target;
+        rollback.textContent = "Review rollback";
+        rollback.hidden = false;
+      }
+    }
+    if (pending.connection) status.textContent = connectionRetryReady
+      ? "The branch connection is unconfirmed. Retry the same branch or refresh status."
+      : "The branch connection is unconfirmed. Refresh to check for its recorded result.";
+  }
+
+  async function read() {
+    if (!current()) return;
+    const attempt = ++check;
+    render(null);
+    status.textContent = "Checking repository and deployment…";
+    try {
+      const setup = await requestJson(path, "GET");
+      if (!current() || check !== attempt) return;
+      if (!sameScope(setup?.scope) || setup.contract !== "paige.cloud.delivery.setup.v1" ||
+          !Object.hasOwn(phases, setup.phase)) throw new Error("Invalid scoped delivery setup");
+      reconcileDeliveryRecovery(scopeKey, pending);
+      let activeBinding = null;
+      if (pending.reviewed || ["authorization_required", "consent_recorded"].includes(setup.phase)) {
+        const binding = (await requestJson(bindingPath, "GET"))?.binding;
+        if (!current() || check !== attempt) return;
+        if (binding !== null && (typeof binding?.repository !== "string" ||
+            typeof binding.repositoryId !== "string" || !/^[1-9][0-9]{0,19}$/.test(binding.repositoryId) ||
+            typeof binding.ref !== "string" || !/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(binding.ref) ||
+            /\/\/|\/$|\/-/.test(binding.ref))) throw new Error("Invalid scoped repository binding");
+        activeBinding = binding;
+      }
+      const receipt = activeBinding?.githubConnectReceipt;
+      if (pending.reviewed && receipt &&
+          ["operationId", "repositoryId", "ref", "reviewedCommit"].every(field => receipt[field] === pending.reviewed[field]) &&
+          activeBinding.repositoryId === receipt.repositoryId && activeBinding.ref === receipt.ref) {
+        delete pending.reviewed;
+        saveDeliveryRecovery(scopeKey, pending);
+      }
+      render(setup, activeBinding);
+    } catch (error) {
+      if (!current() || check !== attempt) return;
+      if (error.status === 401) {
+        clearWorkspace();
+        location.replace("/sign-in");
+        return;
+      }
+      render(null);
+      if (![403, 404].includes(error.status)) status.textContent = "Deployment status could not be verified. Refresh to retry.";
+    }
+  }
+
+  let performing = false;
+  function showReviewedBranch() {
+    const retry = reviewed.phase === "connecting";
+    reviewedBranch.textContent = `${reviewed.repository} · ${reviewed.ref.slice("refs/heads/".length)} · ${reviewed.commit}`;
+    reviewedBranch.hidden = approveBranch.hidden = false;
+    approveBranch.textContent = retry ? "Retry connection" : "Approve and connect";
+    reviewBranch.hidden = reviewButton.hidden = true;
+    if (retry) status.textContent = "Connection is unconfirmed. Retry the same connection or refresh status.";
+  }
+
+  async function connectReviewedBranch() {
+    if (!current() || performing || approveBranch.hidden || reviewed?.repositoryId !== state?.repository?.id) return;
+    const selected = reviewed;
+    const retriedAmbiguousConnect = Boolean(pending.reviewed);
+    if (!selected || (selected.phase !== "connecting" && selected.expires <= Date.now())) {
+      reviewed = undefined;
+      render(state);
+      status.textContent = "Branch review expired. Review the branch again.";
+      return;
+    }
+    const attempt = ++check;
+    performing = approveBranch.disabled = refresh.disabled = true;
+    const intent = { operationId: selected.operationId, repositoryId: selected.repositoryId,
+      ref: selected.ref, reviewedCommit: selected.commit, reviewToken: selected.token, confirmed: true };
+    const checkReceipt = result => result?.contract === "paige.cloud.github-connect-approval.v1" &&
+      sameScope(result.scope) && result.operationId === selected.operationId;
+
+    try {
+      if (selected.phase !== "connecting") {
+        status.textContent = "Recording your approval…";
+        const approval = await requestJson(path, "POST", { ...intent, action: "approve-connect" });
+        if (!current() || check !== attempt) return;
+        if (!checkReceipt(approval) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(approval.approvalId ?? "")) {
+          throw new Error("Invalid scoped approval receipt");
+        }
+        selected.phase = "connecting";
+      }
+      const { operationId, repositoryId, ref, reviewedCommit } = intent;
+      pending.reviewed = { operationId, repositoryId, ref, reviewedCommit };
+      saveDeliveryRecovery(scopeKey, pending);
+      status.textContent = "Connecting the reviewed branch…";
+      const result = await requestJson(path, "POST", { ...intent, action: "connect-reviewed" });
+      if (!current() || check !== attempt) return;
+      if (!checkReceipt(result) || !["operationId", "repositoryId", "ref"].every(key => result.connection?.[key] === selected[key])) {
+        throw new Error("Invalid scoped connection receipt");
+      }
+      delete pending.reviewed;
+      saveDeliveryRecovery(scopeKey, pending);
+      reviewed = undefined;
+      render(state, selected);
+    } catch (error) {
+      if (!current() || check !== attempt) return;
+      if (error.status === 401) {
+        reviewed = undefined;
+        clearWorkspace();
+        location.replace("/sign-in");
+        return;
+      }
+      if (error.status === 409 && error.code === "delivery_setup_changed" && !retriedAmbiguousConnect) {
+        delete pending.reviewed;
+        saveDeliveryRecovery(scopeKey, pending);
+        reviewed = undefined;
+        render(state);
+        status.textContent = "The branch or connection changed before Connect completed. Review the current branch again.";
+        return;
+      }
+      if ([403, 404, 409].includes(error.status)) {
+        reviewed = undefined;
+        render(null);
+        status.textContent = "Current approval or access could not be confirmed. Refresh status.";
+        return;
+      }
+      showReviewedBranch();
+      if (selected.phase !== "connecting") status.textContent = "Approval is unconfirmed. Retry the same review.";
+    } finally {
+      performing = approveBranch.disabled = refresh.disabled = false;
+    }
+  }
+
+  async function reviewSelectedBranch() {
+    if (!current() || performing || reviewButton.hidden || state?.phase !== "consent_recorded") return;
+    const name = reviewInput.value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(name) || /\/\/|\/$|\/-/.test(name)) {
+      status.textContent = "Enter a valid GitHub branch name.";
+      reviewInput.focus();
+      return;
+    }
+
+    const { id: repositoryId, name: repositoryName } = state.repository;
+    const intent = { action: "review-connect", operationId: crypto.randomUUID(), repositoryId, ref: "refs/heads/" + name };
+    const attempt = ++check;
+    performing = reviewInput.disabled = reviewButton.disabled = true;
+    status.textContent = "Checking the branch in GitHub…";
+    try {
+      const result = await requestJson(path, "POST", intent);
+      if (!current() || check !== attempt) return;
+      if (result?.contract !== "paige.cloud.github-connect-approval.v1" || !sameScope(result.scope) ||
+          result.operationId !== intent.operationId || result.repositoryId !== repositoryId || result.ref !== intent.ref ||
+          typeof result.repository !== "string" || result.repository.toLowerCase() !== repositoryName.toLowerCase() ||
+          typeof result.commit !== "string" || !/^(?!0{40}$)[a-f0-9]{40}$/.test(result.commit) ||
+          !(Date.parse(result.expiresAt) > Date.now()) || typeof result.reviewToken !== "string" ||
+          result.reviewToken.length > 4096 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(result.reviewToken)) {
+        throw new Error("Invalid scoped branch review");
+      }
+      reviewed = { ...intent, repository: result.repository, commit: result.commit, token: result.reviewToken,
+        expires: Date.parse(result.expiresAt) };
+      status.textContent = "Review the branch and commit before connecting.";
+      showReviewedBranch();
+      approveBranch.focus();
+    } catch (error) {
+      if (!current() || check !== attempt) return;
+      if (error.status === 401) {
+        clearWorkspace();
+        location.replace("/sign-in");
+        return;
+      }
+      status.textContent = "Branch review is unavailable. Refresh status and check the branch name.";
+    } finally {
+      performing = reviewInput.disabled = reviewButton.disabled = false;
+    }
+  }
+
+  async function submit(intent) {
+    if (!current() || performing) return;
+    performing = true;
+    const attempt = ++check;
+    for (const button of [authorize, connect, rollback, refresh]) button.disabled = true;
+    try {
+      const result = await requestJson(path, "POST", intent);
+      if (!current() || check !== attempt) return;
+      if (intent.action === "authorize") {
+        const url = validLink(result.authorizationUrl, "github.com", /^(?:\/apps\/[A-Za-z0-9_-]+\/installations\/new|\/login\/oauth\/authorize)$/);
+        if (!sameScope(result.scope) || !url) throw new Error("Invalid GitHub authorization");
+        location.assign(url.href);
+        return;
+      }
+      await read();
+    } catch (error) {
+      if (!current() || check !== attempt) return;
+      if (error.status === 401) {
+        clearWorkspace();
+        location.replace("/sign-in");
+        return;
+      }
+      status.textContent = "The change could not be confirmed. Refresh status before trying again.";
+    } finally {
+      performing = false;
+      for (const button of [authorize, connect, rollback, refresh]) button.disabled = false;
+      if (pending.connection && !connectionRetryReady) connect.disabled = true;
+    }
+  }
+
+  authorize.addEventListener("click", () => {
+    if (state?.actions?.authorize && !pending.connection) void submit({ action: "authorize" });
+  });
+  reviewButton.addEventListener("click", reviewSelectedBranch);
+  approveBranch.addEventListener("click", connectReviewedBranch);
+  reviewInput.addEventListener("keydown", event => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void reviewSelectedBranch();
+  });
+  connect.addEventListener("click", () => {
+    if (!current() || performing || !state?.actions?.connect || !refs.value) return;
+    if (pending.connection && (!connectionRetryReady || pending.connection.ref !== refs.value)) return;
+    pending.connection ??= { action: "connect", operationId: crypto.randomUUID(), repositoryId: state.repository.id, ref: refs.value };
+    saveDeliveryRecovery(scopeKey, pending);
+    connectionRetryReady = false;
+    refs.disabled = true;
+    void submit(pending.connection);
+  });
+  copy.addEventListener("click", async () => {
+    if (!current() || workflow.hidden) return;
+    try {
+      await navigator.clipboard.writeText(content.value);
+      if (current()) status.textContent = "Workflow copied.";
+    } catch {
+      if (current()) {
+        content.focus();
+        content.select();
+        status.textContent = "Copy the selected workflow.";
+      }
+    }
+  });
+  rollback.addEventListener("click", () => {
+    if (!rollbackTarget || !current()) return;
+    if (!rollbackConfirmed) {
+      rollbackConfirmed = true;
+      rollback.textContent = `Confirm rollback to ${rollbackTarget.commit.slice(0, 12)}`;
+      return;
+    }
+    const { expectedOperation, targetOperationId } = rollbackTarget;
+    pending.rollback ??= { action: "rollback", operationId: crypto.randomUUID(), expectedOperation, targetOperationId };
+    saveDeliveryRecovery(scopeKey, pending);
+    void submit(pending.rollback);
+  });
+  panel.addEventListener("toggle", read);
+  refresh.addEventListener("click", read);
+  return panel;
+}
+
+function productionRepositoryPanel(app, applicationsPath, scope, isCurrent) {
+  const panel = document.createElement("details");
+  panel.className = "environment-settings guided-delivery-setup";
+  panel.innerHTML = `
+    <summary>Production repository</summary>
+    <p role="status">Checking GitHub connectionâ€¦</p>
+    <button type="button" class="plain-button" data-authorize hidden>Connect GitHub</button>
+    <label data-branch hidden>Branch <input type="text" spellcheck="false" autocomplete="off" maxlength="120"></label>
+    <button type="button" class="plain-button" data-connect hidden>Connect repository</button>
+    <button type="button" class="plain-button" data-refresh>Refresh status</button>
+    <details data-source hidden>
+      <summary>Change production repository</summary>
+      <label>GitHub repository <input type="text" placeholder="owner/repository" spellcheck="false" autocomplete="off" maxlength="140"></label>
+      <button type="button" class="plain-button" data-save-source>Use repository for production</button>
+    </details>`;
+  const message = panel.querySelector("[role=status]");
+  const authorize = panel.querySelector("[data-authorize]");
+  const branch = panel.querySelector("[data-branch]");
+  const input = branch.querySelector("input");
+  const connect = panel.querySelector("[data-connect]");
+  const refresh = panel.querySelector("[data-refresh]");
+  const sourcePicker = panel.querySelector("[data-source]");
+  const sourceInput = sourcePicker.querySelector("input");
+  const saveSource = panel.querySelector("[data-save-source]");
+  const applicationPath = `/api/cloud/v1${applicationsPath}/${encodeURIComponent(app.id)}`;
+  const delivery = `${applicationPath}/environments/production/delivery`;
+  const repositoryName = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i;
+  const current = () => panel.open && panel.isConnected && isCurrent();
+  const sameScope = result => result?.scope?.organization === scope.organization &&
+    result.scope.project === scope.project && result.scope.application === app.id && result.scope.environment === "production";
+  let setup;
+  let pending;
+  let busy = false;
+
+  function render(result) {
+    if (!["authorization_required", "review_required", "connected"].includes(result.phase) ||
+        !repositoryName.test(result.repository?.name ?? "")) throw new Error("Unexpected repository state.");
+    setup = result;
+    const needsAuthorization = result.phase === "authorization_required";
+    const needsBranch = result.phase === "review_required";
+    authorize.hidden = !needsAuthorization;
+    branch.hidden = connect.hidden = !needsBranch;
+    sourcePicker.hidden = !needsAuthorization && !needsBranch;
+    if (result.phase === "connected") pending = undefined;
+    message.textContent = result.phase === "connected"
+      ? `${result.repository.name} is connected to ${result.connection.ref.slice("refs/heads/".length)}.`
+      : needsBranch ? `Choose the production branch for ${result.repository.name}.`
+        : `Connect GitHub to use ${result.repository.name} for production.`;
+  }
+
+  async function read() {
+    const result = await requestJson(delivery + "/setup", "GET");
+    if (!sameScope(result)) throw new Error("Production target changed.");
+    if (current()) render(result);
+  }
+
+  async function perform(task, failure) {
+    if (!current() || busy) return;
+    busy = true;
+    let focus;
+    const controls = [authorize, input, connect, refresh, sourceInput, saveSource];
+    for (const control of controls) control.disabled = true;
+    try { focus = await task(); }
+    catch (error) {
+      if (current()) {
+        if ([401, 403, 404].includes(error.status)) {
+          for (const element of [authorize, branch, connect, sourcePicker]) element.hidden = true;
+        }
+        if (error.code === "connection_review_changed") {
+          pending = undefined;
+          connect.textContent = "Connect repository";
+          message.textContent = "The repository or branch changed. Refresh status before reconnecting.";
+          connect.hidden = branch.hidden = true;
+          focus = refresh;
+        } else {
+          message.textContent = error.status === 401 ? "Sign in again to continue." : failure;
+        }
+      }
+    } finally {
+      busy = false;
+      for (const control of controls) control.disabled = false;
+      if (current()) focus?.focus();
+    }
+  }
+
+  function refreshStatus() {
+    return perform(read, "Production repository status is unavailable. Refresh to try again.");
+  }
+  panel.addEventListener("toggle", refreshStatus);
+  refresh.addEventListener("click", refreshStatus);
+  saveSource.addEventListener("click", () => perform(async () => {
+    const name = sourceInput.value.trim();
+    if (!repositoryName.test(name)) {
+      message.textContent = "Enter a GitHub repository as owner/repository.";
+      return sourceInput;
+    }
+    const previous = setup?.repository?.name;
+    if (!previous || setup.phase === "connected") return;
+    const result = await requestJson(applicationPath + "/source-repository", "PATCH", {
+      environment: "production", expectedSourceRepository: previous, sourceRepository: name,
+    });
+    if (result?.id !== app.id || result.sourceRepository?.toLowerCase() !== name.toLowerCase()) {
+      throw new Error("Repository update changed.");
+    }
+    if (current()) {
+      pending = undefined;
+      input.value = "";
+      sourceInput.value = "";
+      sourcePicker.open = false;
+      await read();
+      return authorize.hidden ? refresh : authorize;
+    }
+  }, "The production repository could not be changed. Refresh its status and try again."));
+  authorize.addEventListener("click", () => perform(async () => {
+    const response = await requestJson(delivery + "/setup", "POST", { action: "authorize" });
+    if (!sameScope(response)) throw new Error("Production target changed.");
+    const next = new URL(response.authorizationUrl);
+    if (next.origin !== "https://github.com" || next.pathname !== "/login/oauth/authorize" || next.username || next.password) {
+      throw new Error("Unexpected GitHub destination.");
+    }
+    if (current()) location.assign(next.href);
+  }, "GitHub authorization could not start. Refresh to try again."));
+  input.addEventListener("input", () => {
+    pending = undefined;
+    connect.textContent = "Connect repository";
+  });
+  connect.addEventListener("click", () => perform(async () => {
+    const ref = "refs/heads/" + input.value.trim();
+    if (!/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(ref) || /\/\/|\/$|\/-/.test(ref)) {
+      message.textContent = "Enter the branch name exactly as it appears in GitHub.";
+      return input;
+    }
+    if (setup?.phase !== "review_required") return;
+    if (!pending || pending.selected.ref !== ref || pending.selected.repositoryId !== setup.repository.id) {
+      pending = { selected: { operationId: crypto.randomUUID(), repositoryId: setup.repository.id, ref } };
+    }
+    message.textContent = "Connecting the production branchâ€¦";
+    connect.textContent = "Retry connection";
+    if (!pending.reviewToken) {
+      const evidence = await requestJson(delivery + "/connection-review", "POST", { action: "prepare", ...pending.selected });
+      if (!sameScope(evidence) || evidence.ref !== ref || typeof evidence.repository !== "string" ||
+          evidence.repository.toLowerCase() !== setup.repository.name.toLowerCase() ||
+          !/^[a-f0-9]{40}$/.test(evidence.commit) || typeof evidence.reviewToken !== "string" || !evidence.reviewToken) {
+        throw new Error("Production connection review changed.");
+      }
+      if (!current()) return;
+      pending.reviewedCommit = evidence.commit;
+      pending.reviewToken = evidence.reviewToken;
+    }
+    const { selected, reviewedCommit, reviewToken } = pending;
+    const credentials = { ...selected, reviewedCommit, reviewToken };
+    if (!pending.approved) {
+      const approved = await requestJson(delivery + "/connection-review", "POST", { action: "approve", ...credentials });
+      if (!sameScope(approved) || approved.operationId !== selected.operationId) throw new Error("Approval changed.");
+      if (!current()) return;
+      pending.approved = true;
+    }
+    const connected = await requestJson(delivery + "/connection-review", "POST", { action: "connect", ...credentials });
+    if (!sameScope(connected) || connected.connection?.operationId !== selected.operationId) throw new Error("Connection changed.");
+    if (current()) {
+      await read();
+      return refresh;
+    }
+  }, "Connection could not be confirmed. Check the branch and try again."));
+  return panel;
+}
+
 function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
   const item = document.createElement("li");
   if (deliveryWorkbenchReady) item.classList.add("delivery-workbench");
@@ -4607,6 +5698,7 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
       <label class="organization-picker">Environment <select></select></label>
     </div>
     <p class="deployment-scope-status" role="status"></p>
+    <div data-guided-delivery></div>
     <div class="deployment-evidence" hidden>
       <section aria-label="Live alias and published versions">
         <h3>Live alias and published versions</h3>
@@ -4620,15 +5712,17 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
   const [application, environment] = item.querySelectorAll("select");
   const status = item.querySelector("[role='status']");
   const evidence = item.querySelector(".deployment-evidence");
+  const setup = item.querySelector("[data-guided-delivery]");
   const serving = item.querySelector("[data-serving-release]");
   const servingPane = serving.closest("section");
   const servingHeading = servingPane.querySelector("h3");
   const candidate = item.querySelector("[data-candidate-summary]");
   const candidatePane = candidate.closest("section");
-  function update() {
+  function update(openSetup) {
     const app = records.find(entry => entry.id === application.value);
     const target = environment.value;
     evidence.hidden = true;
+    setup.replaceChildren();
     serving.replaceChildren();
     candidate.textContent = "Reviewed candidate evidence is unavailable in this view.";
     if (!app || !app.environments.includes(target)) {
@@ -4636,6 +5730,18 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
         : app && !app.environments.length ? "This application has no registered environments."
         : "Choose an application and environment to review release evidence.";
       return;
+    }
+    if (target === "preview") {
+      const panel = deliverySetupPanel(app, applicationsPath, scope,
+        () => !workspaceClosed && revision === projectRevision && application.value === app.id && environment.value === target);
+      setup.append(panel);
+      if (openSetup === true) panel.open = true;
+    }
+    if (target === "production") {
+      const panel = productionRepositoryPanel(app, applicationsPath, scope,
+        () => !workspaceClosed && revision === projectRevision && application.value === app.id && environment.value === target);
+      setup.append(panel);
+      panel.open = true;
     }
     if (target === "preview" && app.privatePreviewActions?.length) {
       status.textContent = "";
@@ -4658,7 +5764,7 @@ function deploymentEvidenceItem(records, applicationsPath, scope, revision) {
     serving.append(workloadReleaseInventory(app, applicationsPath, revision));
     evidence.hidden = false;
   }
-  if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, update)) update();
+  if (setupRegisteredTargetPicker(records, application, environment, scope.registeredTarget, update)) update(Boolean(scope.registeredTarget));
   else status.textContent = "That application or environment is unavailable in this company.";
   return item;
 }
@@ -5545,7 +6651,7 @@ async function loadProjects(openProject, announcement = "", releaseTarget, atlas
         settleCommercialRestore(true);
       }
       if (commercialReady && (commercialFamilies.has(focused.section) ||
-          (serviceWorkbenchReady && focused.section === "security"))) {
+          (serviceWorkbenchReady && ["security", "backups"].includes(focused.section)))) {
         let selection;
         if (focused.registeredTarget) {
           const apps = await readRegistryList(path + "/" + encodeURIComponent(project.id) + "/applications");
@@ -5716,6 +6822,7 @@ projectRetry?.addEventListener("click", () => {
 async function showWorkspace() {
   const account = await readAccount();
   if (!account || workspaceClosed) return;
+  initializeDeliveryRecovery(account.number);
   find("[data-account-number]").textContent = account.number;
   find("[data-account-email]").textContent = account.email;
   if (commercialReady) {
@@ -5805,6 +6912,7 @@ profile?.addEventListener("submit", event => {
 for (const button of document.querySelectorAll("[data-sign-out]")) {
   button.addEventListener("click", () => run(button, async () => {
     await request("/sign-out", "POST");
+    clearDeliveryRecovery();
     clearWorkspace();
     sessionUpdates?.postMessage("changed");
     location.replace("/sign-in");

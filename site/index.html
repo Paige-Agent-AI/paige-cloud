@@ -8,6 +8,7 @@
   <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="icon" href="favicon.svg" type="image/svg+xml" sizes="any">
   <link rel="stylesheet" href="site.css">
+  <link rel="alternate" type="application/json" title="PAIGE Cloud connection catalog" href="/connections.json">
   <script src="site.js" defer></script>
 </head>
 <body class="public-website">
@@ -110,37 +111,52 @@
 <section class="j-hosting" aria-labelledby="integrations">
 <div>
 <h2 id="integrations" tabindex="-1">Integrations</h2>
-<p>Explore connection options below. Developer Platform shows what you can use in the selected environment.</p>
+<p>See what you can connect to PAIGE Cloud and how to get started. Developer Platform shows what you can use in your environment.</p>
 <div class="j-hero-actions">
 <a class="btn primary j-nav-link" href="/signup?from=integrations">Create an account</a>
 <a class="j-nav-link" href="/sign-in?from=integrations">Sign in to Developer Platform</a>
+<a class="j-nav-link" href="/connections.json">Connection catalog (JSON)</a>
 </div>
 </div>
 <dl>
-<div>
+<!-- public-connections:begin -->
+<div id="connection-console">
 <dt>Console <span>Available</span></dt>
-<dd>Set up your workspace, register apps and see service details for an environment.</dd>
+<dd>Set up your workspace and see what each environment can use. Create an account or sign in. Choose an organization, project, application and environment.</dd>
 </div>
-<div>
-<dt>HTTP API <span>Available</span></dt>
-<dd>Sign in and open Developer Platform for versioned endpoints, examples and the permissions each operation requires.</dd>
+<div id="connection-rest-api">
+<dt>REST API <span>Available</span></dt>
+<dd>Find versioned HTTP operations and the access each one requires. Sign in and open Developer Platform for your environment to view the API reference.</dd>
 </div>
-<div>
-<dt>GitHub <span>Binding readback</span></dt>
-<dd>Inspect a registered repository binding in your workspace. Self-service connection, builds and deployments are in development.</dd>
+<div id="connection-github-ci">
+<dt>GitHub and CI <span>Limited</span></dt>
+<dd>View an existing GitHub repository binding. Self-service builds and deployments are in development. Sign in, select an application and environment, and open Repository connections.</dd>
 </div>
-<div>
-<dt>Engineering Agents <span>In development</span></dt>
-<dd>Approve a connection once, give it access to a specific environment, and revoke it from your workspace.</dd>
+<div id="connection-mcp">
+<dt>MCP <span>In development</span></dt>
+<dd>Connect agents to scoped PAIGE Cloud tools using the Model Context Protocol. Use Developer Platform to explore supported operations. Hosted MCP connection instructions are pending.</dd>
 </div>
-<div>
-<dt>SDK, CLI and MCP <span>In development</span></dt>
-<dd>Client libraries, terminal tools and MCP will use the same versioned operations and scoped permissions as the API.</dd>
+<div id="connection-cli">
+<dt>CLI <span>In development</span></dt>
+<dd>Work with PAIGE Cloud from a terminal. Use the Console or the API reference in Developer Platform while CLI setup is in development.</dd>
 </div>
-<div>
-<dt>Ask PAIGE and automation <span>In development</span></dt>
-<dd>Get guidance in the Console. Governed actions from conversations and automated workflows require their own supported operations.</dd>
+<div id="connection-sdk">
+<dt>SDK <span>In development</span></dt>
+<dd>Use client libraries to call PAIGE Cloud operations from your code. Start with the versioned API reference in Developer Platform. Public SDK packages are pending.</dd>
 </div>
+<div id="connection-webhooks">
+<dt>Webhooks <span>In development</span></dt>
+<dd>Connect event-driven workflows to PAIGE Cloud. Customer webhook registration and event verification instructions are pending.</dd>
+</div>
+<div id="connection-conversation">
+<dt>Conversation <span>In development</span></dt>
+<dd>Ask for guidance and review scoped actions in conversation. Open the Console for guidance. Running actions from a conversation is in development.</dd>
+</div>
+<div id="connection-applications">
+<dt>Applications <span>In development</span></dt>
+<dd>Connect a running application to PAIGE Cloud services with its own identity. Register the application and environment in the Console. Application service connections are in development.</dd>
+</div>
+<!-- public-connections:end -->
 </dl>
 </section>
 <section class="j-hosting" id="j-hosting" aria-labelledby="j-hosting-title">
