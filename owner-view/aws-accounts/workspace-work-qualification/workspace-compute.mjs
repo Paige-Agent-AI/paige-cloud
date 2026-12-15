@@ -127,7 +127,7 @@ function lookupKey(query) {
 // must return after COMMIT. The effect adapter rechecks authority at consumption.
 export function workspaceCompute({ claimCommitted, resolveProfile, readPriorCheckpoint,
   authorizeEffect, writeLaunchDescriptor, sendLaunch, sendTermination, readAuthorizedReservation,
-  observeRuntime, settleOriginalWork, readExpiredReservation, endExpiredIncarnation, now = Date.now }) {
+  observeRuntime, readRecordedUsage, settleOriginalWork, readExpiredReservation, endExpiredIncarnation, now = Date.now }) {
   async function submitWorkspaceOperation(value) {
     const intent = readIntent(value);
     if (!intent) return unverified();
@@ -230,5 +230,58 @@ export function workspaceCompute({ claimCommitted, resolveProfile, readPriorChec
     }
   }
 
-  return Object.freeze({ submitWorkspaceOperation, readWorkspace: observe, reconcileWorkspace });
+  async function readRecoveryBinding(query, expectedMark) {
+    const lookup = lookupKey(query);
+    if (!lookup) return null;
+    const binding = reservationBinding(await readAuthorizedReservation(lookup), lookup);
+    return binding && (!expectedMark || same(binding.mark, expectedMark, markKeys)) ? { lookup, binding } : null;
+  }
+
+  // These read ports fit the original Developer Platform recovery reader. The
+  // final current-authority comparison remains with that reader.
+  const recoveryPorts = Object.freeze({
+    async readAuthorizedWork(query) {
+      try {
+        const found = await readRecoveryBinding(query);
+        return found ? { ...found.lookup, ...found.binding.mark } : null;
+      } catch {
+        return null;
+      }
+    },
+    async readRuntime(query) {
+      try {
+        if (!validMark(query?.work)) return null;
+        const found = await readRecoveryBinding(query, query.work);
+        if (!found) return null;
+        const { lookup, binding } = found;
+        const observed = await observeRuntime(binding);
+        if (!sameBinding(observed, binding) || !matches(observed.receiptId, uuid) ||
+            !matches(observed.instanceId, instance) || !(time(observed.observedAt) <= now()) ||
+            !['provisioning', 'running', 'terminating', 'terminated'].includes(observed.state)) return null;
+        const cleanup = observed.state === 'terminated' && observed.cleanup?.rootVolumeDeleted === true &&
+          observed.cleanup?.networkInterfaceDeleted === true && matches(observed.cleanup.receiptId, uuid)
+          ? { state: 'verified', receiptId: observed.cleanup.receiptId } : { state: 'unverified' };
+        return { ...lookup, ...binding.mark, state: observed.state, cleanup };
+      } catch {
+        return null;
+      }
+    },
+    async readUsage(query) {
+      try {
+        if (!validMark(query?.work)) return null;
+        const found = await readRecoveryBinding(query, query.work);
+        if (!found) return null;
+        const { lookup, binding } = found;
+        const usage = await readRecordedUsage(binding);
+        if (!sameBinding(usage, binding) || !matches(usage.instanceId, instance) ||
+            !matches(usage.receiptId, uuid) || !matches(usage.observationReceiptId, uuid) ||
+            !Number.isSafeInteger(usage.runtimeMilliseconds) || usage.runtimeMilliseconds < 0) return null;
+        return { ...lookup, ...binding.mark, receiptId: usage.receiptId, runtimeMilliseconds: usage.runtimeMilliseconds };
+      } catch {
+        return null;
+      }
+    }
+  });
+
+  return Object.freeze({ submitWorkspaceOperation, readWorkspace: observe, reconcileWorkspace, recoveryPorts });
 }

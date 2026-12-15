@@ -199,3 +199,34 @@ test('verified termination, cleanup and same-attempt consumption settle the orig
   assert.equal((await f.reconcileWorkspace(key)).state, 'settled');
   assert.equal(f.effects.settled.length, 1);
 });
+
+test('original recovery Work and runtime ports withhold a different mark and all withdrawn reads', async () => {
+  const f = fixture();
+  await f.submitWorkspaceOperation(create);
+  const read = f.recoveryPorts;
+  assert.deepEqual(await read.readAuthorizedWork(key), { ...key, ...mark });
+  assert.deepEqual(await read.readRuntime({ ...key, work: mark }), { ...key, ...mark, state: 'running', cleanup: { state: 'unverified' } });
+  assert.equal(await read.readRuntime({ ...key, work: { ...mark, workId: id(18) } }), null);
+  f.revoke();
+  assert.equal(await read.readAuthorizedWork(key), null);
+  assert.equal(await read.readRuntime({ ...key, work: mark }), null);
+});
+
+test('recovery projects verified cleanup and retained consumption independently', async () => {
+  let recorded = null;
+  const f = fixture({ readRecordedUsage: async () => recorded });
+  await f.submitWorkspaceOperation(create);
+  const read = f.recoveryPorts;
+  const query = { ...key, work: mark };
+  const terminated = { state: 'terminated', receiptId: id(19), instanceId, observedAt: new Date(start).toISOString(),
+    cleanup: { receiptId: id(20), rootVolumeDeleted: true, networkInterfaceDeleted: true } };
+  f.setRuntime(terminated);
+  assert.deepEqual((await read.readRuntime(query)).cleanup, { state: 'verified', receiptId: id(20) });
+  assert.equal(await read.readUsage(query), null);
+  recorded = { ...f.saved, receiptId: id(21), instanceId, runtimeMilliseconds: 173000, observationReceiptId: id(19) };
+  assert.deepEqual(await read.readUsage(query), { ...key, ...mark, receiptId: id(21), runtimeMilliseconds: 173000 });
+  recorded = { ...recorded, plan: { ...plan, incarnation: id(22) } };
+  assert.equal(await read.readUsage(query), null);
+  assert.equal(f.effects.settled.length, 0);
+  assert.equal(f.effects.launched.length, 1);
+});
