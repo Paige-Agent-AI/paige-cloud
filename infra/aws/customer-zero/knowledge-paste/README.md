@@ -39,3 +39,41 @@ on rollback; preserve committed Work/results/receipts and original recovery.
 No production configuration, role, grant, migration, trigger or route is part
 of this receiving change. It cannot run a customer job until these original
 dependencies are qualified. An isolated package test is not production proof.
+
+## Returning to an original saved paste result
+
+The packaged `knowledge-paste-history.mjs` is read-only receiving code. It
+requires a **single original authorized joint-read port** supplied by the
+original Accounts/Trust, Work, Knowledge and Rail owners, not a sequence of
+independent selectors that might leak after revocation. The port must check
+current session/grant, original marked operation, Work version (decimal string),
+attempt, actor, tenant, retained draft document and exact completion revision;
+it must return an authorized binding, the native `read_tenant_knowledge_pending`
+detail projection and exactly one matching immutable original Rail row or null.
+This is an internal receiver requirement, not an existing deployed API or new
+authority. A missing port or stale or mismatched selection fails closed.
+
+Original source (SaaS `79e2f303`):
+
+- `20270532010000_knowledge_review_management.sql` blob
+  `378d84ad588f91c1455af59c4af8922b9ba7fb55`: pending-review detail,
+  native Work status and extraction outcome.
+- `20271130020019_knowledge_auth_lock_order.sql` blob
+  `af7bf176c06be90d14c818ee30e3c12b29dca350`: retained paste completion
+  and original Rail call. Knowledge currently passes NULL `job_attempt_id`;
+  a native `capability_succeeded` marker is not same-attempt receipt proof.
+- `docs/brain/paige-receipt-rail-contract.md` blob
+  `efa03aa03b4434f72640f009a08af802175f7137`: original Rail seam and
+  optional durable-job correlation. The receiver expects that exact Work/attempt
+  correlation and document revision, not a synthesized receipt or new writer.
+
+`node --test knowledge-paste-history.test.mjs` exercises controlled synthetic
+joint responses: A/B/reopen A, exact scope/attempt/version, denied/retired
+context, legacy missing and mismatched receipts, completed-but-unrecorded,
+pending or failed Work, changed and non-paste drafts. A receipt is shown only
+when the authorized original immutable row matches the selected attempt and
+document revision. Consumption remains explicitly unverified until the original
+Operations measurement interface is qualified. No customer execution or measured
+cost is asserted by this suite. Native persistence, actual joint authorization,
+retention beyond the unchanged pending review, generic historical Work and
+managed runtime qualification remain with the respective original custodians.
