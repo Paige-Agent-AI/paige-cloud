@@ -6,6 +6,8 @@ import { createEngineeringAgentRenewal } from "../owner-view/aws-accounts/engine
 import { createAccountHandler } from "../owner-view/aws-accounts/handler.mjs";
 import { createRenewablePaigeCloudClient } from "./renewable-connection.mjs";
 
+import { runPaigeCloudCli } from "./cli.mjs";
+
 const origin = "https://paigecloud.tech";
 const owner = "90000000-0000-4000-8000-000000000011";
 const environment = Object.freeze({
@@ -119,10 +121,31 @@ test("one approval, uninterrupted scoped catalog reads, renewal after restart, a
   const restarted = createRenewablePaigeCloudClient(options);
   assert.deepEqual((await restarted.readServiceCatalog()).scope, environment);
   assert.equal(grants.size, 3);
+  const args = ["services", "list", ...Object.entries(environment).flatMap(([key, value]) => ["--" + key, value])];
+  const runCli = async () => {
+    let stdout = "", stderr = "";
+    const exitCode = await runPaigeCloudCli(args, {
+      input: { isTTY: true },
+      stdout: { write: value => { stdout += value; } },
+      stderr: { write: value => { stderr += value; } },
+      fetch,
+      loadRenewableConnection: async () => ({ connectionId, privateKey: options.privateKey, clock })
+    });
+    return { stdout, stderr, exitCode };
+  };
+  const acceptedCli = await runCli();
+  assert.equal(acceptedCli.exitCode, 0);
+  assert.equal(acceptedCli.stderr, "");
+  assert.deepEqual(JSON.parse(acceptedCli.stdout).scope, environment);
+  assert.equal(grants.size, 4);
   assert.equal((await request("DELETE", path + "/" + connectionId, { owner: true })).statusCode, 204);
   await assert.rejects(restarted.readServiceCatalog(), { code: "credential_required" });
   await assert.rejects(restarted.readServiceCatalog(), { code: "renewal_denied" });
-  assert.equal(grants.size, 3);
+  const deniedCli = await runCli();
+  assert.equal(deniedCli.exitCode, 1);
+  assert.equal(deniedCli.stdout, "");
+  assert.match(deniedCli.stderr, /denied Agent renewal/);
+  assert.equal(grants.size, 4);
 });
 
 test("invalid receipts never reach the catalog, and transport failure does not retry or expose the proof", async () => {

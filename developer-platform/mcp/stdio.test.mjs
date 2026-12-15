@@ -15,7 +15,9 @@ const scope = { organization: "90000000-0000-4000-8000-000000000001", project: "
 const credential = `pcag_v1.90000000-0000-4000-8000-000000000002.${"a".repeat(43)}.${"b".repeat(43)}`;
 const url = `https://paigecloud.tech/api/cloud/v1/organizations/${scope.organization}/projects/${scope.project}` +
   `/applications/${scope.application}/environments/${scope.environment}/services`;
-const catalog = { schema: "paige.cloud.environment-service-catalog.v1", catalogVersion: 1, scope, services: [] };
+const service = { id: "cloud.object-storage", family: "backend-services", name: "Object storage",
+  entitlement: { state: "unknown" }, operationalAvailability: { state: "unverified" }, recordEvidence: { state: "unknown" } };
+const catalog = { schema: "paige.cloud.environment-service-catalog.v1", catalogVersion: 1, scope, services: [service] };
 const env = { PAIGE_ORGANIZATION_ID: scope.organization, PAIGE_PROJECT_ID: scope.project,
   PAIGE_APPLICATION_ID: scope.application, PAIGE_ENVIRONMENT_ID: scope.environment,
   PAIGE_CLOUD_AGENT_CREDENTIAL: credential };
@@ -29,7 +31,7 @@ const fixture = "data:text/javascript;base64," + Buffer.from(`
         options.headers["X-Paige-Engineering-Agent"] !== process.env.PAIGE_CLOUD_AGENT_CREDENTIAL) {
       throw new Error("Invalid catalog transport");
     }
-    if (++calls > 1) {
+    if (++calls > 2) {
       return Response.json({ error: process.env.PAIGE_CLOUD_AGENT_CREDENTIAL }, { status: 401 });
     }
     return Response.json(${JSON.stringify(catalog)});
@@ -48,7 +50,7 @@ for (const [name, mode] of [["legacy", "legacy"], ["modern", { pin: "2026-07-28"
     t.after(() => client.close());
     await client.connect(transport, { timeout: 6_000 });
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(tool => tool.name), ["read_service_catalog"]);
+    assert.deepEqual(tools.map(tool => tool.name), ["read_service_catalog", "read_service_status"]);
     assert.equal(tools[0].annotations.readOnlyHint, true);
     assert.equal(tools[0].inputSchema.additionalProperties, false);
     const request = { name: "read_service_catalog", arguments: {} };
@@ -61,7 +63,12 @@ for (const [name, mode] of [["legacy", "legacy"], ["modern", { pin: "2026-07-28"
     const first = await client.callTool(request);
     assert.deepEqual(first.structuredContent, catalog);
     assert.deepEqual(JSON.parse(first.content[0].text), catalog);
-    const revoked = await client.callTool(request);
+    const status = { name: "read_service_status", arguments: { serviceId: "cloud.object-storage" } };
+    const recorded = await client.callTool(status);
+    assert.deepEqual(recorded.structuredContent, {
+      schema: "paige.cloud.environment-service-status.v1", catalogVersion: 1, scope, service
+    });
+    const revoked = await client.callTool(status);
     assert.equal(revoked.isError, true);
     assert.match(revoked.content[0].text, /current Engineering Agent credential/);
     assert.ok(!JSON.stringify(revoked).includes(credential));

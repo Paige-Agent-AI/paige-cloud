@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22" },
-  "exports": { ".": "./client.mjs", "./renewable-connection": "./renewable-connection.mjs" },
+  "exports": { ".": "./client.mjs", "./renewable-connection": "./renewable-connection.mjs", "./account-session": "./account-session.mjs" },
   "bin": { "paige-cloud": "./bin/paige-cloud.mjs" },
+  "files": ["account-session.mjs", "bin/paige-cloud.mjs", "cli.mjs", "client.mjs", "renewable-connection.mjs"],
   "scripts": { "test": "node --test *.test.mjs" }
 }
