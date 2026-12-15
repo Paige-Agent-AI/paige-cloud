@@ -19,6 +19,7 @@ const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/proj
 const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|source-admission\/prepare|services|engineering-agents|dns-records|dns-provider|https-status)(?:\/revisions\/([1-9][0-9]{0,9})|\/([a-f0-9-]{36}))?$/;
 const engineeringAgentConnectionPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/engineering-agent-connections(?:\/([a-f0-9-]{36})(\/token)?)?$/;
 const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content|check)|\/review\/([a-f0-9-]{36}))?$/;
+const previewUnitPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview-units(?:\/([a-f0-9-]{36}))?(?:\/(content|check))?$/;
 const registrySourcePath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/source-repository$/;
 const deliverySetupPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/preview\/delivery\/setup$/;
 const productionDeliverySetupPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/production\/delivery\/setup$/;
@@ -143,7 +144,7 @@ function requireResourceId(value) {
 }
 
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
-  privatePreviewRelease, privatePreviewAgent, deliverySetup, githubDeliveryAuthorization, githubDeploymentEvents,
+  privatePreviewRelease, privatePreviewUnits, privatePreviewAgent, deliverySetup, githubDeliveryAuthorization, githubDeploymentEvents,
   productionGitHubWorkflowReceiver, dnsRecords, readHttpsStatus,
   productionDeployments, productionGitHubDeliveryAuthorization, productionRepositoryConnect, detectDnsProvider,
   engineeringAgentAccess, engineeringAgentConnectionsEnabled = false, engineeringAgentRenewal,
@@ -851,6 +852,59 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return result.document ?? reply(200, result.result);
   }
 
+  async function handlePreviewUnit(event, method, [, organization, project, application, environment, unitId, content]) {
+    if (!privatePreviewUnits || !uuid.test(organization) || (unitId && !uuid.test(unitId)) ||
+        (content && !unitId) || (method !== "GET" && (method !== "POST" || content))) {
+      throw new RequestError(404, "not_found");
+    }
+    const actor = await requireAccount(event);
+    const scope = { organization, project, application, environment };
+    const sameScope = value => ["organization", "project", "application", "environment"]
+      .every(field => value?.[field] === scope[field]);
+    const applications = () => records.registryApplications(actor, organization, project);
+    if (method === "GET" && !unitId) {
+      const units = [];
+      for (const unit of (await privatePreviewUnits.list()).filter(unit => sameScope(unit.scope))) {
+        const readable = await privatePreviewUnits.execute(unit.id, { actor, scope, kind: "account",
+          action: "metadata", registeredApplications: applications });
+        if (readable?.status === 200) units.push(unit);
+      }
+      return reply(200, { units });
+    }
+    if (!unitId) throw new RequestError(404, "not_found");
+    const status = await privatePreviewUnits.status(unitId);
+    if (!status || !sameScope(status.scope)) throw new RequestError(404, "not_found");
+    if (method === "GET") {
+      const action = content === "content" ? "content" : "metadata";
+      const result = await privatePreviewUnits.execute(unitId, { actor, scope, kind: "account",
+        action, registeredApplications: applications });
+      if (!result) throw new RequestError(404, "not_found");
+      if (result.status !== 200) throw new RequestError(result.status, result.error);
+      if (!content) return reply(200, status);
+      return result.document ?? reply(200, result.result);
+    }
+    const intent = readJson(event, ["action", "account", "grantActions", "expiresAt", "operationId",
+      "expectedOperation", "digest", "html", "submissionId", "decision"], maxPreviewRequestBytes);
+    if (!["share", "revoke", "close", "publish", "rollback", "submit", "review"].includes(intent.action)) {
+      throw new RequestError(400, "invalid_preview_operation");
+    }
+    if (["share", "revoke", "close"].includes(intent.action)) {
+      const unit = intent.action === "share"
+        ? await privatePreviewUnits.share(unitId, { account: intent.account, actions: intent.grantActions,
+          expiresAt: intent.expiresAt })
+        : intent.action === "revoke" ? await privatePreviewUnits.revoke(unitId, intent.account)
+          : await privatePreviewUnits.close(unitId);
+      if (!unit) throw new RequestError(409, "preview_unit_denied");
+      return reply(200, { id: unit.id, sharedWith: unit.grants.map(grant => grant.account).sort(),
+        ...(unit.revokedAt && { revokedAt: unit.revokedAt }) });
+    }
+    const result = await privatePreviewUnits.execute(unitId, { actor, scope, kind: "account",
+      action: intent.action, intent, registeredApplications: applications });
+    if (!result) throw new RequestError(404, "not_found");
+    if (result.status !== 200) throw new RequestError(result.status, result.error);
+    return result.document ?? reply(200, result.result);
+  }
+
   async function handle(event) {
     const method = event.requestContext?.http?.method;
     const path = event.rawPath;
@@ -940,6 +994,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     }
     const preview = typeof path === "string" && path.match(previewReleasePath);
     if (preview) return handlePrivatePreview(event, method, preview);
+    const previewUnit = typeof path === "string" && path.match(previewUnitPath);
+    if (previewUnit) return handlePreviewUnit(event, method, previewUnit);
     const registrySource = typeof path === "string" && path.match(registrySourcePath);
     if (registrySource) return handleRegistrySource(event, method, registrySource);
     const registry = typeof path === "string" && path.match(registryPath);

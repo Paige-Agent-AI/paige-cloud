@@ -35,26 +35,42 @@ function unitStorage(store, unitId) {
   };
 }
 
-function memoryRegistry() {
-  let entries = {};
+export function memoryPreviewUnitRegistry() {
+  const entries = new Map();
+  const tags = new Map();
+  const snapshot = (id) => entries.has(id) ? { entry: structuredClone(entries.get(id)), tag: tags.get(id) } : null;
   return {
-    async read() { return structuredClone(entries); },
-    async write(next) { entries = structuredClone(next); },
+    async read(id) { return snapshot(id); },
+    async write(id, entry, tag) {
+      if ((tag ?? null) !== (tags.get(id) ?? null)) return false;
+      entries.set(id, structuredClone(entry));
+      tags.set(id, (tags.get(id) ?? 0) + 1);
+      return true;
+    },
+    async list() { return [...entries.keys()].sort().map(id => snapshot(id)); },
+    async remove(id, tag) {
+      if ((tag ?? null) !== (tags.get(id) ?? null)) return false;
+      entries.delete(id);
+      tags.delete(id);
+      return true;
+    },
   };
 }
 
-export function createPreviewUnits({ store, registry = memoryRegistry(), clock = () => new Date() }) {
+export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry(), clock = () => new Date() }) {
   if (typeof store?.readState !== "function" || typeof registry?.read !== "function" ||
-      typeof registry?.write !== "function") throw new TypeError("Original private preview storage and unit registry required");
+      typeof registry?.write !== "function" || typeof registry?.list !== "function" ||
+      typeof registry?.remove !== "function") {
+    throw new TypeError("Original private preview storage and unit registry required");
+  }
   const engines = new Map();
 
   function engineFor(entry) {
     if (!engines.has(entry.id)) {
-      const grants = [];
+      const grants = [...entry.grants];
       const release = createPrivatePreviewRelease({ grants, store: unitStorage(store, entry.id),
         clock: () => new Date(clock()) });
       engines.set(entry.id, { release, grants });
-      for (const grant of entry.grants) grants.push(grant);
     }
     return engines.get(entry.id);
   }
@@ -64,15 +80,20 @@ export function createPreviewUnits({ store, registry = memoryRegistry(), clock =
       slug.test(scope.project ?? "") && slug.test(scope.application ?? "");
   }
 
-  async function save(entries) {
-    await registry.write(entries);
-    return entries;
-  }
-
   function normalizeGrant(scope, grant) {
     if (!uuid.test(grant?.account ?? "") || !Array.isArray(grant?.actions) || !grant.actions.length ||
         grant.actions.some(action => typeof action !== "string") || !Number.isFinite(Date.parse(grant?.expiresAt))) return null;
     return { ...grant, scope: { ...scope }, kind: grant.kind ?? "account" };
+  }
+
+  async function current(id) {
+    const saved = await registry.read(id);
+    return saved && { ...saved.entry, tag: saved.tag };
+  }
+
+  async function persist(entry, tag) {
+    const { tag: _ignored, ...value } = entry;
+    return registry.write(entry.id, value, tag);
   }
 
   return Object.freeze({
@@ -81,83 +102,78 @@ export function createPreviewUnits({ store, registry = memoryRegistry(), clock =
       const normalized = grants.map(grant => normalizeGrant(scope, grant));
       if (normalized.some(grant => grant === null)) return null;
       const id = previewUnitId({ repositoryId, pullNumber, ref });
-      const entries = await registry.read();
-      const expiry = expiresAt ?? new Date(Math.min(Date.parse(clock()) + maxUnitLifetimeMs,
-        Date.parse(clock()) + 7 * 24 * 60 * 60 * 1000)).toISOString();
-      const prior = entries[id];
+      const instant = new Date(clock());
+      const expiry = expiresAt ?? new Date(Math.min(instant.getTime() + maxUnitLifetimeMs,
+        instant.getTime() + 7 * 24 * 60 * 60 * 1000)).toISOString();
+      const prior = await current(id);
       if (prior) {
         if (JSON.stringify(prior.scope) !== JSON.stringify(scope)) return null;
-        const updated = { ...prior, commit, updatedAt: new Date(clock()).toISOString(),
+        const updated = { ...prior, commit, updatedAt: instant.toISOString(),
           expiresAt: Date.parse(expiry) < Date.parse(prior.expiresAt) ? expiry : prior.expiresAt };
-        entries[id] = updated;
-        return (await save(entries))[id];
+        return await persist(updated, prior.tag) ? updated : null;
       }
-      entries[id] = { id, scope, repositoryId: String(repositoryId), pullNumber: pullNumber === undefined ? null : String(pullNumber),
-        ref: ref ?? null, commit, grants: normalized, createdAt: new Date(clock()).toISOString(),
-        updatedAt: new Date(clock()).toISOString(), expiresAt: expiry, revokedAt: null };
-      return (await save(entries))[id];
+      const entry = { id, scope, repositoryId: String(repositoryId),
+        pullNumber: pullNumber === undefined ? null : String(pullNumber), ref: ref ?? null, commit,
+        grants: normalized, createdAt: instant.toISOString(), updatedAt: instant.toISOString(),
+        expiresAt: expiry, revokedAt: null };
+      return await persist(entry, null) ? entry : null;
     },
     async execute(id, input) {
-      const entries = await registry.read();
-      const entry = entries[id];
+      const entry = await current(id);
       if (!entry || entry.revokedAt || Date.parse(entry.expiresAt) <= Date.parse(clock()) ||
           !validScope(input?.scope) || JSON.stringify(input.scope) !== JSON.stringify(entry.scope)) return null;
       return engineFor(entry).release.execute(input);
     },
     async share(id, grant) {
-      const entries = await registry.read();
-      const entry = entries[id];
+      const entry = await current(id);
       if (!entry || entry.revokedAt || Date.parse(entry.expiresAt) <= Date.parse(clock())) return null;
       const normalized = normalizeGrant(entry.scope, grant);
       if (!normalized || Date.parse(normalized.expiresAt) > Date.parse(entry.expiresAt)) return null;
       const grants = [...entry.grants.filter(item => item.account !== normalized.account), normalized];
       engines.get(id)?.grants.splice(0, engines.get(id).grants.length, ...grants);
-      entries[id] = { ...entry, grants };
-      return (await save(entries))[id];
+      const updated = { ...entry, grants };
+      return await persist(updated, entry.tag) ? updated : null;
     },
     async revoke(id, account) {
-      const entries = await registry.read();
-      const entry = entries[id];
+      const entry = await current(id);
       if (!entry || !uuid.test(account ?? "")) return null;
       const grants = entry.grants.filter(item => item.account !== account);
       engines.get(id)?.grants.splice(0, engines.get(id).grants.length, ...grants);
-      entries[id] = { ...entry, grants };
-      return (await save(entries))[id];
+      const updated = { ...entry, grants };
+      return await persist(updated, entry.tag) ? updated : null;
     },
     async close(id) {
-      const entries = await registry.read();
-      const entry = entries[id];
+      const entry = await current(id);
       if (!entry) return null;
-      entries[id] = { ...entry, revokedAt: new Date(clock()).toISOString(), grants: [] };
       engines.get(id)?.grants.splice(0);
-      return (await save(entries))[id];
+      const updated = { ...entry, revokedAt: new Date(clock()).toISOString(), grants: [] };
+      return await persist(updated, entry.tag) ? updated : null;
     },
     async cleanup() {
-      const entries = await registry.read();
       const removed = [];
-      for (const [id, entry] of Object.entries(entries)) {
+      for (const { entry, tag } of await registry.list()) {
         if (entry.revokedAt || Date.parse(entry.expiresAt) <= Date.parse(clock())) {
-          removed.push(id);
-          delete entries[id];
-          engines.delete(id);
+          if (await registry.remove(entry.id, tag)) {
+            removed.push(entry.id);
+            engines.delete(entry.id);
+          }
         }
       }
-      if (removed.length) await save(entries);
       return removed.sort();
     },
     async list() {
-      const entries = await registry.read();
-      return Object.values(entries).map(({ id, scope, repositoryId, pullNumber, ref, commit, createdAt, updatedAt,
-        expiresAt, revokedAt, grants }) => ({ id, scope, repositoryId, pullNumber, ref, commit, createdAt, updatedAt,
-        expiresAt, revokedAt, sharedWith: grants.map(grant => grant.account).sort() }))
+      const entries = await registry.list();
+      return entries.map(({ entry }) => ({ id: entry.id, scope: entry.scope, repositoryId: entry.repositoryId,
+        pullNumber: entry.pullNumber, ref: entry.ref, commit: entry.commit, createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt, expiresAt: entry.expiresAt, revokedAt: entry.revokedAt,
+        sharedWith: entry.grants.map(grant => grant.account).sort() }))
         .sort((left, right) => left.id.localeCompare(right.id));
     },
     async status(id) {
-      const entries = await registry.read();
-      const entry = entries[id];
+      const entry = await current(id);
       if (!entry) return null;
       const state = await store.readState({ ...entry.scope, environment: `${entry.scope.environment}/${id}` });
-      return { id, expiresAt: entry.expiresAt, revokedAt: entry.revokedAt,
+      return { id, scope: entry.scope, expiresAt: entry.expiresAt, revokedAt: entry.revokedAt,
         serving: state?.state?.serving?.digest ?? null, operations: state?.state?.operations?.length ?? 0,
         submissions: state?.state?.submissions?.length ?? 0, sharedWith: entry.grants.map(grant => grant.account).sort() };
     },

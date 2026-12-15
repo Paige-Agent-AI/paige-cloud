@@ -4,6 +4,7 @@ import test from "node:test";
 import { createAccountHandler } from "./handler.mjs";
 import { createPrivatePreviewRelease, parsePrivatePreviewGrants } from "./private-preview-release.mjs";
 import { createPreviewAgentAuthentication, previewAgentHeader, signPreviewAgentRequest } from "./private-preview-agent.mjs";
+import { createPreviewUnits, memoryPreviewUnitRegistry } from "./private-preview-units.mjs";
 
 const organization = "00000000-0000-4000-8000-000000000001";
 const publisher = "00000000-0000-4000-8000-000000000002";
@@ -52,8 +53,10 @@ function setup({ intake = false } = {}) {
       return true;
     }
   };
+  const units = createPreviewUnits({ store: storage, registry: memoryPreviewUnitRegistry(), clock: () => now });
   const handler = createAccountHandler({ origin, edgeKey, enrollmentMode: "members", privatePreviewAgent,
     privatePreviewRelease: createPrivatePreviewRelease({ grants, store: storage, clock: () => now }),
+    privatePreviewUnits: units,
     identity: { async verify(token) { return { email: "user@example.test", account: token.split(".")[1] }; } },
     records: {
       async reserveAccountEmail() { return true; },
@@ -73,7 +76,7 @@ function setup({ intake = false } = {}) {
   }
   const signRequest = (method, body, overrides) => signPreviewAgentRequest(privateKey,
     { agent, origin, method, path: route, body: body && JSON.stringify(body), seconds: now.getTime() / 1000, ...overrides });
-  return { request, blobs, readCounts, onArtifactRead: callback => { artifactHook = callback; }, state: () => state, signRequest,
+  return { request, units, blobs, readCounts, onArtifactRead: callback => { artifactHook = callback; }, state: () => state, signRequest,
     revoke: account => active.delete(account), expire: () => { now = new Date(expiresAt); } };
 }
 
@@ -266,4 +269,28 @@ test("Preview check discards evidence after a deployment change or grant loss", 
   const denied = await request("GET", reviewer, check);
   assert.equal(denied.statusCode, 404);
   assert.deepEqual(JSON.parse(denied.body), { error: "not_found" });
+});
+
+test("a durable preview unit is listed, shared, revoked and closed through the ordinary route", async () => {
+  const f = setup();
+  const unitRoute = `/api/cloud/v1/organizations/${organization}/projects/example/applications/design/environments/preview/private-preview-units`;
+  const expiresAt = "2026-12-01T07:00:00Z";
+  const unit = await f.units.open({ scope: { organization, project: "example", application: "design", environment: "preview" },
+    repositoryId: "1474828190", pullNumber: 7, commit: "a".repeat(40),
+    grants: [{ account: publisher, actions: ["metadata"], expiresAt }] });
+  assert.ok(unit);
+  const list = await f.request("GET", publisher, unitRoute);
+  assert.equal(list.statusCode, 200);
+  assert.equal(JSON.parse(list.body).units.length, 1);
+  assert.equal((await f.request("GET", publisher, `${unitRoute}/${unit.id}`)).statusCode, 200);
+  assert.equal((await f.request("GET", ungranted, `${unitRoute}/${unit.id}`)).statusCode, 404);
+  const share = await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "share", account: reviewer, grantActions: ["metadata"], expiresAt });
+  assert.equal(share.statusCode, 200);
+  assert.deepEqual(JSON.parse(share.body).sharedWith, [publisher, reviewer].sort());
+  const revoke = await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "revoke", account: reviewer });
+  assert.deepEqual(JSON.parse(revoke.body).sharedWith, [publisher]);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`, { action: "close" })).statusCode, 200);
+  assert.equal((await f.request("GET", publisher, `${unitRoute}/${unit.id}/content`)).statusCode, 404);
 });

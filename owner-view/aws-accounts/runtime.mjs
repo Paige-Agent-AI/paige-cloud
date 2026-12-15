@@ -28,6 +28,8 @@ import { createWorkloadObservation, parseInspectionScope, parseInspectionRecover
 import { createPrivatePreviewRelease, parsePrivatePreviewGrants } from "./private-preview-release.mjs";
 import { createPreviewAgentAuthentication } from "./private-preview-agent.mjs";
 import { privatePreviewStorage } from "./private-preview-storage.mjs";
+import { createPreviewUnits } from "./private-preview-units.mjs";
+import { privatePreviewUnitRegistry } from "./private-preview-unit-registry.mjs";
 import { createScopedDnsRecords } from "./dns-records.mjs";
 import { createRoute53DnsRecords } from "./route53-dns-records.mjs";
 import { createDomainDnsProviderDetection, createPublicDnsRoutingCheck } from "./domain-dns-provider.mjs";
@@ -356,6 +358,7 @@ if (CLOUD_INSPECTION_ALIAS) {
 
 const { CLOUD_PREVIEW_TARGET, CLOUD_PREVIEW_GRANTS, CLOUD_PREVIEW_BUCKET, CLOUD_PREVIEW_AGENT_GRANT } = process.env;
 let privatePreviewRelease;
+let privatePreviewUnits;
 let privatePreviewAgent;
 if (CLOUD_PREVIEW_TARGET) {
   try {
@@ -379,6 +382,10 @@ if (CLOUD_PREVIEW_TARGET) {
     privatePreviewRelease = createPrivatePreviewRelease({
       grants,
       store: privatePreviewStorage(new S3Client({}), CLOUD_PREVIEW_BUCKET)
+    });
+    privatePreviewUnits = createPreviewUnits({
+      store: privatePreviewStorage(new S3Client({}), CLOUD_PREVIEW_BUCKET),
+      registry: privatePreviewUnitRegistry(new S3Client({}), CLOUD_PREVIEW_BUCKET)
     });
   } catch {
     console.error("Private Preview is disabled because its configuration could not be validated");
@@ -522,6 +529,7 @@ export const handler = createAccountHandler({
   readHttpsStatus,
   detectDnsProvider: createDomainDnsProviderDetection(),
   privatePreviewRelease,
+  privatePreviewUnits,
   privatePreviewAgent,
   engineeringAgentAccess,
   engineeringAgentConnectionsEnabled,
