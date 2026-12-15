@@ -85,3 +85,59 @@ remain unresolved; all available connected source confirms the gap at the curren
 Cloud boundary. No authoritative ordinary sovereign reader has been handed back.
 This source assessment is independently reviewable; it is not an API contract or
 self-approved release.
+
+
+## 2026-12-15 · original producer handback and commercial discovery integration register
+
+This supersedes the older *unanswered custody request* state above, not the
+historical source or qualification evidence. One combined lead now owns original
+Intelligence and Model Fabric, with ANT-167 as active delivery and ANT-166 for
+original implementation. [Appointment ACK](https://linear.app/paigeagentai/issue/ANT-167#comment-14544950-ba9a-45b2-949d-0d2eb6612f1f) · [Fabric ACK](https://linear.app/paigeagentai/issue/ANT-166#comment-0ed9820b-fe51-4d92-9745-86eed575e190).
+
+| Dependency / accountable writer | Actual changed state | Exact outstanding handback / release prerequisite |
+| --- | --- | --- |
+| Original qualified model availability and public-safe read — ANT-167/166 | Accountable lead accepted. Original Fabric custodian confirms ordinary sovereign discovery missing from accessible source. Recovered restricted original native Fabric candidate `b0526166fd9ec6d167491eb55195dda7f074ad4c` and continuation `fc09be516521aff4f2a531c469dfaa6ecdc1e0a0`; reported exact retained source replay and 307 + 30 mocked tests, not connected canonical GitHub delivery or managed availability. [Fabric handback](https://linear.app/paigeagentai/issue/ANT-166#comment-419e169d-cb3d-4c76-9d03-31b4eae1c68c) | Original restricted custody/review replay and mandatory Flow-by-Flow §69 access tracked by Coordinator. Return canonical original read-only producer, admitted model/service identity, approved field schema, source revision/time/cutoff, no-effect authority and test vectors. No raw protected data or private routing disclosure. |
+| Current scoped discovery authorization — ANT-191 | Original writer accepted; [exact decision gap](https://linear.app/paigeagentai/issue/ANT-167#comment-55e396d0-b853-4b55-add0-785c8e193ba8). Registered Intelligence production application is not entitlement; `services.catalog.read` is not a model-operation grant. [Current scoped request](https://linear.app/paigeagentai/issue/ANT-191#comment-aa19026e-3f7c-43e9-9063-bf4c9c16d24e). Draft Accounts #155 at `51fc082c` is a separate 05 database status candidate, not this scoped decision. | Original current authenticated native principal and exact registered org/project/app/environment; explicit discovery decision, operation and safe field visibility, revocation/earliest validity cutoff and original same-primary or equivalent authoritative recheck. No inferred eligibility, grant, role substitution or consumer-managed decision. |
+| Cloud receiving and catalog coexistence — ANT-169 + ANT-191 | Existing production catalog at `50d08f80` remains 17 entries without Model Services. Existing Mission Control `site/account.js` blob `2b1bc7bdf831b37e78ece0297911e970ff7c5682` contains generic `renderScopedServiceInventory` grouping validated catalog services by family and rendering name/entitlement/availability/evidence. Existing `commercialFamilies` intelligence route hard-codes Events and Execution; `addAutomationServiceCheck` verifies their original unknown/unverified states. No model-specific customer view or operation grant. | Consume only original approved additive catalog row and original read projection, preserving incumbent services and exact scope. Detailed model fields require original approved contract; no new route/ID/DTO guessed. Generic catalog representation does not establish model availability. |
+| Programmatic parity — ANT-187 | Existing REST scoped GET /services read transport; SDK validates exact catalog version, four-scope and unique service IDs; existing CLI/MCP share the same scoped SDK. [Direct joint handoff](https://linear.app/paigeagentai/issue/ANT-187#comment-7c62432a-d971-4db9-9c3b-c2cc2abdc3b6). | Original Developer Platform implements qualified API/SDK/CLI/MCP parity after original service/operation/response is authoritative. Do not overload general catalog grant or add an unqualified inference tool. |
+| Operational freshness, measurements, financial attribution — ANT-188 | No positive production model service verified; historical Preview and original Evals are separate. [Intelligence portfolio handback](https://linear.app/paigeagentai/issue/ANT-167#comment-c782d033-2fae-44cd-862c-485daf76c10f). | Original current placement/health and last-observed time, evidence expiry and unknown state; later if separately authorized, measured Work/model/attempt-linked resource units and actual reconciliation. Discovery itself must not cause model inference. |
+| Independent qualification/release — ANT-182, Infrastructure, Edge & Configuration | Original E3 comparison remains frozen/unscored; E5 pending corrected CPU boot/parity/worker identity and cleanup; offline INT-280 lifecycle is distinct from live Trust admission. [RIA handback](https://linear.app/paigeagentai/issue/ANT-182#comment-1ec30b84-4163-4490-b7a2-d88f3a06ab5d). | Exact original producer + entitlement + receiving composition; current allowed/denied/withdrawn/stale/foreign/malformed scope and no-effect review; applicable protected release, approved financial coverage and authenticated ordinary read acceptance. |
+
+### Portfolio state from original Intelligence (not a customer-visible payload)
+
+* 4B exact pinned release as above: prior private Preview reply and same Work reopen,
+  one original call, retired worker. Current reusable object custody, managed
+  serving and current customer eligibility unverified.
+* Embedding exact pinned release as above: historical acquired manifest and TEI
+  CPU linux/amd64 runtime `sha256:dea45f2894045c6679a26d2327944311ca89bc06e6f4eecfd160937ce63e1896`;
+  runtime notices, bounded boot/parity, current custody and deployment unverified.
+  Original typed embedding binding/scoped compatible index required.
+* 9B exact pinned release as above: no verified acquisition, deployment,
+  serving or eligibility; frozen E3 unscored. No positive selectable entry.
+
+Original [portfolio readback](https://linear.app/paigeagentai/issue/ANT-167#comment-c782d033-2fae-44cd-862c-485daf76c10f)
+distinguishes rights, artifact/placement, qualification, serving, eligibility,
+and historical financial estimates. The passed staging cutoff and 0/4 pilot
+remain separate. None is a positive current customer availability decision.
+
+### One read-only delivery, no second catalog
+
+[Joint producer request](https://linear.app/paigeagentai/issue/ANT-167#comment-53efab52-564f-41df-880b-c9392aa69ef1)
+asks for the original versioned operation and result schema, disclosable model
+identity/version/supported capability, source provenance and license/approved
+use, runtime/placement qualification, actual availability, source revision and
+freshness, and authorized subject/scope/eligibility. These are receiving
+requirements, not field names or a newly appointed protocol. Unknown, stale,
+unavailable and denied must remain distinct; scope mismatch may not return
+another customer's data. Disclosure must be bounded by effective current
+authorization, not cached allow after revocation. Model discovery is distinct
+from selection, consumption and activation. No effect or provider call in read.
+
+First independent delivery: original authorized read-only Model Services
+service-catalog addition plus original safe model projection and corresponding
+Mission Control/programmatic receiving against that exact contract. If only
+a scoped catalog item is eligible first, release it truthfully with unverified
+availability and applicable review; no fabricated detailed model list. Actual
+detailed display remains dependent on original producer and Accounts delivery.
+No positive current availability, permissions, customer acceptance or M-level
+advancement is established by this register. Journey 01 stays model-free.
