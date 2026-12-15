@@ -13,6 +13,10 @@ function matches(pattern, value) {
   return typeof value === "string" && pattern.test(value) && value === value.trim();
 }
 
+export function isWorkloadStoragePin(pin) {
+  return matches(bucketPattern, pin?.bucket) && matches(objectVersionPattern, pin?.dataVersion);
+}
+
 // The caller supplies scope from current authority and registration from the
 // deployment control plane. The provider adapter must be owned by the caller.
 export async function readRegisteredWorkloadStorage(scope, registration, headObject) {
@@ -22,7 +26,7 @@ export async function readRegisteredWorkloadStorage(scope, registration, headObj
   if (!scopeMatches) return { state: "unverified", reason: "scope_mismatch" };
 
   const { bucket, bucketOwner, dataVersion } = registration;
-  if (!matches(bucketPattern, bucket) || !matches(ownerPattern, bucketOwner) || !matches(objectVersionPattern, dataVersion)) {
+  if (!isWorkloadStoragePin(registration) || !matches(ownerPattern, bucketOwner)) {
     return { state: "unverified", reason: "invalid_registration" };
   }
 
