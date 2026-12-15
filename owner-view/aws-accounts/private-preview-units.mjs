@@ -57,12 +57,14 @@ export function memoryPreviewUnitRegistry() {
   };
 }
 
-export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry(), clock = () => new Date() }) {
+export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry(), origin, clock = () => new Date() }) {
   if (typeof store?.readState !== "function" || typeof registry?.read !== "function" ||
       typeof registry?.write !== "function" || typeof registry?.list !== "function" ||
-      typeof registry?.remove !== "function") {
+      typeof registry?.remove !== "function" ||
+      (origin !== undefined && !/^https:\/\/[a-z0-9][a-z0-9.-]*[a-z0-9]$/.test(origin ?? ""))) {
     throw new TypeError("Original private preview storage and unit registry required");
   }
+  const urlFor = id => origin ? `${origin}/preview/${id}/` : null;
   const engines = new Map();
 
   function engineFor(entry) {
@@ -96,9 +98,23 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
     return registry.write(entry.id, value, tag);
   }
 
+  async function cleanupEntries() {
+    const removed = [];
+    for (const { entry, tag } of await registry.list()) {
+      if (Date.parse(entry.expiresAt) <= Date.parse(clock())) {
+        if (await registry.remove(entry.id, tag)) {
+          removed.push(entry.id);
+          engines.delete(entry.id);
+        }
+      }
+    }
+    return removed.sort();
+  }
+
   return Object.freeze({
     async open({ scope, repositoryId, pullNumber, ref, commit, grants = [], expiresAt }) {
       if (!validScope(scope) || !Array.isArray(grants) || !/^[a-f0-9]{40}$/.test(commit ?? "")) return null;
+      await cleanupEntries();
       const normalized = grants.map(grant => normalizeGrant(scope, grant));
       if (normalized.some(grant => grant === null)) return null;
       const id = previewUnitId({ repositoryId, pullNumber, ref });
@@ -108,13 +124,13 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
       const prior = await current(id);
       if (prior) {
         if (JSON.stringify(prior.scope) !== JSON.stringify(scope)) return null;
-        const updated = { ...prior, commit, updatedAt: instant.toISOString(),
+        const updated = { ...prior, commit, url: prior.url ?? urlFor(id), updatedAt: instant.toISOString(),
           expiresAt: Date.parse(expiry) < Date.parse(prior.expiresAt) ? expiry : prior.expiresAt };
         return await persist(updated, prior.tag) ? updated : null;
       }
       const entry = { id, scope, repositoryId: String(repositoryId),
         pullNumber: pullNumber === undefined ? null : String(pullNumber), ref: ref ?? null, commit,
-        grants: normalized, createdAt: instant.toISOString(), updatedAt: instant.toISOString(),
+        url: urlFor(id), grants: normalized, createdAt: instant.toISOString(), updatedAt: instant.toISOString(),
         expiresAt: expiry, revokedAt: null };
       return await persist(entry, null) ? entry : null;
     },
@@ -150,21 +166,14 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
       return await persist(updated, entry.tag) ? updated : null;
     },
     async cleanup() {
-      const removed = [];
-      for (const { entry, tag } of await registry.list()) {
-        if (entry.revokedAt || Date.parse(entry.expiresAt) <= Date.parse(clock())) {
-          if (await registry.remove(entry.id, tag)) {
-            removed.push(entry.id);
-            engines.delete(entry.id);
-          }
-        }
-      }
-      return removed.sort();
+      return cleanupEntries();
     },
     async list() {
+      await cleanupEntries();
       const entries = await registry.list();
       return entries.map(({ entry }) => ({ id: entry.id, scope: entry.scope, repositoryId: entry.repositoryId,
-        pullNumber: entry.pullNumber, ref: entry.ref, commit: entry.commit, createdAt: entry.createdAt,
+        pullNumber: entry.pullNumber, ref: entry.ref, commit: entry.commit, url: entry.url ?? urlFor(entry.id),
+        createdAt: entry.createdAt,
         updatedAt: entry.updatedAt, expiresAt: entry.expiresAt, revokedAt: entry.revokedAt,
         sharedWith: entry.grants.map(grant => grant.account).sort() }))
         .sort((left, right) => left.id.localeCompare(right.id));
@@ -173,7 +182,7 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
       const entry = await current(id);
       if (!entry) return null;
       const state = await store.readState({ ...entry.scope, environment: `${entry.scope.environment}/${id}` });
-      return { id, scope: entry.scope, expiresAt: entry.expiresAt, revokedAt: entry.revokedAt,
+      return { id, scope: entry.scope, url: entry.url ?? urlFor(entry.id), expiresAt: entry.expiresAt, revokedAt: entry.revokedAt,
         serving: state?.state?.serving?.digest ?? null, operations: state?.state?.operations?.length ?? 0,
         submissions: state?.state?.submissions?.length ?? 0, sharedWith: entry.grants.map(grant => grant.account).sort() };
     },

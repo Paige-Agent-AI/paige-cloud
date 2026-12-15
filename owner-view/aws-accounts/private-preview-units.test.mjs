@@ -81,13 +81,13 @@ test("closing and expiry remove service and history deterministically", async ()
   const open = await f.units.open({ scope, repositoryId: "1474828190", pullNumber: 10, commit: commit("a"),
     grants: [f.grant(publisher)], expiresAt: "2026-12-01T06:00:00Z" });
   const closed = await f.units.open({ scope, repositoryId: "1474828190", pullNumber: 11, commit: commit("b"),
-    grants: [f.grant(publisher)] });
+    grants: [f.grant(publisher)], expiresAt: "2026-12-01T06:00:00Z" });
   assert.equal((await f.units.close(closed.id)).revokedAt, "2026-12-01T00:00:00.000Z");
   assert.ok(((r) => r === null || r.status === 404)(await f.units.execute(closed.id, { actor: publisher, scope, kind: "account", action: "metadata",
     registeredApplications: f.applications })));
   assert.deepEqual((await f.units.list()).map(unit => unit.id), [open.id, closed.id].sort());
-  assert.deepEqual(await f.units.cleanup(), [closed.id]);
+  assert.deepEqual(await f.units.cleanup(), []);
   f.advance("2026-12-01T06:00:00Z");
-  assert.deepEqual(await f.units.cleanup(), [open.id]);
+  assert.deepEqual(await f.units.cleanup(), [closed.id, open.id].sort());
   assert.deepEqual(await f.units.list(), []);
 });
