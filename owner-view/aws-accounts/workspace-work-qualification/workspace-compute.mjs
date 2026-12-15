@@ -94,6 +94,11 @@ function sameBinding(value, binding) {
     same(value.plan, binding.plan, planKeys);
 }
 
+function verifiedObservation(observed, binding, now) {
+  return sameBinding(observed, binding) && matches(observed.receiptId, uuid) &&
+    matches(observed.instanceId, instance) && time(observed.observedAt) <= now;
+}
+
 function runtimeEvidence(observed, binding) {
   if (!sameBinding(observed, binding) || !matches(observed.instanceId, instance) ||
       !matches(observed.receiptId, uuid) || !Number.isFinite(time(observed.observedAt))) return null;
@@ -106,7 +111,8 @@ function runtimeEvidence(observed, binding) {
   if (observed.cleanup?.rootVolumeDeleted !== true || observed.cleanup?.networkInterfaceDeleted !== true ||
       !matches(observed.cleanup.receiptId, uuid) || !matches(usage?.receiptId, uuid) ||
       !Number.isSafeInteger(usage.runtimeMilliseconds) || usage.runtimeMilliseconds < 0 ||
-      !sameBinding(usage, binding) || usage.instanceId !== observed.instanceId) return null;
+      !sameBinding(usage, binding) || usage.instanceId !== observed.instanceId ||
+      usage.observationReceiptId !== observed.receiptId) return null;
   return Object.freeze({ ...evidence, checkpoint: retained, cleanupReceiptId: observed.cleanup.receiptId,
     usage: copy(usage, ['receiptId', 'runtimeMilliseconds']) });
 }
@@ -127,7 +133,8 @@ function lookupKey(query) {
 // must return after COMMIT. The effect adapter rechecks authority at consumption.
 export function workspaceCompute({ claimCommitted, resolveProfile, readPriorCheckpoint,
   authorizeEffect, writeLaunchDescriptor, sendLaunch, sendTermination, readAuthorizedReservation,
-  observeRuntime, readRecordedUsage, settleOriginalWork, readExpiredReservation, endExpiredIncarnation, now = Date.now }) {
+  observeRuntime, readRuntimeObservation, readRecordedUsage, settleOriginalWork, readExpiredReservation,
+  endExpiredIncarnation, now = Date.now }) {
   async function submitWorkspaceOperation(value) {
     const intent = readIntent(value);
     if (!intent) return unverified();
@@ -255,8 +262,7 @@ export function workspaceCompute({ claimCommitted, resolveProfile, readPriorChec
         if (!found) return null;
         const { lookup, binding } = found;
         const observed = await observeRuntime(binding);
-        if (!sameBinding(observed, binding) || !matches(observed.receiptId, uuid) ||
-            !matches(observed.instanceId, instance) || !(time(observed.observedAt) <= now()) ||
+        if (!verifiedObservation(observed, binding, now()) ||
             !['provisioning', 'running', 'terminating', 'terminated'].includes(observed.state)) return null;
         const cleanup = observed.state === 'terminated' && observed.cleanup?.rootVolumeDeleted === true &&
           observed.cleanup?.networkInterfaceDeleted === true && matches(observed.cleanup.receiptId, uuid)
@@ -276,12 +282,33 @@ export function workspaceCompute({ claimCommitted, resolveProfile, readPriorChec
         if (!sameBinding(usage, binding) || !matches(usage.instanceId, instance) ||
             !matches(usage.receiptId, uuid) || !matches(usage.observationReceiptId, uuid) ||
             !Number.isSafeInteger(usage.runtimeMilliseconds) || usage.runtimeMilliseconds < 0) return null;
-        return { ...lookup, ...binding.mark, receiptId: usage.receiptId, runtimeMilliseconds: usage.runtimeMilliseconds };
+        const retained = copy(usage, ['receiptId', 'instanceId', 'observationReceiptId', 'runtimeMilliseconds']);
+        const observed = await readRuntimeObservation(binding, retained.observationReceiptId);
+        if (!verifiedObservation(observed, binding, now()) || observed.receiptId !== retained.observationReceiptId ||
+            observed.instanceId !== retained.instanceId) return null;
+        return { ...lookup, ...binding.mark, receiptId: retained.receiptId, runtimeMilliseconds: retained.runtimeMilliseconds };
       } catch {
         return null;
       }
     }
   });
 
-  return Object.freeze({ submitWorkspaceOperation, readWorkspace: observe, reconcileWorkspace, recoveryPorts });
+  function withRecoveryLease(readOriginalRecovery) {
+    return async function readWorkspaceRecovery(query) {
+      try {
+        const before = await readRecoveryBinding(query);
+        if (!before) return null;
+        const { lookup, binding } = before;
+        const result = await readOriginalRecovery(lookup);
+        if (result?.operationId !== lookup.operationId || !same(result.work, binding.mark, markKeys) ||
+            !sameBinding(await readAuthorizedReservation(lookup), binding)) return null;
+        const until = time(binding.plan.resourceUntil);
+        return { ...result, lease: { state: now() < until ? 'active' : 'expired', resourceUntil: new Date(until).toISOString() } };
+      } catch {
+        return null;
+      }
+    };
+  }
+
+  return Object.freeze({ submitWorkspaceOperation, readWorkspace: observe, reconcileWorkspace, recoveryPorts, withRecoveryLease });
 }

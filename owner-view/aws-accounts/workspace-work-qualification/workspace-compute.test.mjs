@@ -187,8 +187,10 @@ test('verified termination, cleanup and same-attempt consumption settle the orig
   assert.equal(f.effects.descriptors.length, 0);
   const terminated = { state: 'terminated', receiptId: id(13), instanceId, observedAt: new Date(start).toISOString(),
     cleanup: { receiptId: id(14), rootVolumeDeleted: true, networkInterfaceDeleted: true } };
-  const usage = { ...f.saved, receiptId: id(15), instanceId, runtimeMilliseconds: 173000 };
+  const usage = { ...f.saved, receiptId: id(15), instanceId, observationReceiptId: id(13), runtimeMilliseconds: 173000 };
   f.setRuntime({ ...terminated, usage: { ...usage, mark: { ...mark, workId: id(20) } } });
+  assert.equal((await f.reconcileWorkspace(key)).state, 'unverified');
+  f.setRuntime({ ...terminated, usage: { ...usage, observationReceiptId: id(17) } });
   assert.equal((await f.reconcileWorkspace(key)).state, 'unverified');
   f.setRuntime({ ...terminated, usage, cleanup: { ...terminated.cleanup, rootVolumeDeleted: false } });
   assert.equal((await f.reconcileWorkspace(key)).state, 'unverified');
@@ -214,7 +216,7 @@ test('original recovery Work and runtime ports withhold a different mark and all
 
 test('recovery projects verified cleanup and retained consumption independently', async () => {
   let recorded = null;
-  const f = fixture({ readRecordedUsage: async () => recorded });
+  const f = fixture({ readRecordedUsage: async () => recorded, readRuntimeObservation: async () => ({ ...f.saved, ...terminated }) });
   await f.submitWorkspaceOperation(create);
   const read = f.recoveryPorts;
   const query = { ...key, work: mark };
@@ -229,4 +231,38 @@ test('recovery projects verified cleanup and retained consumption independently'
   assert.equal(await read.readUsage(query), null);
   assert.equal(f.effects.settled.length, 0);
   assert.equal(f.effects.launched.length, 1);
+});
+
+test('recovery rejects plausible usage references to a different instance or observation', async () => {
+  let recorded;
+  const f = fixture({ readRecordedUsage: async () => recorded, readRuntimeObservation: async (binding, receiptId) => {
+    assert.equal(receiptId, recorded.observationReceiptId);
+    return { ...binding, receiptId: id(19), instanceId, observedAt: new Date(start).toISOString() };
+  } });
+  await f.submitWorkspaceOperation(create);
+  const query = { ...key, work: mark };
+  const valid = { ...f.saved, receiptId: id(21), instanceId, runtimeMilliseconds: 1000, observationReceiptId: id(19) };
+  for (const skew of [{ instanceId: 'i-1123456789abcdef0' }, { observationReceiptId: id(20) }]) {
+    recorded = { ...valid, ...skew };
+    assert.equal(await f.recoveryPorts.readUsage(query), null);
+  }
+  recorded = valid;
+  assert.equal((await f.recoveryPorts.readUsage(query)).receiptId, valid.receiptId);
+});
+
+test('composed recovery distinguishes physical running from a lease at and after expiry', async () => {
+  const f = fixture();
+  await f.submitWorkspaceOperation(create);
+  const recover = f.withRecoveryLease(async input => ({ operationId: input.operationId, work: mark, runtime: 'running' }));
+  const before = await recover(key);
+  assert.equal(before.runtime, 'running');
+  assert.deepEqual(before.lease, { state: 'active', resourceUntil: '2026-12-15T17:30:00.000Z' });
+  f.setNow(Date.parse(plan.resourceUntil));
+  const expired = await recover(key);
+  assert.equal(expired.runtime, 'running');
+  assert.equal(expired.lease.state, 'expired');
+  const withdraw = f.withRecoveryLease(async () => { f.revoke(); return expired; });
+  assert.equal(await withdraw(key), null);
+  assert.equal(f.effects.launched.length, 1);
+  assert.equal(f.effects.expiry.length, 0);
 });
