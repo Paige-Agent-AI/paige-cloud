@@ -51,7 +51,7 @@ test("branch and pull request events open and update one deterministic unit", as
   assert.equal(updated.commit, commit("c"));
   const closed = await f.trigger(pull({ action: "closed", commit: commit("c") }));
   assert.deepEqual(closed, { status: "closed", unitId: pr.unitId });
-  assert.equal((await f.units.status(pr.unitId)).revokedAt, "2026-12-01T00:00:00.000Z");
+  assert.equal((await f.units.status(pr.unitId, scope)).revokedAt, "2026-12-01T00:00:00.000Z");
 });
 
 test("unauthorized enrollment, malformed events and foreign scope change nothing", async () => {
@@ -71,4 +71,18 @@ test("unauthorized enrollment, malformed events and foreign scope change nothing
     assert.deepEqual(await f.trigger(invalid), { status: "ineligible" });
   }
   assert.deepEqual(await f.units.list(), []);
+});
+
+test("the same repository and pull request in two customer bindings never share a unit", async () => {
+  const f = setup();
+  const other = { ...scope, project: "shop" };
+  const second = createPreviewTrigger({ units: f.units,
+    readEnrollment: async () => ({ ...enrollment, scope: other }) });
+  const first = await f.trigger(pull());
+  const foreign = await second(pull());
+  assert.notEqual(first.unitId, foreign.unitId);
+  await f.trigger(pull({ action: "closed" }));
+  assert.notEqual((await f.units.status(first.unitId, scope)).revokedAt, null);
+  assert.equal((await f.units.status(foreign.unitId, other)).revokedAt, null);
+  assert.equal(await f.units.close(foreign.unitId, scope), null);
 });

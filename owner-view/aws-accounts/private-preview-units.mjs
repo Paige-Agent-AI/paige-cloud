@@ -7,15 +7,19 @@ const slug = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const refPattern = /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/;
 const maxUnitLifetimeMs = 14 * 24 * 60 * 60 * 1000;
 
-// The unit is stable across commits of one pull request or branch so an update
-// replaces the preview instead of creating a second deployment.
-export function previewUnitId({ repositoryId, pullNumber, ref }) {
-  if (!positiveId.test(String(repositoryId ?? "")) ||
+// The unit is stable across commits of one pull request or branch and is
+// scoped to one customer binding, so the same repository and PR in two
+// bindings never share an identity.
+export function previewUnitId({ organization, project, application, repositoryId, pullNumber, ref }) {
+  if (!uuid.test(String(organization ?? "")) || !slug.test(String(project ?? "")) ||
+      !slug.test(String(application ?? "")) || !positiveId.test(String(repositoryId ?? "")) ||
       (pullNumber === undefined ? !refPattern.test(ref ?? "") : !positiveId.test(String(pullNumber ?? "")))) {
-    throw new Error("Preview unit requires one repository and pull request or branch");
+    throw new Error("Preview unit requires one customer scope, repository and pull request or branch");
   }
   const name = pullNumber === undefined ? `branch:${ref}` : `pull:${pullNumber}`;
-  const bytes = createHash("sha256").update(`paige.cloud.private-preview.unit.v1:${repositoryId}:${name}`).digest();
+  const bytes = createHash("sha256")
+    .update(`paige.cloud.private-preview.unit.v1:${organization}:${project}:${application}:${repositoryId}:${name}`)
+    .digest();
   const hex = bytes.subarray(0, 16);
   hex[6] = (hex[6] & 0x0f) | 0x50;
   hex[8] = (hex[8] & 0x3f) | 0x80;
@@ -82,6 +86,10 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
       slug.test(scope.project ?? "") && slug.test(scope.application ?? "");
   }
 
+  function sameScope(left, right) {
+    return ["organization", "project", "application", "environment"].every(field => left?.[field] === right?.[field]);
+  }
+
   function normalizeGrant(scope, grant) {
     if (!uuid.test(grant?.account ?? "") || !Array.isArray(grant?.actions) || !grant.actions.length ||
         grant.actions.some(action => typeof action !== "string") || !Number.isFinite(Date.parse(grant?.expiresAt))) return null;
@@ -117,7 +125,8 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
       await cleanupEntries();
       const normalized = grants.map(grant => normalizeGrant(scope, grant));
       if (normalized.some(grant => grant === null)) return null;
-      const id = previewUnitId({ repositoryId, pullNumber, ref });
+      const id = previewUnitId({ organization: scope.organization, project: scope.project,
+        application: scope.application, repositoryId, pullNumber, ref });
       const instant = new Date(clock());
       const expiry = expiresAt ?? new Date(Math.min(instant.getTime() + maxUnitLifetimeMs,
         instant.getTime() + 7 * 24 * 60 * 60 * 1000)).toISOString();
@@ -137,12 +146,21 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
     async execute(id, input) {
       const entry = await current(id);
       if (!entry || entry.revokedAt || Date.parse(entry.expiresAt) <= Date.parse(clock()) ||
-          !validScope(input?.scope) || JSON.stringify(input.scope) !== JSON.stringify(entry.scope)) return null;
+          !validScope(input?.scope) || !sameScope(input.scope, entry.scope)) return null;
       return engineFor(entry).release.execute(input);
     },
-    async share(id, grant) {
+    async find({ scope, repositoryId, pullNumber, ref }) {
+      if (!validScope(scope)) return null;
+      for (const entry of (await registry.list()).map(saved => saved.entry)) {
+        if (sameScope(entry.scope, scope) && entry.repositoryId === String(repositoryId) &&
+            (pullNumber === undefined ? entry.ref === ref : entry.pullNumber === String(pullNumber))) return entry;
+      }
+      return null;
+    },
+    async share(id, grant, scope) {
       const entry = await current(id);
-      if (!entry || entry.revokedAt || Date.parse(entry.expiresAt) <= Date.parse(clock())) return null;
+      if (!entry || !sameScope(entry.scope, scope) || entry.revokedAt ||
+          Date.parse(entry.expiresAt) <= Date.parse(clock())) return null;
       const normalized = normalizeGrant(entry.scope, grant);
       if (!normalized || Date.parse(normalized.expiresAt) > Date.parse(entry.expiresAt)) return null;
       const grants = [...entry.grants.filter(item => item.account !== normalized.account), normalized];
@@ -150,17 +168,17 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
       const updated = { ...entry, grants };
       return await persist(updated, entry.tag) ? updated : null;
     },
-    async revoke(id, account) {
+    async revoke(id, account, scope) {
       const entry = await current(id);
-      if (!entry || !uuid.test(account ?? "")) return null;
+      if (!entry || !sameScope(entry.scope, scope) || !uuid.test(account ?? "")) return null;
       const grants = entry.grants.filter(item => item.account !== account);
       engines.get(id)?.grants.splice(0, engines.get(id).grants.length, ...grants);
       const updated = { ...entry, grants };
       return await persist(updated, entry.tag) ? updated : null;
     },
-    async close(id) {
+    async close(id, scope) {
       const entry = await current(id);
-      if (!entry) return null;
+      if (!entry || !sameScope(entry.scope, scope)) return null;
       engines.get(id)?.grants.splice(0);
       const updated = { ...entry, revokedAt: new Date(clock()).toISOString(), grants: [] };
       return await persist(updated, entry.tag) ? updated : null;
@@ -178,9 +196,9 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
         sharedWith: entry.grants.map(grant => grant.account).sort() }))
         .sort((left, right) => left.id.localeCompare(right.id));
     },
-    async status(id) {
+    async status(id, scope) {
       const entry = await current(id);
-      if (!entry) return null;
+      if (!entry || !sameScope(entry.scope, scope)) return null;
       const state = await store.readState({ ...entry.scope, environment: `${entry.scope.environment}/${id}` });
       return { id, scope: entry.scope, url: entry.url ?? urlFor(entry.id), expiresAt: entry.expiresAt, revokedAt: entry.revokedAt,
         serving: state?.state?.serving?.digest ?? null, operations: state?.state?.operations?.length ?? 0,

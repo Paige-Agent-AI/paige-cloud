@@ -44,7 +44,7 @@ test("pull request and branch units are isolated and stable across commits", asy
   const branch = await f.units.open({ scope, repositoryId: "1474828190", ref: "refs/heads/topic", commit: commit("c"),
     grants: [f.grant(publisher)] });
   assert.equal(new Set([first.id, second.id, branch.id]).size, 3);
-  assert.equal(first.id, previewUnitId({ repositoryId: "1474828190", pullNumber: 7 }));
+  assert.equal(first.id, previewUnitId({ organization, project: "design", application: "design", repositoryId: "1474828190", pullNumber: 7 }));
   const updated = await f.units.open({ scope, repositoryId: "1474828190", pullNumber: 7, commit: commit("d"),
     grants: [f.grant(publisher)] });
   assert.equal(updated.id, first.id);
@@ -56,7 +56,7 @@ test("pull request and branch units are isolated and stable across commits", asy
     registeredApplications: f.applications })));
   assert.ok(((r) => r === null || r.status === 404)(await f.units.execute(first.id, { actor: reviewer, scope, kind: "account", action: "metadata",
     registeredApplications: f.applications })));
-  assert.equal((await f.units.status(first.id)).serving, null);
+  assert.equal((await f.units.status(first.id, scope)).serving, null);
 });
 
 test("sharing and revocation change only the named unit and account", async () => {
@@ -65,15 +65,15 @@ test("sharing and revocation change only the named unit and account", async () =
     grants: [f.grant(publisher)] });
   assert.ok(((r) => r === null || r.status === 404)(await f.units.execute(unit.id, { actor: reviewer, scope, kind: "account", action: "metadata",
     registeredApplications: f.applications })));
-  const shared = await f.units.share(unit.id, f.grant(reviewer));
+  const shared = await f.units.share(unit.id, f.grant(reviewer), scope);
   assert.deepEqual(shared.grants.map(grant => grant.account), [publisher, reviewer].sort());
   assert.equal((await f.units.execute(unit.id, { actor: reviewer, scope, kind: "account", action: "metadata",
     registeredApplications: f.applications }))?.status, 200);
-  const revoked = await f.units.revoke(unit.id, reviewer);
+  const revoked = await f.units.revoke(unit.id, reviewer, scope);
   assert.deepEqual(revoked.grants.map(grant => grant.account), [publisher]);
   assert.ok(((r) => r === null || r.status === 404)(await f.units.execute(unit.id, { actor: reviewer, scope, kind: "account", action: "metadata",
     registeredApplications: f.applications })));
-  assert.equal(await f.units.share(unit.id, { ...f.grant(reviewer), expiresAt: "2027-01-01T00:00:00Z" }), null);
+  assert.equal(await f.units.share(unit.id, { ...f.grant(reviewer), expiresAt: "2027-01-01T00:00:00Z" }, scope), null);
 });
 
 test("closing and expiry remove service and history deterministically", async () => {
@@ -82,7 +82,7 @@ test("closing and expiry remove service and history deterministically", async ()
     grants: [f.grant(publisher)], expiresAt: "2026-12-01T06:00:00Z" });
   const closed = await f.units.open({ scope, repositoryId: "1474828190", pullNumber: 11, commit: commit("b"),
     grants: [f.grant(publisher)], expiresAt: "2026-12-01T06:00:00Z" });
-  assert.equal((await f.units.close(closed.id)).revokedAt, "2026-12-01T00:00:00.000Z");
+  assert.equal((await f.units.close(closed.id, scope)).revokedAt, "2026-12-01T00:00:00.000Z");
   assert.ok(((r) => r === null || r.status === 404)(await f.units.execute(closed.id, { actor: publisher, scope, kind: "account", action: "metadata",
     registeredApplications: f.applications })));
   assert.deepEqual((await f.units.list()).map(unit => unit.id), [open.id, closed.id].sort());

@@ -872,7 +872,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       return reply(200, { units });
     }
     if (!unitId) throw new RequestError(404, "not_found");
-    const status = await privatePreviewUnits.status(unitId);
+    const status = await privatePreviewUnits.status(unitId, scope);
     if (!status || !sameScope(status.scope)) throw new RequestError(404, "not_found");
     if (method === "GET") {
       const action = content === "content" ? "content" : "metadata";
@@ -891,9 +891,9 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (["share", "revoke", "close"].includes(intent.action)) {
       const unit = intent.action === "share"
         ? await privatePreviewUnits.share(unitId, { account: intent.account, actions: intent.grantActions,
-          expiresAt: intent.expiresAt })
-        : intent.action === "revoke" ? await privatePreviewUnits.revoke(unitId, intent.account)
-          : await privatePreviewUnits.close(unitId);
+          expiresAt: intent.expiresAt }, scope)
+        : intent.action === "revoke" ? await privatePreviewUnits.revoke(unitId, intent.account, scope)
+          : await privatePreviewUnits.close(unitId, scope);
       if (!unit) throw new RequestError(409, "preview_unit_denied");
       return reply(200, { id: unit.id, sharedWith: unit.grants.map(grant => grant.account).sort(),
         ...(unit.revokedAt && { revokedAt: unit.revokedAt }) });

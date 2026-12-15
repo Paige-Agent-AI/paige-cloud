@@ -37,13 +37,12 @@ export function createPreviewTrigger({ units, readEnrollment, clock = () => new 
         !Array.isArray(enrollment.grants) || !enrollment.grants.length) {
       return { status: "ineligible" };
     }
-    const unitId = (await units.list()).find(unit =>
-      unit.repositoryId === String(event.repositoryId) &&
-      (pullNumber === undefined ? unit.ref === event.ref : unit.pullNumber === String(pullNumber)))?.id;
+    const existing = await units.find({ scope: enrollment.scope, repositoryId: String(event.repositoryId),
+      pullNumber, ...(pullNumber === undefined ? { ref: event.ref } : {}) });
     if (event.event === "pull_request" && event.action === "closed") {
-      if (!unitId) return { status: "ineligible" };
-      const closed = await units.close(unitId);
-      return closed ? { status: "closed", unitId } : { status: "unavailable", unitId };
+      if (!existing) return { status: "ineligible" };
+      const closed = await units.close(existing.id, enrollment.scope);
+      return closed ? { status: "closed", unitId: existing.id } : { status: "unavailable", unitId: existing.id };
     }
 
     // A duplicate delivery resolves to the same deterministic unit. A
