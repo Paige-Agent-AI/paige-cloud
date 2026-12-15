@@ -11,7 +11,7 @@ const inputDir = process.env.PAIGE_KNOWLEDGE_SOURCE_DIR;
 assert(inputDir, 'Use the two exact canonical original source files');
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const actor=id(1), tenant=id(2), work=id(3), doc=id(4), intent=id(5);
-const body='Project Cedar. Review due Friday. Caf�.';
+const body='Project Cedar. Review due Friday. Caf\u00e9.';
 const hash=createHash('sha256').update(body).digest('hex');
 const binding={sourceKind:'paste',actorId:actor,tenantId:tenant,workId:work,documentId:doc,attempt:1,revision:1};
 const ack={status:'claimed',work_id:work,document_id:doc,replayed:false,revision:1};
