@@ -4,6 +4,9 @@ USER node
 
 FROM base AS verify
 COPY --chown=node:node . .
+WORKDIR /app/aws-accounts
+RUN npm ci --ignore-scripts --no-audit --no-fund
+WORKDIR /app
 RUN node --test
 
 FROM base

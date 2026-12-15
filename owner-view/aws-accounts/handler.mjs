@@ -13,6 +13,7 @@ const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
 const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|source-admission\/prepare|services|engineering-agents)(?:\/revisions\/([1-9][0-9]{0,9})|\/([a-f0-9-]{36}))?$/;
 const engineeringAgentConnectionPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/engineering-agent-connections(?:\/([a-f0-9-]{36})(\/token)?)?$/;
+const deliverySetupPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/preview\/delivery\/setup$/;
 const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content|check)|\/review\/([a-f0-9-]{36}))?$/;
 const maxConfigurationRevision = 2147483647;
 const resourceId = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -126,7 +127,7 @@ function requireResourceId(value) {
 }
 
 export function createAccountHandler({ origin, evaluatorEmails, identity, records, edgeKey, consoleHtml, workloadObservation,
-  privatePreviewRelease, privatePreviewAgent, engineeringAgentAccess, engineeringAgentConnectionsEnabled = false, engineeringAgentRenewal,
+  privatePreviewRelease, privatePreviewAgent, deliverySetup, engineeringAgentAccess, engineeringAgentConnectionsEnabled = false, engineeringAgentRenewal,
   sourceAdmissionPreparation, enrollmentMode = "evaluator-only" }) {
   const site = new URL(origin);
   if (site.protocol !== "https:" || site.origin !== origin) throw new Error("An HTTPS site origin is required");
@@ -446,6 +447,61 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     });
   }
 
+  async function handleDeliverySetup(event, method, [, organization, project, application]) {
+    if (!deliverySetup || !uuid.test(organization) || !["GET", "POST"].includes(method)) {
+      throw new RequestError(404, "not_found");
+    }
+    if (method === "POST" && event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    const actor = await requireAccount(event);
+    const scope = Object.freeze({ organization, project, application, environment: "preview" });
+    const registered = async () => {
+      const apps = await records.registryApplications(actor, organization, project);
+      return Boolean(apps?.some(app => app.id === application && app.environments?.includes(scope.environment)));
+    };
+    if (!await registered()) throw new RequestError(404, "not_found");
+    let intent;
+    if (method === "POST") {
+      intent = readJson(event, ["action", "operationId", "repositoryId", "ref", "expectedOperation", "targetOperationId"]);
+      if (intent.action === "authorize" && Object.keys(intent).length === 1) {
+        intent = { action: "authorize" };
+      } else if (intent.action === "connect" && Object.keys(intent).length === 4 &&
+          typeof intent.operationId === "string" && uuid.test(intent.operationId) &&
+          typeof intent.repositoryId === "string" && /^[1-9][0-9]{0,19}$/.test(intent.repositoryId) &&
+          typeof intent.ref === "string" && /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(intent.ref) &&
+          !/\/\/|\/$/.test(intent.ref)) {
+        intent = { action: "connect", operationId: intent.operationId, repositoryId: intent.repositoryId, ref: intent.ref };
+      } else if (intent.action === "rollback" && Object.keys(intent).length === 4 &&
+          [intent.operationId, intent.expectedOperation, intent.targetOperationId].every(value => typeof value === "string" && uuid.test(value))) {
+        intent = { action: "rollback", operationId: intent.operationId,
+          expectedOperation: intent.expectedOperation, targetOperationId: intent.targetOperationId };
+      } else {
+        throw new RequestError(400, "invalid_delivery_setup_operation");
+      }
+    }
+
+    const revalidate = async () => await requireAccount(event) === actor && await registered();
+    // The protected port owns project administrator authority and checks it at
+    // the original repository/Work effect. This route never elevates a member.
+    const result = await deliverySetup.execute({ actor, scope, intent, revalidate });
+    if (result?.status === 404 || !await revalidate()) throw new RequestError(404, "not_found");
+    if (result?.status === 409) throw new RequestError(409, "delivery_setup_changed");
+    const setup = result?.setup;
+    if (result?.status !== 200 || setup?.contract !== "paige.cloud.delivery.setup.v1" ||
+        !Object.entries(scope).every(([key, value]) => setup.scope?.[key] === value)) {
+      throw new RequestError(503, "delivery_setup_unavailable");
+    }
+    const { phase, repository, eligibleRefs, actions, workflow, serving, rollback, authorizationUrl } = setup;
+    return reply(200, {
+      contract: setup.contract, scope, phase, eligibleRefs,
+      repository: repository && { id: repository.id, name: repository.name },
+      actions: actions && { authorize: actions.authorize === true, connect: actions.connect === true, rollback: actions.rollback === true },
+      workflow: workflow && { yaml: workflow.yaml, reviewUrl: workflow.reviewUrl },
+      serving: serving && { url: serving.url, commit: serving.commit, operationId: serving.operationId },
+      rollback: rollback && { commit: rollback.commit, operationId: rollback.operationId },
+      ...(intent?.action === "authorize" && { authorizationUrl }),
+    });
+  }
+
   async function handlePrivatePreview(event, method, [, organization, project, application, environment, content, submissionId]) {
     if (!privatePreviewRelease || !uuid.test(organization) ||
         (submissionId && !uuid.test(submissionId)) ||
@@ -522,6 +578,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     if (workload?.[5] === "repository-binding" && !workload[6]) return handleRepositoryBinding(event, method, workload);
     if (workload?.[5] === "source-admission/prepare" && !workload[6]) return handleSourceAdmissionPreparation(event, method, workload);
     if (workload?.[5] === "services" && !workload[6]) return handleServiceCatalog(event, method, workload);
+    const setup = typeof path === "string" && path.match(deliverySetupPath);
+    if (setup) return handleDeliverySetup(event, method, setup);
     const preview = typeof path === "string" && path.match(previewReleasePath);
     if (preview) return handlePrivatePreview(event, method, preview);
     const registry = typeof path === "string" && path.match(registryPath);
