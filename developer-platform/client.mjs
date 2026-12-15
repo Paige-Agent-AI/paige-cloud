@@ -11,6 +11,7 @@ const failureMessages = {
   renewal_unavailable: "Could not renew the Cloud Agent credential.",
   access_denied: "Cloud denied this operation in the selected environment.",
   not_found: "This operation is unavailable in the selected environment.",
+  service_not_listed: "This service is not listed for the selected environment.",
   rate_limited: "Cloud request limit reached. Try again later.",
   service_unavailable: "Could not reach the Cloud service catalog.",
   invalid_response: "Cloud returned unverified service catalog evidence.",
@@ -50,6 +51,34 @@ function validCatalogServices(services) {
   return validRows && new Set(services.map(service => service.id)).size === services.length;
 }
 
+export function isEnvironmentCatalog(catalog, scope) {
+  return catalog?.schema === catalogSchema && catalog.catalogVersion === 1 &&
+    validCatalogServices(catalog.services) &&
+    Object.entries(scope).every(([key, value]) => catalog.scope?.[key] === value);
+}
+
+export function checkedServiceId(id) {
+  if (typeof id !== "string" || id !== id.trim() || !/^cloud\.[a-z][a-z0-9-]{0,63}$/.test(id)) {
+    throw new TypeError("Specify a Cloud service ID from the environment catalog.");
+  }
+  return id;
+}
+
+export async function readCloudServiceStatus(readCatalog, serviceId, expectedScope) {
+  const id = checkedServiceId(serviceId);
+  const scope = checkedEnvironment(expectedScope);
+  const catalog = await readCatalog();
+  if (!isEnvironmentCatalog(catalog, scope)) throw new PaigeCloudError("invalid_response");
+  const service = catalog.services.find(row => row.id === id);
+  if (!service) throw new PaigeCloudError("service_not_listed");
+  return {
+    schema: "paige.cloud.environment-service-status.v1",
+    catalogVersion: catalog.catalogVersion,
+    scope,
+    service
+  };
+}
+
 export function engineeringAgentCredentialId(credential) {
   const format = typeof credential === "string" && credential.length === 132 && credentialPattern.exec(credential);
   return format && uuid.test(format[1]) ? format[1] : null;
@@ -85,8 +114,7 @@ export function createPaigeCloudClient({ engineeringAgentCredential, fetch: tran
       }
       const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
       const catalog = type === "application/json" ? await response.json().catch(() => null) : null;
-      if (catalog?.schema !== catalogSchema || catalog.catalogVersion !== 1 || !validCatalogServices(catalog.services) ||
-          !Object.entries(scope).every(([key, value]) => catalog.scope?.[key] === value)) {
+      if (!isEnvironmentCatalog(catalog, scope)) {
         throw new PaigeCloudError("invalid_response");
       }
       return catalog;

@@ -22,6 +22,8 @@ $env:PAIGE_CLOUD_AGENT_CREDENTIAL |
   node developer-platform/bin/paige-cloud.mjs services list --organization $env:PAIGE_ORGANIZATION_ID --project $env:PAIGE_PROJECT_ID --application $env:PAIGE_APPLICATION_ID --environment $env:PAIGE_ENVIRONMENT_ID
 ```
 
+For an admitted renewable connection, set `PAIGE_CLOUD_CONNECTION_ID` and `PAIGE_CLOUD_KEY_FILE` in the workload, unset `PAIGE_CLOUD_AGENT_CREDENTIAL`, and run the same command without a pipe. The key file is read from the workload only. The CLI exchanges a signed assertion for a short-lived credential and uses that credential for the catalog read. On denial, check the connection status, exact registered scope, and workload clock.
+
 ## Server-side JavaScript SDK
 
 Import from the same reviewed checkout. Run this in the authorized Node.js workload.
@@ -42,6 +44,14 @@ const catalog = await cloud.readServiceCatalog({
 
 Both clients call the same registered environment's HTTPS `GET /services` operation at `paigecloud.tech`. Accounts verifies the grant and current authority for each request. An expired, revoked or differently scoped credential is denied. Keep credentials out of interactive command lines, browser code and diagnostic output.
 
+## Browser account-session SDK
+
+Import `createPaigeCloudAccountClient` from `@paige-cloud/developer-platform/account-session` in an application running on `https://paigecloud.tech`. Sign in using the ordinary Cloud flow. The client uses the existing browser session and never returns or accepts its cookie or an Agent credential.
+
+Use `readCapabilities()` for the v1 operation reference, then `listProjects(organization)` and `listApplications({ organization, project })` to select registered scope. Pass its four IDs to `readRepositoryBinding(scope)` or `readServiceCatalog(scope)`. A null repository binding means no current registered binding was returned. It does not establish the GitHub installation's health or grant access to a repository. Catalog entries describe the service and its current evidence, availability and entitlement.
+
+A 401 requires normal sign-in. A 404 means the requested resource was unavailable in the current scope. A network failure can be retried by the caller as a fresh read. This client performs only GET requests and does not automatically retry.
+
 ## MCP
 
 From the reviewed checkout, install the locked dependencies with `npm --prefix developer-platform/mcp ci --omit=dev --ignore-scripts`. Configure the MCP host to launch Node.js with the absolute path to `developer-platform/mcp/stdio.mjs`.
@@ -51,6 +61,12 @@ Supply the four scope variables used above. For a renewable connection, configur
 Run this transport in a supported customer-controlled process or CI host. It runs on standard input and output. Hosted HTTP MCP and its client authentication require separate qualification.
 
 Use `npm --prefix developer-platform test` to qualify the source checkout. The tests exercise the Accounts handler with synthetic identities, including continuity of an existing grant after public signup opens and denial of new temporary issuance.
+
+### Read one service's status
+
+Use the same scope and credential as the catalog read. In the CLI, replace `services list` with `services show` and add `--service cloud.object-storage`. In MCP, call `read_service_status` with `{"serviceId":"cloud.object-storage"}`. In the SDK, call `readCloudServiceStatus(() => cloud.readServiceCatalog(scope), "cloud.object-storage", scope)` using a scoped catalog reader.
+
+Each form fetches the original environment catalog and projects one entry as `paige.cloud.environment-service-status.v1`. Entitlement, operational availability and recorded evidence remain the values returned by Accounts. An unverified entry stays unverified. If the service is absent from the catalog, the status read reports that it is not listed.
 
 ## Renewable Agent SDK
 
