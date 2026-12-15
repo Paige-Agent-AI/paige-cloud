@@ -922,6 +922,29 @@ function addScopedServiceRecordCheck(item, serviceId, scope) {
   });
 }
 
+// Read the existing environment service catalog; a catalog entry is neither an
+// execution grant nor proof of an operational Work/Harness service. Positive
+// states require a qualified original authority/evidence contract before this
+// workbench may present them. The current v1 catalog emits only these unknowns.
+function addAutomationServiceCheck(item, serviceId, scope) {
+  addScopedWorkbenchCheck(item, scope, {
+    label: "Check scoped service availability", path: "/services", schema: "paige.cloud.environment-service-catalog.v1",
+    waiting: "Checking this environment.", signIn: "Sign in again to check this service.",
+    retry: "Could not check qualified service evidence. Try again.",
+    render(status, catalog) {
+      if (catalog.catalogVersion !== 1 || !validCatalogServices(catalog.services)) {
+        throw new Error("Unexpected service catalog");
+      }
+      const service = catalog.services.find(row => row.id === serviceId);
+      if (service?.family !== "intelligence-automation" || service.entitlement.state !== "unknown" ||
+          service.operationalAvailability.state !== "unverified" || service.recordEvidence.state !== "unknown") {
+        throw new Error("Unqualified automation service evidence");
+      }
+      status.textContent = "Entitlement: unknown. Availability: unverified. Evidence: unknown.";
+    }
+  });
+}
+
 function addPrivatePreviewCheck(item, scope) {
   addScopedWorkbenchCheck(item, scope, {
     label: "Check serving Preview", path: "/private-preview/check", schema: "paige.cloud.service-observation.v1",
@@ -967,6 +990,9 @@ function showCommercialFamily(panel, heading, message, family, organization, pro
       const scope = { organization: organization.id, project: project.id,
         application: selection.application.id, environment: selection.environment };
       if (recordId) addScopedServiceRecordCheck(item, recordId, scope);
+      if (key === "events" || key === "execution") {
+        addAutomationServiceCheck(item, key === "events" ? "cloud.event-job" : "cloud.agent-execution", scope);
+      }
       if (key === "deployments" && scope.environment === "preview" &&
           selection.application.privatePreviewActions?.includes("content")) addPrivatePreviewCheck(item, scope);
     }
