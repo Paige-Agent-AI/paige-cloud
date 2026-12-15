@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readRuntimeWorkloadObservation } from "../../../../owner-view/aws-accounts/workload-observation.mjs";
+import { projectWorkloadReleases } from "../../../../owner-view/aws-accounts/workload-releases.mjs";
 
 // Cloud's provider evidence boundary. A matching target is independent evidence of
 // current health. It does not attribute an effect to an approved attempt or permit a retry.
@@ -13,6 +14,66 @@ const aliasName = /^(?![0-9]+$)[a-zA-Z0-9_-]{1,128}$/;
 const scopeFields = ["organization", "project", "application", "environment"];
 const unverified = reason => ({ state: "unverified", reason });
 
+// The caller supplies the redeemed approval snapshot and registered binding. This
+// check compares them to fresh provider reads and carries no authority to dispatch.
+export function verifyRecoveryPreflight(input, now = Date.now()) {
+  const { approved, binding, startedAt, inventory, targetConfiguration } = input ?? {};
+  const { scope, aliasArn, fromVersion, aliasRevision, target } = approved ?? {};
+  if (!scopeFields.every(key => typeof scope?.[key] === "string" && scope[key] && scope[key] === binding?.scope?.[key]) ||
+      typeof aliasArn !== "string" || aliasArn !== binding?.aliasArn ||
+      !aliasArn.endsWith(":live") || !functionArn.test(aliasArn.slice(0, -":live".length)) ||
+      typeof fromVersion !== "string" || !version.test(fromVersion) ||
+      typeof aliasRevision !== "string" || !aliasRevision.trim() ||
+      typeof target?.version !== "string" || !version.test(target.version) ||
+      target.version === fromVersion || typeof target.codeSha256 !== "string" || !codeDigest.test(target.codeSha256) ||
+      !Object.hasOwn(target, "configuration")) {
+    return unverified("invalid_approved_scope_or_target");
+  }
+  if (!freshObservation(startedAt, now)) return unverified("stale_or_missing_observation");
+  const releases = inventory && projectWorkloadReleases(inventory, scope, aliasArn, now);
+  if (releases?.liveAliasVersion !== fromVersion || inventory.before?.RevisionId !== aliasRevision ||
+      !hasUnweightedRouting(inventory.before) || !hasUnweightedRouting(inventory.after)) {
+    return unverified("approved_serving_revision_changed");
+  }
+  const verifiedRelease = releases.versions.find(release => release.version === target.version);
+  const listedVersion = inventory.versions.Versions.find(record => record.Version === target.version);
+  const functionVersionArn = aliasArn.slice(0, -":live".length) + ":" + target.version;
+  if (verifiedRelease?.codeSha256 !== target.codeSha256 ||
+      (listedVersion.State !== undefined && listedVersion.State !== "Active") || listedVersion.Environment?.Error !== undefined ||
+      targetConfiguration?.FunctionArn !== functionVersionArn || targetConfiguration.Version !== target.version ||
+      targetConfiguration.State !== "Active" || targetConfiguration.CodeSha256 !== target.codeSha256 ||
+      targetConfiguration.Environment?.Error !== undefined) return unverified("approved_target_not_verified");
+
+  const configuration = target.configuration;
+  const settings = targetConfiguration.Environment?.Variables;
+  const listedSettings = listedVersion.Environment?.Variables;
+  if (!scopeFields.every(key => settings?.["CLOUD_WORKLOAD_" + key.toUpperCase()] === scope[key]) ||
+      !["CLOUD_SETTINGS_REVISION", "CLOUD_SETTINGS_DIGEST", "CLOUD_SETTINGS_VERSION"]
+        .every(key => settings?.[key] === listedSettings?.[key])) return unverified("approved_configuration_not_verified");
+  const matchingSettings = configuration === null
+    ? verifiedRelease.pinnedRevision === null
+    : Number.isInteger(configuration?.revision) && configuration.revision === verifiedRelease.pinnedRevision &&
+      typeof configuration?.digest === "string" && configuration.digest === settings?.CLOUD_SETTINGS_DIGEST &&
+      typeof configuration?.version === "string" && configuration.version === settings?.CLOUD_SETTINGS_VERSION;
+  if (!matchingSettings) return unverified("approved_configuration_not_verified");
+  return { state: "precondition_verified", aliasRevision, fromVersion, targetVersion: target.version };
+}
+
+function hasUnweightedRouting(alias) {
+  const routing = alias?.RoutingConfig;
+  if (routing === undefined) return true;
+  if (!routing || typeof routing !== "object" || Array.isArray(routing) ||
+      Object.keys(routing).some(key => key !== "AdditionalVersionWeights")) return false;
+  const weights = routing.AdditionalVersionWeights;
+  return weights === undefined || (weights !== null && typeof weights === "object" &&
+    !Array.isArray(weights) && Object.keys(weights).length === 0);
+}
+
+function freshObservation(startedAt, now) {
+  const started = typeof startedAt === "string" ? Date.parse(startedAt) : NaN;
+  return Number.isFinite(now) && Number.isFinite(started) && started <= now && now - started <= 30_000;
+}
+
 export function verifyRecoveryTarget(input, now = Date.now()) {
   const { expected, startedAt, aliasBefore, invocation, configuration, aliasAfter } = input ?? {};
   if (!expected || !functionArn.test(expected.functionArn) || typeof expected.alias !== "string" ||
@@ -22,7 +83,7 @@ export function verifyRecoveryTarget(input, now = Date.now()) {
     return unverified("invalid_target");
   }
   const started = typeof startedAt === "string" ? Date.parse(startedAt) : NaN;
-  if (!Number.isFinite(now) || !Number.isFinite(started) || started > now || now - started > 30_000) {
+  if (!freshObservation(startedAt, now)) {
     return unverified("stale_or_missing_observation");
   }
   const exactAlias = `${expected.functionArn}:${expected.alias}`;
@@ -30,8 +91,7 @@ export function verifyRecoveryTarget(input, now = Date.now()) {
       typeof aliasBefore.RevisionId !== "string" || !aliasBefore.RevisionId ||
       aliasBefore.RevisionId !== aliasAfter.RevisionId ||
       aliasBefore.FunctionVersion !== expected.version || aliasAfter.FunctionVersion !== expected.version ||
-      Object.keys(aliasBefore.RoutingConfig?.AdditionalVersionWeights ?? {}).length ||
-      Object.keys(aliasAfter.RoutingConfig?.AdditionalVersionWeights ?? {}).length) {
+      !hasUnweightedRouting(aliasBefore) || !hasUnweightedRouting(aliasAfter)) {
     return unverified("alias_not_pinned");
   }
   if (configuration?.FunctionArn !== `${expected.functionArn}:${expected.version}` ||

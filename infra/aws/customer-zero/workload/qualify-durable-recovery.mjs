@@ -60,15 +60,45 @@ function sql(statement) {
 
 const [tenant, otherTenant, actor, otherActor, intent, event, act] = Array.from({ length: 7 }, () => crypto.randomUUID());
 const capabilityKey = "cloud_workload_rollback";
-const decision = decideGovernedExecution({
-  caller: { authenticated: true, userId: actor, principal: "person", tenantId: tenant,
-    tenantSource: "server", door: "automation", access: { allowed: true } },
-  capability: { id: capabilityKey, effect: "mutate", availability: "live", outcomeChannel: "rail" },
-  approval: { autonomyLane: "confirm" },
-  requestArgs: {}
-});
-assert.equal(decision.kind, "refuse");
-assert.equal(decision.code, "unclassified_mutation");
+const caller = { authenticated: true, userId: actor, principal: "person", tenantId: tenant,
+  tenantSource: "server", door: "automation", access: { allowed: true } };
+const capability = { id: capabilityKey, effect: "mutate", availability: "live", outcomeChannel: "rail" };
+const proposedTarget = { environment: "qualification", revision: "proposed-revision" };
+const approvedTarget = { environment: "qualification", revision: "approved-revision" };
+const policyInput = { caller, capability, approval: { autonomyLane: "auto" }, requestArgs: proposedTarget };
+const originalDenial = decideGovernedExecution(policyInput);
+assert.equal(originalDenial.kind, "refuse");
+assert.equal(originalDenial.code, "unclassified_mutation");
+
+// Evaluate classification eligibility in memory before touching even the disposable database.
+// The test inputs do not establish live availability, authority, or approval redemption.
+const riskTable = "const RISK: ReadonlyArray<readonly [string, ActionRisk, string]> = [";
+assert.equal(source.risk.split(riskTable).length, 2, "Expected one digest-pinned risk table");
+const trialRisk = source.risk.replace(riskTable,
+  `${riskTable}\n  ["${capabilityKey}", "high", "Changing the serving revision requires customer approval."],`);
+const { decideGovernedExecution: decideTrialPolicy } = await import(
+  moduleUrl(source.spine.replace("../action-risk.ts", moduleUrl(trialRisk))));
+const fixtureClaim = { autonomyLane: "auto", claimedFor: capabilityKey, claimedArgs: approvedTarget };
+const unauthorised = decideTrialPolicy(policyInput);
+assert.equal(unauthorised.kind, "propose");
+assert.equal(unauthorised.audit.laneEffective, "confirm");
+assert.equal(unauthorised.audit.clamped, true);
+
+const deniedCases = [
+  [{ capability: { ...capability, availability: "planned" } }, "capability_planned"],
+  [{ caller: { ...caller, access: { allowed: false } } }, "access_denied"],
+  [{ caller: { ...caller, principal: "service", userId: null } }, "service_principal_may_not_mutate"],
+  [{ capability: { ...capability, outcomeChannel: undefined } }, "outcome_channel_undeclared"],
+  [{ approval: { ...fixtureClaim, claimedFor: "another_operation" } }, "approval_claim_capability_mismatch"]
+];
+for (const [overrides, code] of deniedCases) {
+  const denied = decideTrialPolicy({ ...policyInput, approval: fixtureClaim, ...overrides });
+  assert.equal(denied.kind, "refuse", code);
+  assert.equal(denied.code, code);
+}
+const approved = decideTrialPolicy({ ...policyInput, approval: fixtureClaim });
+assert.equal(approved.kind, "execute");
+assert.deepEqual(approved.args, approvedTarget);
 
 // Test-only prerequisites, followed by the original Work SQL through its protected
 // read seam and the original dispatch-claim function. Keep unrelated tables out.
@@ -189,4 +219,4 @@ console.log(JSON.stringify({ revision, environment: "local_disposable_postgresql
   resumedAcrossConnections: true, reciprocalTenantDenial: true, competingClaimants: 4, adapterInvocations,
   lostClaimReplayDenied: true, unknownOutcomeReplayDenied: true, attemptCeilingEnforced: true,
   successWithoutReadbackDenied: true, intelligenceEvidenceContract: "pass_with_fixtures",
-  cloudMutationAdmission: decision.code }));
+  cloudMutationAdmission: originalDenial.code, spinePolicyCases: deniedCases.length + 3 }));
