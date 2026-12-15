@@ -52,6 +52,13 @@ test("browser API uses the original session, scope, and repository binding witho
   assert.deepEqual(await client.readRepositoryBinding(environment), { binding });
   assert.deepEqual((await client.readServiceCatalog(environment)).scope, environment);
   await assert.rejects(client.readRepositoryBinding(foreign), { code: "not_found" });
+  const workflowBinding = { ...binding, deliveryMethod: "github-actions-oidc.v1", workflowPath: ".github/workflows/release.yml" };
+  current = { ...workflowBinding, sourceConnection: "private-fixture-field" };
+  assert.deepEqual(await client.readRepositoryBinding(environment), { binding: workflowBinding });
+  for (const metadata of [{ workflowPath: undefined }, { deliveryMethod: undefined }, { workflowPath: "release.yml" }]) {
+    current = { ...workflowBinding, ...metadata };
+    await assert.rejects(client.readRepositoryBinding(environment), { code: "invalid_response" });
+  }
   current = null;
   assert.deepEqual(await client.readRepositoryBinding(environment), { binding: null });
   granted = false;

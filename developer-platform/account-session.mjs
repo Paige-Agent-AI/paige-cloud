@@ -50,8 +50,15 @@ function checkedBinding(body) {
       typeof binding.recordedAt !== "string" || !Number.isFinite(Date.parse(binding.recordedAt))) {
     throw new PaigeCloudAccountError("invalid_response");
   }
-  const { repository, repositoryId, ref, recordedAt } = binding;
-  return { binding: { repository, repositoryId, ref, recordedAt } };
+  const { repository, repositoryId, ref, recordedAt, deliveryMethod, workflowPath } = binding;
+  const recorded = { repository, repositoryId, ref, recordedAt };
+  if (deliveryMethod === undefined && workflowPath === undefined) return { binding: recorded };
+  if (deliveryMethod !== "github-actions-oidc.v1" ||
+      typeof workflowPath !== "string" ||
+      /^\.github\/workflows\/[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.ya?ml$/.exec(workflowPath)?.[0] !== workflowPath) {
+    throw new PaigeCloudAccountError("invalid_response");
+  }
+  return { binding: { ...recorded, deliveryMethod, workflowPath } };
 }
 
 export function createPaigeCloudAccountClient({
