@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile, mkdir, copyFile, realpath } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile, mkdir, copyFile, realpath, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -37,6 +37,34 @@ test('exact source package and bounded original ports', async t=>{
       await assert.rejects(packageKnowledgePaste(wrong,join(root,'wrong-package')),/Unreviewed Knowledge source/);
       await assert.rejects(packageKnowledgePaste(inputDir,dest),/must be empty/);
     });
+    await t.test('package exact original Operations receiver and C1 helpers, not its fixtures',async()=>{
+      const pinned={
+        'knowledge-execution-observation.mjs':'ba65e2ec5d3fa23bd197c74dd032c31c4e47527f7faab0a745cea79684315a14',
+        'hvises-work-execution-evidence.mjs':'8949cdfe8c0095142dd9545c8f80701f5889d166700b48d5e8e449fd17a21c0c',
+        'hvises-utc-evidence.mjs':'7654f7495fb73cd76fb8368595e2f09d17d521f083082a053c5c418e12fca7a9'
+      };
+      assert.equal(manifest.operationsRevision,'c065eb275e2582baa2e165c5ed5c2f2eedd6acaf');
+      assert.deepEqual(manifest.operationsSource,pinned);
+      assert.deepEqual(JSON.parse(await readFile(join(dest,'source.json'),'utf8')),manifest);
+      for(const [name,digest] of Object.entries(pinned)) {
+        assert.equal(manifest.output[name],digest);
+        assert.deepEqual(await readFile(join(dest,name)),await readFile(new URL(`./${name}`,import.meta.url)));
+      }
+      assert.ok(!(await readdir(dest)).some(name=>name.endsWith('.test.mjs')));
+      assert.equal(typeof (await import(pathToFileURL(join(dest,'knowledge-execution-observation.mjs')))).readKnowledgeExecutionObservation,'function');
+    });
+    await t.test('refuse changed original Operations receiving input before writing runtime files',async()=>{
+      const altered=join(root,'altered-operations'); await mkdir(altered);
+      for(const name of ['package-knowledge-paste.mjs','knowledge-paste-carrier.mjs','knowledge-paste-history.mjs',
+        'knowledge-execution-observation.mjs','hvises-work-execution-evidence.mjs','hvises-utc-evidence.mjs']) {
+        await copyFile(new URL(`./${name}`,import.meta.url),join(altered,name));
+      }
+      await writeFile(join(altered,'hvises-utc-evidence.mjs'),'export const changed=true;');
+      const changed=await import(pathToFileURL(join(altered,'package-knowledge-paste.mjs')));
+      const rejected=join(root,'rejected-operations');
+      await assert.rejects(changed.packageKnowledgePaste(inputDir,rejected),/Unreviewed Operations source/);
+      assert.deepEqual(await readdir(rejected),[]);
+    });
     let accepted=true, calls=[], callsCaller=0;
     const caller={auth:{async getUser(){callsCaller++;return ok({user:{id:actor}})}},
       async readActiveTenant(){return ok({active_tenant_id:tenant})},
@@ -59,6 +87,14 @@ test('exact source package and bounded original ports', async t=>{
       await assert.rejects(submitPasteOnly(request,caller,{async rpc(){n++;throw new Error('lost response')}},tenant),e=>e.intentId===intent);
       assert.equal(n,1);
     });
+    await t.test('same-intent native replay can omit revision and is not a new dispatch grant',async()=>{
+      let seen=0;
+      const replay={work_id:work,document_id:doc,status:'outcome_unknown',replayed:true};
+      const result=await submitPasteOnly(request,caller,{async rpc(name,args){
+        seen++; assert.equal(name,'submit_knowledge_extraction'); assert.equal(args._intent,intent); return ok(replay);
+      }},tenant);
+      assert.deepEqual(result,replay); assert.equal(seen,1);
+    });
     function worker({startReply=start,completeReply=complete,throwComplete=false}={}) {
       const seen=[];
       return {seen,async rpc(name,args){seen.push([name,args]);
@@ -74,12 +110,62 @@ test('exact source package and bounded original ports', async t=>{
       assert.deepEqual(w.seen.map(x=>x[0]),['start_knowledge_extraction','complete_knowledge_extraction']);
       assert.equal(w.seen[1][1]._hash,hash); assert.equal(w.seen[1][1]._content,body); assert.equal(w.seen[1][1]._attempt,1);
     });
+    await t.test('one packaged synthetic attempt, retained receipt and observation share exact Work and never dispatch on reopen',async()=>{
+      const w=worker();
+      const result=await runAdmittedPasteOnly(binding,w);
+      assert.equal(result.outcome,'capability_succeeded');
+      const submitted=w.seen[1][1];
+      const mark={scope:{organization:id(8),project:'cedar',application:'knowledge',environment:'development'},
+        operationId:id(9),workId:work,actorId:actor,tenantId:tenant,documentId:doc,workVersion:'3',
+        attempt:submitted._attempt,revision:result.revision,sourceKind:'paste'};
+      const receiptId=id(10), sourceRevision='f'.repeat(40);
+      const row={status:'authorized',binding:mark,pending:{contract_version:1,tenant_id:tenant,
+        document_id:doc,revision:result.revision,title:request.title,record_state:'draft',source_binding:null,
+        extraction_source_binding:null,extraction_work_id:work,review_available:true,extraction_outcome:result.outcome,
+        pending_review:{schema_version:1,reviewed_content:null,extraction_version:'utf8-v1',coverage:'complete',extracted_content:submitted._content},
+        work:{work_id:work,work_kind:'knowledge_extract',capability_key:'knowledge.extract',work_status:'succeeded',attempt_count:mark.attempt,max_attempts:3}},
+        terminal_outcome:{...complete,receipt_id:receiptId,receipt_attempt:mark.attempt,result_sha256:submitted._hash},
+        receipt:{id:receiptId,tenant_id:tenant,actor_id:actor,source_kind:'capability_run',source_id:work,
+          source_revision:0,capability_key:'knowledge_extract',outcome:result.outcome,job_attempt_id:`${work}:${mark.attempt}`,
+          detail:{document_id:doc,revision:result.revision,phase:'awaiting_review',result_sha256:submitted._hash}}};
+      // These observations are synthetic fixture data, not measured runtime.
+      const common={operationId:mark.operationId,workId:work,workVersion:3,workAttempt:mark.attempt,
+        scopeKey:Object.values(mark.scope).join('/'),sourceRevision,phase:'execution',source:'fixture-clock'};
+      row.executionObservation={terminalReceiptId:receiptId,sourceRevision,boundaries:[
+        {...common,boundary:'start',receiptId:id(11),observedAt:'2026-12-15T16:00:00.000Z'},
+        {...common,boundary:'end',receiptId:id(12),observedAt:'2026-12-15T16:00:00.250Z'}]};
+      const {readSavedPasteResult}=await import(pathToFileURL(join(dest,'knowledge-paste-history.mjs')));
+      const {readKnowledgeExecutionObservation}=await import(pathToFileURL(join(dest,'knowledge-execution-observation.mjs')));
+      let reads=0; const jointRead=async exact=>{reads++;assert.deepEqual(exact,mark);return structuredClone(row);};
+      const first=await readSavedPasteResult(mark,jointRead,()=>true);
+      const observed=await readKnowledgeExecutionObservation(mark,sourceRevision,jointRead,()=>true);
+      const reopened=await readSavedPasteResult(mark,jointRead,()=>true);
+      assert.equal(first.receipt.receiptId,receiptId); assert.deepEqual(first,reopened);
+      assert.equal(first.result.content,body); assert.deepEqual(observed.receipt,first.receipt);
+      assert.equal(observed.elapsedExecution.milliseconds,250); assert.deepEqual(observed.consumption,{state:'unverified'});
+      assert.equal(reads,3); assert.deepEqual(w.seen.map(x=>x[0]),['start_knowledge_extraction','complete_knowledge_extraction']);
+    });
     await t.test('invalid binding refuses before dispatch and mismatched native acknowledgement never completes',async()=>{
       let w=worker(); await assert.rejects(runAdmittedPasteOnly({...binding,sourceKind:'file'},w)); assert.equal(w.seen.length,0);
       for(const changed of [{source:{object_name:'different.txt'}},{attempt:2},{actor_id:id(9)},{tenant_id:id(9)},{document_id:id(9)},{work_id:id(9)},{revision:2}]) {
         w=worker({startReply:{...start,...changed}});
-        await assert.rejects(runAdmittedPasteOnly(binding,w),/original_paste_dispatch_unverified/);
+        assert.deepEqual(await runAdmittedPasteOnly(binding,w),{ok:false,status:'outcome_unknown',work_id:work});
         assert.equal(w.seen.length,1);
+      }
+    });
+    await t.test('lost, erroneous and incomplete start acknowledgements reconcile the same Work without settlement or retry',async()=>{
+      for(const reply of [
+        ()=>{throw new Error('lost start acknowledgement with private detail')},
+        ()=>({error:{message:'native response could not be reconciled'},data:null}),
+        ()=>undefined,
+        ()=>ok(null),
+        ()=>ok({...start,server_key:undefined}),
+        ()=>ok({...start,server_key:' '})
+      ]) {
+        const seen=[];
+        const uncertain=await runAdmittedPasteOnly(binding,{async rpc(name,args){seen.push([name,args]);return reply()}});
+        assert.deepEqual(uncertain,{ok:false,status:'outcome_unknown',work_id:work});
+        assert.deepEqual(seen,[['start_knowledge_extraction',{_work_id:work}]]);
       }
     });
     await t.test('blocked and recorded/unrecorded are distinct',async()=>{
