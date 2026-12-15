@@ -30,3 +30,23 @@ native primary, history authorization and retained result through the existing
 Cloud release. An unavailable or conflicting execution must reconcile against
 the same Work before another dispatch. Operations accepts independently
 observed consumption against the original Work and attempt once.
+
+## Terminal Work linkage in the authorized historical read
+
+The exact original completion candidate in `6751fd26` attaches the existing
+`receipt_id`, `receipt_attempt` and `result_sha256` fields to the native
+`terminal_outcome` after its Rail row readback. A matching Rail row alone does
+not demonstrate that original Work recorded the completion. The receiving
+port must therefore return the corresponding original terminal completion
+fields in the same authorized joint projection as the selected Work mark,
+pending review and unique original Rail row. It must not reconstruct a
+terminal outcome from a Rail lookup or expose raw Work or receipt data to the
+customer. The receiver checks Work/document/revision/phase/outcome/readback,
+native receipt ID, exact attempt and retained UTF-8 digest; a missing legacy
+terminal link or missing Rail proof remains unverified, and conflicting or
+partial supplied terminal linkage fails closed. Known completed-but-unrecorded
+remains distinct. No new reader service, native writer or metering is added.
+
+The controlled Node tests verify this receiving boundary only. The original
+same-primary authorized joint read, original native admission and replacement
+wake, and approved offline SQL qualification remain required before mounting.
