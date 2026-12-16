@@ -2,6 +2,7 @@ const schema = "paige.cloud.vault-connections.metadata.v1";
 const operation = "vault.connections.metadata.read";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const slug = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const periodKey = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const scopeKeys = ["organization", "project", "application", "environment"];
 const subjects = new Set(["customer", "agent"]);
 const readRefusals = new Set(["denied", "revoked", "expired"]);
@@ -35,17 +36,23 @@ function nativeGeneration(value) {
   return value;
 }
 
-function capacity(snapshot, billingAccountId, scope) {
+function capacity(snapshot, billingAccountId, scope, now, bindingCutoff) {
   const unknown = { state: "unavailable" };
   if (!matches(uuid, billingAccountId) || snapshot?.schema !== "paige.cloud.commercial-account.v1" ||
       snapshot.state !== "authorized" || snapshot.billingAccountId !== billingAccountId ||
       !sameScope(snapshot.scope, scope) || !Array.isArray(snapshot.balances)) return unknown;
+  const period = snapshot.period;
+  const verifiedUntil = utc(period?.verifiedUntil);
+  const cutoff = Math.min(verifiedUntil, bindingCutoff);
+  if (!matches(periodKey, period?.id) || !(utc(period.startsAt) <= now) ||
+      !(verifiedUntil <= utc(period.endsAt)) || !(now < cutoff)) return unknown;
   const capacityRows = snapshot.balances.filter(row => row?.meter === "security.additionalSecrets");
   const [row] = capacityRows;
   if (capacityRows.length !== 1 || row.timing !== "capacity" || row.unit !== "count" ||
       !count(row.limit) || !count(row.used) || !count(row.held) || !count(row.used + row.held) ||
       row.remaining !== Math.max(0, row.limit - row.used - row.held)) return unknown;
-  return { state: "observed", allowance: "additional", limit: row.limit, used: row.used, held: row.held, remaining: row.remaining };
+  return { state: "observed", allowance: "additional", limit: row.limit, used: row.used, held: row.held,
+    remaining: row.remaining, validUntil: new Date(cutoff).toISOString() };
 }
 
 function connectionMetadata(references, rows, now) {
@@ -103,10 +110,11 @@ export function createVaultConnectionsMetadataReader(readCurrent, clock = Date.n
         return response("unavailable");
       }
       if (validUntil <= now) return response("expired");
-      const connections = connectionMetadata(facts.references, facts.connections, now);
+      const disclosureTime = clock();
+      if (!(disclosureTime < validUntil)) return response("expired");
+      const connections = connectionMetadata(facts.references, facts.connections, disclosureTime);
       if (connections === null) return response("unavailable");
-      const managedSecretCapacity = capacity(facts.commercialAccount, facts.billingAccountId, target);
-      if (!(clock() < validUntil)) return response("expired");
+      const managedSecretCapacity = capacity(facts.commercialAccount, facts.billingAccountId, target, disclosureTime, validUntil);
       return {
         ...response("authorized"), scope: target, validUntil: new Date(validUntil).toISOString(), connections,
         managedSecretCapacity, evidence: { readReceiptId: facts.receipt.id, observedAt: facts.receipt.observedAt },

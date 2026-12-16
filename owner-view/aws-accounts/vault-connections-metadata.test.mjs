@@ -14,7 +14,10 @@ const reference = { reference: id(5), generation: 3 };
 const connection = { ...reference, generation: "3", enabled: true, status: "connected", credentialExpiresAt: validUntil };
 const evidence = { id: id(6), observedAt };
 const capacity = { meter: "security.additionalSecrets", timing: "capacity", unit: "count", limit: 5, used: 2, held: 1, remaining: 2 };
-const commercialAccount = { schema: "paige.cloud.commercial-account.v1", state: "authorized", billingAccountId, scope, balances: [capacity] };
+const capacityCutoff = "2026-12-16T20:01:00.000Z";
+const period = { id: "test-december", startsAt: "2026-12-01T00:00:00.000Z",
+  endsAt: "2027-01-01T00:00:00.000Z", verifiedUntil: capacityCutoff };
+const commercialAccount = { schema: "paige.cloud.commercial-account.v1", state: "authorized", billingAccountId, scope, period, balances: [capacity] };
 
 function current(changes) {
   return { ...request, operation, state: "authorized", validUntil, bindingValidUntil: validUntil, billingAccountId,
@@ -39,7 +42,8 @@ test("exact original scope yields safe reference, recorded expiry, capacity and 
     schema: "paige.cloud.vault-connections.metadata.v1", state: "authorized", scope, validUntil,
     connections: [{ reference: reference.reference, state: "connected", availability: "unverified",
       credentialExpiration: { state: "recorded", expiresAt: validUntil } }],
-    managedSecretCapacity: { state: "observed", allowance: "additional", limit: 5, used: 2, held: 1, remaining: 2 },
+    managedSecretCapacity: { state: "observed", allowance: "additional", limit: 5, used: 2, held: 1, remaining: 2,
+      validUntil: capacityCutoff },
     evidence: { readReceiptId: evidence.id, observedAt },
   });
 });
@@ -128,6 +132,29 @@ test("capacity stays unknown for Free or unqualified commercial evidence without
     assert.deepEqual(value.managedSecretCapacity, { state: "unavailable" });
     assert.equal(value.connections.length, 1);
   }
+});
+
+test("capacity requires a current Accounts period and uses the earliest disclosure cutoff", async () => {
+  for (const invalid of [
+    null,
+    { ...period, id: null },
+    { ...period, startsAt: "2026-12-16T20:00:01.000Z" },
+    { ...period, verifiedUntil: "2026-12-16T20:00:00.000Z" },
+    { ...period, verifiedUntil: "2027-01-01T00:00:00.001Z" },
+  ]) {
+    const value = await read({ commercialAccount: { ...commercialAccount, period: invalid } });
+    assert.equal(value.state, "authorized");
+    assert.ok(value.connections.length > 0);
+    assert.deepEqual(value.managedSecretCapacity, { state: "unavailable" });
+  }
+  let checks = 0;
+  const crossed = await read({}, request, () => checks++ ? Date.parse(capacityCutoff) : time);
+  assert.equal(crossed.state, "authorized");
+  assert.deepEqual(crossed.managedSecretCapacity, { state: "unavailable" });
+
+  const bindingEnds = "2026-12-16T20:00:30.000Z";
+  const earlierBinding = await read({ bindingValidUntil: bindingEnds });
+  assert.equal(earlierBinding.managedSecretCapacity.validUntil, bindingEnds);
 });
 
 test("a source error returns only unavailable and never retries the read", async () => {
