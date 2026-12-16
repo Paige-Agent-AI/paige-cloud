@@ -1,4 +1,4 @@
-# ANT-169 - commercial execution allowance receiving handback
+# ANT-169 — commercial execution allowance receiving handback
 
 **Owner-approved Beta Commercial Service Catalog v1.0, 2026-12-16.**
 Source-only candidate, not a deployment, subscription, billing event, entitlement,
