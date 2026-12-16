@@ -13,29 +13,47 @@ async function exact(path,sha){
   return import(url.href);
 }
 const {createFreeHostingReservation}=await exact('free-hosting-reservation.mjs','a2fb4c1e077f71d52d77dea0e6e026ac08ae90ee');
-const {previewCommercialBundleTransition}=await exact('qualification/commercial-bundle-coverage.mjs','5ef305cc2d0ed901c8292a4526941a6d93285ae5');
+const {commercialCatalog,commercialCoverage}=await exact('commercial-catalog-v1.mjs','c8e8112ab0cbe66796aa432af15dbc5f704226f0');
+const {createCommercialAccountReader}=await exact('commercial-account.mjs','ea893dd9433b80ee6bb004a5bbfce3fa0dca6376');
+const {previewCommercialBundleTransition}=await exact('qualification/commercial-bundle-coverage.mjs','4ff1944f98ce23b8feb2d1b12a91bf3ccc535796');
 const A='cloud.event-job',G='cloud.agent-execution';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const scope={organization:id(1),project:'neutral',application:'website',environment:'production'};
 const c=environmentServiceCatalog(scope,{revision:0,configuration:null},{binding:null});
+const actor=id(2),sessionRef=id(3),bindingId=id(4),operationId=id(5),billingAccount=id(6),planRevision=id(7);
+const now=Date.parse('2026-12-16T18:00:00.000Z');
+const validUntil='2026-12-16T19:00:00.000Z', periodStartsAt='2026-12-01T00:00:00.000Z',periodEndsAt='2027-01-01T00:00:00.000Z';
+async function account(offerIds){
+  const purchases=offerIds.map((offerId,i)=>({receiptId:id(20+i),offerId,units:1}));
+  const coverage=commercialCoverage(purchases,true);
+  return createCommercialAccountReader(async req=>({state:'authorized',...req,billingAccountId:billingAccount,validUntil,
+    entitlements:{catalogRevision:commercialCatalog.revision,billingAccountId:billingAccount,validUntil,purchases,freeEligible:true,
+      firstPaidAt:purchases.length?'2026-12-01T00:00:00.000Z':null},
+    usage:{billingAccountId:billingAccount,periodStartsAt,periodEndsAt,validUntil,
+      meters:Object.fromEntries(Object.keys(coverage.limits).map(m=>[m,{used:0,held:0}]))}}),()=>now)({actor,sessionRef,scope});
+}
 const before={bundle:null,individualCategories:[]};
 for(const bundle of ['App','Studio','Complete']){
   const v=previewCommercialBundleTransition(before,{bundle,individualCategories:bundle==='App'?[]:['Automation + Agents']});
   assert.equal(v.state,'review-required');
   const normalized=v.proposed.categoryCoverage.filter(x=>x==='Automation + Agents');
   assert.equal(normalized.length,bundle==='App'?0:1);
-  const coverage=executionCoverage(c,scope,normalized);
+  const projected=await account([bundle.toLowerCase(),...(bundle==='App'?[]:['automation-agents'])]);
+  const coverage=executionCoverage(c,scope,projected);
   assert.equal(coverage[A]?.completedJobs??0,bundle==='App'?0:5000);
   assert.equal(coverage[G]?.completedWorkItems??0,bundle==='App'?0:500);
 }
 const cancelled=previewCommercialBundleTransition({bundle:'Studio',individualCategories:['Automation + Agents']},
   {bundle:null,individualCategories:['Automation + Agents']});
 assert.equal(cancelled.proposed.categoryCoverage.filter(x=>x==='Automation + Agents').length,1);
+for(const [ids,a,g] of [[['automation'],5000,0],[['agent-execution'],0,500],
+  [['automation-agents','automation','agent-execution'],5000,500],[[],0,0]]){
+  const coverage=executionCoverage(c,scope,await account(ids));
+  assert.equal(coverage[A]?.completedJobs??0,a);assert.equal(coverage[G]?.completedWorkItems??0,g);
+}
 
-const actor=id(2),sessionRef=id(3),bindingId=id(4),operationId=id(5),billingAccount=id(6),planRevision=id(7);
 const input={actor,sessionRef,bindingId,operationId,scope};
 let held=null,freeWrites=0,paidCalls=0;
-const now=Date.parse('2026-12-16T18:00:00.000Z');
 const free=createFreeHostingReservation(async(req,fn)=>fn({
   authority:{state:'eligible',offer:'free-v1',...req,billingAccount,planRevision,cutoffAt:'2026-12-16T19:00:00.000Z'},
   ledger:{billingAccount,site:null,periodStartsAt:'2026-12-01T00:00:00.000Z',periodEndsAt:'2027-01-01T00:00:00.000Z',
@@ -50,4 +68,5 @@ assert.equal((await paid('reserve',{serviceId:'cloud.deployment',scope,operation
 assert.equal((await paid('settle',{serviceId:'cloud.deployment',scope,operationId})).state,'not-applicable');
 assert.equal((await paid('reserve',{serviceId:'cloud.repository-binding',scope,operationId})).state,'not-applicable');
 assert.equal(paidCalls,0);
-console.log(JSON.stringify({fixtureOnly:true,incumbentServices:c.services.length,bundleCases:4,freeReservationWrites:freeWrites,paidPortCalls:paidCalls,hostingReleaseUnits:held.amounts.releases}));
+console.log(JSON.stringify({fixtureOnly:true,catalogRevision:commercialCatalog.revision,incumbentServices:c.services.length,bundleCases:4,
+  originalAccountCoverageCases:7,freeReservationWrites:freeWrites,paidPortCalls:paidCalls,hostingReleaseUnits:held.amounts.releases}));
