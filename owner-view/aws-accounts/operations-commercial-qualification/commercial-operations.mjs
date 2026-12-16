@@ -99,20 +99,23 @@ function sameAttempt(receipt, work) {
 
 function verifiedBuild(build, work, now) {
   if (!sameAttempt(build, work) || !["succeeded", "failed", "cancelled"].includes(build.state) ||
-      !(millis(build.completedAt) <= now)) return null;
+      !matches(uuid, build.receiptId) || !(millis(build.completedAt) <= now)) return null;
   return { id: build.buildId, attempt: build.buildAttempt, state: build.state, completedAt: build.completedAt,
     measuredSeconds: count(build.measuredSeconds) ? build.measuredSeconds : null,
     billedSeconds: build.providerBillingVerified === true && count(build.billedSeconds) ? build.billedSeconds : null };
 }
 
-function verifiedServing(observation, work, build, signedArtifact, now) {
+function verifiedServing(observation, work, build, now) {
   const observed = millis(observation?.observedAt);
   if (build?.state !== "succeeded" || !sameAttempt(observation, work) ||
       observation.state !== "verified-serving" || !matches(uuid, work.releaseId) ||
+      observation.contract !== "paige.cloud.production-website-https-observation.v1" ||
+      observation.buildReceiptId !== build.receiptId ||
       observation.releaseId !== work.releaseId || !matches(uuid, observation.receiptId) ||
       !(millis(build.completedAt) <= observed && observed <= now)) return null;
   // The original publisher and independent observer must agree on the exact
   // attested artifact and the SHA-256 of the versioned serving inventory.
+  const { signedArtifact } = build;
   if (signedArtifact?.state !== "verified" || !sameAttempt(signedArtifact, work) ||
       !matches(decimalId, signedArtifact.id) ||
       !matches(sha256, signedArtifact.sha256) || !matches(sha256, signedArtifact.inventorySha256) ||
@@ -196,7 +199,7 @@ export function projectCommercialDeployment(selection, evidence, now = Date.now(
       work.buildAttempt < 1 || !["publish", "rollback"].includes(work.action)) return status;
 
   const build = verifiedBuild(evidence.build, work, now);
-  const serving = verifiedServing(evidence.serving, work, build, evidence.build?.signedArtifact, now);
+  const serving = verifiedServing(evidence.serving, work, build && evidence.build, now);
   return { ...status, work: { id: work.workId, attempt: work.attempt }, build,
     serving: serving ? { deploymentId: serving.deploymentId, revision: serving.revision,
       url: serving.url, status: serving.status,

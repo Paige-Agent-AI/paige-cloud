@@ -22,9 +22,10 @@ const attempt = { ...accountScope, operationId: selection.operationId, commit: s
   attempt: 1, buildId: "50111", buildAttempt: 2 };
 const work = { ...attempt, scope, releaseId: id(6), action: "publish", registeredHostname: "site.example.com" };
 const signedArtifact = { ...attempt, state: "verified", id: "71234", sha256: "c1".repeat(32), inventorySha256: "d8".repeat(32) };
-const build = { ...attempt, state: "succeeded", completedAt, measuredSeconds: 20, providerBillingVerified: false,
+const build = { ...attempt, state: "succeeded", receiptId: id(12), completedAt, measuredSeconds: 20, providerBillingVerified: false,
   signedArtifact };
 const serving = { ...attempt, state: "verified-serving", releaseId: work.releaseId, receiptId: id(7),
+  contract: "paige.cloud.production-website-https-observation.v1", buildReceiptId: build.receiptId,
   observedAt, liveUrl: "https://site.example.com/", artifactId: signedArtifact.id, artifactSha256: signedArtifact.sha256,
   servingRevision: signedArtifact.inventorySha256, observedInventorySha256: signedArtifact.inventorySha256 };
 const settlement = { ...attempt, state: "settled", releaseId: work.releaseId,
@@ -122,6 +123,29 @@ test("failed attempts can carry verified billed duration without a deployment un
   assert.equal(failed.serving, null);
   assert.equal(failed.deploymentUsage.state, "unverified");
   assert.equal(failed.recovery.state, "unavailable");
+});
+
+test("a journal timestamp or substituted build receipt cannot establish serving or settle a deployment", () => {
+  for (const changes of [
+    { contract: undefined, recordedAt: observedAt },
+    { contract: "paige.cloud.production-website-https-observation.v2" },
+    { buildReceiptId: undefined },
+    { buildReceiptId: id(40) },
+  ]) {
+    const result = read({ ...evidence, serving: { ...serving, ...changes } });
+    assert.equal(result.build.state, "succeeded");
+    assert.equal(result.serving, null, JSON.stringify(changes));
+    assert.equal(result.deploymentUsage.state, "unverified");
+    assert.equal(result.recovery.state, "unavailable");
+  }
+});
+
+test("an absent or invalid original build receipt cannot establish a deployment", () => {
+  for (const receiptId of [undefined, "unverified", id(40)]) {
+    const result = read({ ...evidence, build: { ...build, receiptId } });
+    assert.equal(result.serving, null);
+    assert.equal(result.deploymentUsage.state, "unverified");
+  }
 });
 
 test("refuses hard-coded now, native journal-only time and mismatched build, Work or website evidence", () => {
