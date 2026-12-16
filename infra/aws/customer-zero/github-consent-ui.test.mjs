@@ -85,12 +85,22 @@ test("after returning from GitHub, refresh can recognize current authorization w
 });
 
 test("a saved binding shows the exact branch and separately describes publication eligibility", async () => {
-  const h = setup(state("connected", { connection: { ref: "refs/heads/main" } }));
+  const h = setup(state("connected", {
+    connection: { ref: "refs/heads/main" },
+    // Setup is a repository response. Unrelated claims cannot turn it into a publish decision.
+    canPublish: true,
+    remainingDeployments: 10,
+  }));
   await h.panel.fire("toggle");
   assert.match(h.elements["[role=status]"].textContent, /sample\/site is connected to main/);
   assert.match(h.elements["[role=status]"].textContent, /Hosting and publication require separate eligibility/);
-  assert.equal(h.elements["[data-authorize]"].hidden, true);
-  await h.elements["[data-authorize]"].fire("click");
+  assert.doesNotMatch(h.panel.innerHTML, /<button\b[^>]*>\s*(?:Deploy|Publish)\b/i);
+  for (const selector of ["[data-authorize]", "[data-connect]", "[data-source]"]) {
+    assert.equal(h.elements[selector].hidden, true);
+  }
+  for (const selector of ["[data-authorize]", "[data-connect]", "[data-save-source]"]) {
+    await h.elements[selector].fire("click");
+  }
   assert.deepEqual(h.requests.map(x => x.method), ["GET"]);
 });
 
