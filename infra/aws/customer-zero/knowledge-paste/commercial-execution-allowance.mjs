@@ -6,14 +6,18 @@ import { readSavedPasteResult } from './knowledge-paste-history.mjs';
 // module is not a ledger, public route, billing action, or execution authority.
 const AUTOMATION = 'cloud.event-job';
 const AGENT = 'cloud.agent-execution';
+const CATALOG_REVISION = '2026-12-16.1';
 const limits = Object.freeze({
   [AUTOMATION]: Object.freeze({ completedJobs:5000, workflowActions:50000,
     computeGbMs:5000000, logBytes:500000000, resultBytes:1000000000 }),
   [AGENT]: Object.freeze({ completedWorkItems:500, executionMs:36000000,
     logBytes:500000000, resultBytes:1000000000 })
 });
-const offers = new Map([['Automation',[AUTOMATION]], ['Agent Execution',[AGENT]],
-  ['Automation + Agents',[AUTOMATION,AGENT]]]);
+const offerIds = {[AUTOMATION]:'automation',[AGENT]:'agent-execution'};
+const meterMap = {[AUTOMATION]:{completedJobs:['automation.completedJobs',1],workflowActions:['automation.workflowActions',1],
+  computeGbMs:['automation.gbSeconds',1000],logBytes:['automation.logBytes',1],resultBytes:['automation.resultBytes',1]},
+  [AGENT]:{completedWorkItems:['agents.completedWork',1],executionMs:['agents.aggregateHours',3600000],
+    logBytes:['agents.logBytes',1],resultBytes:['agents.resultBytes',1]}};
 const fields = ['organization','project','application','environment'];
 const keys = ['operationId','intentId','intentDigest','workId','actorId','tenantId','serviceId','workload'];
 const uuid = x => typeof x === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
@@ -22,7 +26,7 @@ const mark = x => typeof x === 'string' && /^[1-9][0-9]{0,18}$/.test(x) && BigIn
 const count = x => Number.isSafeInteger(x) && x>=0;
 const positive = x => count(x) && x>0;
 const record = x => x!==null && typeof x==='object' && !Array.isArray(x);
-const slug = x => typeof x==='string' && /^[a-z0-9][a-z0-9-]{0,62}$/.test(x);
+const slug = x => typeof x==='string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(x);
 const sameScope = (a,b) => record(a) && record(b) && fields.every(k=>a[k]===b[k]);
 const sameBinding = (a,b) => record(a) && record(b) && keys.every(k=>a[k]===b[k]) && sameScope(a.scope,b.scope);
 const validScope = s => uuid(s?.organization) && fields.slice(1).every(k=>slug(s[k]));
@@ -50,29 +54,70 @@ const freezeBinding = b => Object.freeze({...Object.fromEntries(keys.map(k=>[k,b
   scope:Object.freeze(Object.fromEntries(fields.map(k=>[k,b.scope[k]])))});
 const freezeAmounts = (id,a) => Object.freeze(Object.fromEntries(meterKeys(id).map(k=>[k,a[k]])));
 
-// Normalize already-effective original Accounts offer coverage, not a purchase
-// or grant. Studio/Complete's original bundle projection contributes the same
-// combined label; overlapping individual coverage never multiplies allowance.
-// Closed candidate labels/decimal meter units require producer confirmation.
-export function executionCoverage(catalog, scope, effectiveOffers) {
+// Consume the original scoped commercial account reader's includedOfferIds
+// and exact catalog limits (draft #158 revision 2026-12-16.1). Its expanded
+// baseline/overlap semantics are authoritative, not names or purchase input.
+// The same-primary authority must supply this result; it is NOT a public DTO
+// that can be replayed as an execution grant.
+export function executionCoverage(catalog, scope, account) {
   if(catalog?.schema!=='paige.cloud.environment-service-catalog.v1' || catalog.catalogVersion!==1 ||
       !validScope(scope) || !sameScope(catalog.scope,scope) || !Array.isArray(catalog.services) ||
       !catalog.services.every(x=>record(x) && typeof x.id==='string') ||
       new Set(catalog.services.map(x=>x.id)).size!==catalog.services.length ||
       ![AUTOMATION,AGENT].every(id=>catalog.services.some(s=>s.id===id && s.family==='intelligence-automation')) ||
-      !Array.isArray(effectiveOffers) || effectiveOffers.some(x=>!offers.has(x))) return null;
-  const active=new Set(effectiveOffers.flatMap(x=>offers.get(x)));
-  return Object.fromEntries([AUTOMATION,AGENT].map(id=>[id,active.has(id)?limits[id]:null]));
+      account?.schema!=='paige.cloud.commercial-account.v1'||account.catalogRevision!==CATALOG_REVISION||
+      account.state!=='authorized'||!sameScope(account.scope,scope)||!uuid(account.billingAccountId)||
+      !Array.isArray(account.includedOfferIds)||account.includedOfferIds.some(x=>typeof x!=='string')||
+      new Set(account.includedOfferIds).size!==account.includedOfferIds.length||!Array.isArray(account.balances)||
+      account.balances.some(x=>!record(x)||typeof x.meter!=='string')||
+      new Set(account.balances.map(x=>x.meter)).size!==account.balances.length) return null;
+  const included=new Set(account.includedOfferIds);
+  if(included.has('automation-agents')&&(!included.has(offerIds[AUTOMATION])||!included.has(offerIds[AGENT])))return null;
+  const result={};
+  for(const id of [AUTOMATION,AGENT]){
+    result[id]=null;
+    if(!included.has(offerIds[id])) continue;
+    for(const k of meterKeys(id)){
+      const [meter,scale]=meterMap[id][k], row=account.balances.find(x=>x.meter===meter);
+      if(!count(row?.limit)||row.limit*scale!==limits[id][k])return null;
+    }
+    if(id===AGENT&&account.balances.find(x=>x.meter==='agents.concurrent')?.limit!==1)return null;
+    result[id]=limits[id];
+  }
+  return result;
+}
+
+// Account reader currently exposes whole GB-seconds and aggregate hours;
+// original locked ledger additionally must supply exact integer subunits.
+// Never round a customer into eligibility: take the smaller verified bound.
+function remainingAccountUnits(account,id){
+  const result={};
+  for(const k of meterKeys(id)){
+    const [meter,scale]=meterMap[id][k],row=account.balances.find(x=>x.meter===meter);
+    if(!count(row?.used)||!count(row.held)||!count(row.used+row.held)||
+      !count(row.remaining)||row.remaining!==Math.max(0,row.limit-row.used-row.held)||
+      !count(row.remaining*scale))return null;
+    result[k]=row.remaining*scale;
+  }
+  if(id===AGENT){
+    const row=account.balances.find(x=>x.meter==='agents.concurrent');
+    if(!count(row?.used)||!count(row.held)||!count(row.used+row.held)||!count(row.remaining)||
+       row.remaining!==Math.max(0,1-row.used-row.held))return null;
+    result.agentSlots=row.remaining;
+  }
+  return result;
 }
 
 const sameHold = (a,b,id) => record(a) && record(b) && sameBinding(a.binding,b.binding) &&
   a.billingAccount===b.billingAccount && a.planRevision===b.planRevision &&
+  a.catalogRevision===b.catalogRevision &&
   a.periodId===b.periodId && a.validUntil===b.validUntil &&
   uuid(a.reservationId) && uuid(b.reservationId) && a.reservationId===b.reservationId &&
   sameAmounts(id,a.amounts,b.amounts) &&
   a.agentSlots===b.agentSlots && a.vcpuMilli===b.vcpuMilli && a.memoryBytes===b.memoryBytes;
 const validHold = (h,b,a,id) => record(h) && sameBinding(h.binding,b) &&
   h.billingAccount===a.billingAccount && h.planRevision===a.planRevision &&
+  h.catalogRevision===CATALOG_REVISION &&
   h.periodId===a.periodId && uuid(h.reservationId) && Number.isFinite(utc(h.validUntil)) &&
   validAmounts(id,h.amounts) && h.amounts[completedKey(id)]===1 &&
   positive(h.amounts[executionKey(id)]) &&
@@ -101,7 +146,7 @@ async function readSettlement(id,b,h,observation,isCurrent) {
       w.outcome!=='succeeded'||w.receiptState!=='verified'||!uuid(w.receiptId)||
       !mark(w.workVersion)||!positive(w.attempt)||w.attempt>25||!sha(w.resultSha256)||
       m.reservationId!==h.reservationId||m.billingAccount!==h.billingAccount||
-      m.planRevision!==h.planRevision||m.periodId!==h.periodId||
+      m.planRevision!==h.planRevision||m.periodId!==h.periodId||m.catalogRevision!==h.catalogRevision||
       m.terminalReceiptId!==w.receiptId||m.workVersion!==w.workVersion||m.attempt!==w.attempt||
       m.state!=='measured'||m.basis!=='original-operation-total'||!uuid(m.usageReceiptId)) return null;
   if(b.workload==='knowledge-paste'){
@@ -141,6 +186,7 @@ export function createExecutionAllowance(withLockedOriginal,clock=Date.now){
         if(a?.state==='denied') return {state:'denied'};
         if(a?.state!==(command==='reserve'?'eligible':'settlement-authorized')||
           !sameBinding(a.binding,b)||![a.billingAccount,a.planRevision,a.periodId].every(uuid)||
+          a.catalogRevision!==CATALOG_REVISION||
           typeof snap.isCurrent!=='function'||snap.isCurrent()!==true) return unavailable();
         deadline=utc(a.cutoffAt);
         if(!(deadline>clock())) return unavailable();
@@ -162,11 +208,14 @@ export function createExecutionAllowance(withLockedOriginal,clock=Date.now){
           return verified=settled(committed);
         }
 
-        const coverage=executionCoverage(snap.catalog,b.scope,a.effectiveOffers);
+        const account=snap.commercialAccount;
+        const coverage=executionCoverage(snap.catalog,b.scope,account);
         if(!coverage) return unavailable();
         if(!coverage[id]) return {state:'not-entitled'};
         const ledger=snap.ledger;
         if(ledger?.billingAccount!==a.billingAccount||ledger.periodId!==a.periodId||
+            account.billingAccountId!==a.billingAccount||account.period?.startsAt!==ledger.periodStartsAt||
+            account.period?.endsAt!==ledger.periodEndsAt||
             ![AUTOMATION,AGENT].every(service=>validAmounts(service,ledger.encumbered?.[service]))||
             !count(ledger.agentActiveSlots)) return unavailable();
         const start=utc(ledger.periodStartsAt),end=utc(ledger.periodEndsAt);
@@ -178,19 +227,21 @@ export function createExecutionAllowance(withLockedOriginal,clock=Date.now){
           deadline=Math.min(deadline,utc(existing.validUntil));
           return verified=Object.freeze({state:'held',reservationId:existing.reservationId,validUntil:new Date(deadline).toISOString()});
         }
+        const remaining=remainingAccountUnits(account,id);
+        if(!remaining)return unavailable();
         const estimate=snap.estimate;
         if(!validAmounts(id,estimate?.amounts)||estimate.amounts[completedKey(id)]!==1||
            !positive(estimate.amounts[executionKey(id)])||
            typeof snap.persist!=='function') return unavailable();
-        const exceeded=meterKeys(id).find(k=>estimate.amounts[k]>coverage[id][k]-ledger.encumbered[id][k]);
+        const exceeded=meterKeys(id).find(k=>estimate.amounts[k]>Math.min(remaining[k],coverage[id][k]-ledger.encumbered[id][k]));
         if(exceeded) return {state:'exhausted',meter:exceeded};
         const agent=id===AGENT;
-        if(agent&&ledger.agentActiveSlots>=1) return {state:'exhausted',meter:'concurrentExecution'};
+        if(agent&&(ledger.agentActiveSlots>=1||remaining.agentSlots<1)) return {state:'exhausted',meter:'concurrentExecution'};
         if(agent&&(!positive(estimate.vcpuMilli)||estimate.vcpuMilli>1000||
           !positive(estimate.memoryBytes)||estimate.memoryBytes>2000000000)) return {state:'exhausted',meter:'resourceProfile'};
         if(snap.isCurrent()!==true||!(deadline>clock())) return unavailable();
         const hold=Object.freeze({binding:b,billingAccount:a.billingAccount,planRevision:a.planRevision,
-          periodId:a.periodId,validUntil:new Date(deadline).toISOString(),amounts:freezeAmounts(id,estimate.amounts),
+          catalogRevision:CATALOG_REVISION,periodId:a.periodId,validUntil:new Date(deadline).toISOString(),amounts:freezeAmounts(id,estimate.amounts),
           agentSlots:agent?1:0,vcpuMilli:agent?estimate.vcpuMilli:null,memoryBytes:agent?estimate.memoryBytes:null});
         const committed=await snap.persist(Object.freeze({kind:'reserve',binding:b,record:hold}));
         if(snap.isCurrent()!==true||committed?.state!=='held'||!uuid(committed.reservationId)||
