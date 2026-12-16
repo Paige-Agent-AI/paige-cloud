@@ -11,8 +11,9 @@ addition does not modify or repackage that original runtime.
 and [independent ordinary-account acceptance](https://linear.app/paigeagentai/issue/ANT-183#comment-1f37f59a-fc37-4b22-b5da-d672b96fb6b9)
 control. The two existing catalog service IDs are `cloud.event-job` and
 `cloud.agent-execution`; the current catalog is discovery only, with unknown
-entitlement, not an authorization grant. The separate Accounts #158 source
-projects normalized category coverage, not actual paid activation.
+entitlement, not an authorization grant. Accounts #158 now supplies the full
+original commercial catalog and scoped account reader; these remain draft
+source, not actual paid activation or managed original producer.
 
 ## Candidate boundaries, exact pins and units
 
@@ -20,12 +21,16 @@ projects normalized category coverage, not actual paid activation.
   `1a88f631ed333866d198ef506c4826f782d44e86`. No modification or new service ID.
 - Exact Accounts #157 `8ab8944535a21aaf029ddc0ea6e9775c8109a400` Free reservation
   blob `a2fb4c1e077f71d52d77dea0e6e026ac08ae90ee` (RIA independent PASS).
-- Exact draft Accounts #158 `0ba3452c957df2c84bc0dc5907db7a49252986be` bundle
-  preview blob `5ef305cc2d0ed901c8292a4526941a6d93285ae5` (review requested).
+- Exact draft Accounts #158 `98e4f6a47a69261bfd19dd1ba532637a041cb217` catalog
+  `2026-12-16.1`, commercial-catalog-v1 `c8e8112ab0cbe66796aa432af15dbc5f704226f0`,
+  commercial-account `ea893dd9433b80ee6bb004a5bbfce3fa0dca6376`, bundle preview
+  `4ff1944f98ce23b8feb2d1b12a91bf3ccc535796` (RIA review requested). Successor
+  of initial bundle-only `0ba3452c`; do not reuse its superseded label ABI.
 - Original Journey 01 history blob `2bf012b393abc45e2d8560135e0512d005b1468e`
   (retained UTF-8 bytes, original Work terminal outcome and immutable Rail).
 - New `commercial-execution-allowance.mjs` maps only the two existing service
-  IDs and original normalized effective offers. Combined coverage is a set:
+  IDs and original authenticated commercial-account.v1 includedOfferIds
+  (automation, agent-execution; original automation-agents expansion). Combined coverage is a set:
   both service allowances exactly once, irrespective of overlaps, Studio or
   Complete. No independent pricing/billing system, grants or charge paths.
 
@@ -34,9 +39,14 @@ projects normalized category coverage, not actual paid activation.
 | Automation | 5,000 completed jobs; 50,000 actions; 5,000 GB-seconds; 500 MB logs; 1 GB results | completedJobs 5000; workflowActions 50000; computeGbMs 5000000 (GB-ms); logBytes 500000000; resultBytes 1000000000 |
 | Agent Execution | 500 completed Work; 10 aggregate hours; one concurrent run up to 1 vCPU and 2 GB; 500 MB logs; 1 GB results | completedWorkItems 500; executionMs 36000000; agentSlots 1; vcpuMilli 1000; memoryBytes 2000000000; logBytes 500000000; resultBytes 1000000000 |
 
-Decimal SI bytes follow existing Accounts Free reservation conventions; integer
-GB-ms and ms are receiving units proposed for original meter ratification, not
-inferred from provider bills. The two counters never borrow from each other.
+Decimal SI bytes follow exact Accounts catalog units. Original meter keys map
+automation.gbSeconds × 1000 and agents.aggregateHours × 3600000 to integer
+GB-ms/ms, with other counts/bytes unchanged. Exact approved limits are checked
+against original account balances; use the smaller of original coarse account
+remaining coverage and exact locked subunit remaining, withholding unknown or
+malformed balances. Original meter/ledger producer must ratify conversion and
+precise fractional consumption projection before activation; no rounding into
+eligibility or inferred cost. The two counters never borrow from each other.
 A native original bounded compute/time estimate must be positive, and includes
 the maximum covered physical usage. Other meters require explicit nonnegative
 integer quantities. No automatic upgrade, overage, unbounded admission,
@@ -51,13 +61,16 @@ Journey 01 is strictly model-free.
 The candidate exports `createExecutionAllowance(withLockedOriginal,clock)`:
 internal `reserve` and `settle` receiver invoked in original joint Accounts/Work
 custody, never with client-supplied identity/plan/usage. `not-applicable` cannot
-authorize another route. The service labels, period ID, work classification,
-argument names and receipt projection are proposed receiving ABI awaiting
+authorize another route. Original account schema/offer IDs/meter keys come from
+exact #158; period ID, work classification, native subunit ledger and receipt
+projection are proposed receiving ABI awaiting
 original producer concurrence; not claimed installed canonical native fields.
 
 - **ANT-191 + Work:** resolve current actor/native tenant + registered scope,
   original billing account and period across all projects, current effective
-  standalone/combined grant and cutoff. On same original account-wide fence
+  standalone/combined grant and cutoff. Provide exact original
+  commercial-account.v1 authorized snapshot with current scope, includedOfferIds,
+  period and balances under the same original fence, not client view replay. On same original account-wide fence
   and native Work transaction, resolve original immutable intent/hash and
   Work ID, look up existing by account + intent/operation (including conflict),
   re-read all service encumbrances and Agent active holds. At reserve effect
@@ -110,11 +123,12 @@ Exact illustrative fixture: Automation hold 1 job / 2 actions / 2000 GB-ms /
 Agent hold 1 Work / 3000 ms / 40 / 200, settle 1 / 2000 / 17 / 30. These are
 synthetic values, not measured customer units or billed costs.
 
-For optional cross-source check, retrieve the two exact #157/#158 original
-modules into their original locations in an isolated checkout (do not modify
+For optional cross-source check, retrieve the exact #157 module and the three
+exact #158 original catalog/account/bundle modules into their original locations in an isolated checkout (do not modify
 either branch), then `node infra/aws/customer-zero/knowledge-paste/commercial-execution-accounts-pair.mjs`.
 The script checks exact Git blobs before import, uses the incumbent catalog,
-four bundle-coverage cases, actual original Free reservation and duplicate
+four bundle-coverage cases and seven exact original scoped account-reader
+coverage cases (standalone, combined, overlapping, Free), actual original Free reservation and duplicate
 receipt; one reservation write, one release unit, zero paid-port calls. No
 provider, native SQL, deployment or paid effect. This is not proof the actual
 GitHub event/Work path uses these ports. 03/04 still owns the self-service
