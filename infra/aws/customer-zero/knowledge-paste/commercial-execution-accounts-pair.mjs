@@ -73,6 +73,14 @@ const reserve=createExecutionAllowance(async ({binding},accept)=>accept({
 accountForAdmission={...accountSnapshot,period:{...accountSnapshot.period,id:'cycle:2026-12.foreign'}};
 assert.equal((await reserve('reserve',binding)).state,'unavailable');
 assert.equal(paidWrites,0);
+for(const conflictingBalance of [{unit:'count'}, {timing:'capacity'}, {unit:'count',timing:'capacity'}]){
+  const balances=accountSnapshot.balances.map(row=>row.meter==='automation.gbSeconds'
+    ? {...row,...conflictingBalance} : row);
+  accountForAdmission={...accountSnapshot,balances};
+  assert.equal(executionCoverage(c,scope,accountForAdmission),null);
+  assert.equal((await reserve('reserve',binding)).state,'unavailable');
+}
+assert.equal(paidWrites,0);
 accountForAdmission=accountSnapshot;
 const paidReceipt=await reserve('reserve',binding);
 assert.equal(paidReceipt.state,'held');
@@ -96,4 +104,4 @@ assert.equal((await paid('settle',{serviceId:'cloud.deployment',scope,operationI
 assert.equal((await paid('reserve',{serviceId:'cloud.repository-binding',scope,operationId})).state,'not-applicable');
 assert.equal(paidCalls,0);
 console.log(JSON.stringify({fixtureOnly:true,catalogRevision:commercialCatalog.revision,incumbentServices:c.services.length,bundleCases:4,
-  originalAccountCoverageCases:7,paidFixtureReservationWrites:paidWrites,freeReservationWrites:freeWrites,paidPortCalls:paidCalls,hostingReleaseUnits:held.amounts.releases}));
+  originalAccountCoverageCases:7,mismatchedMeterDeclarationCases:3,paidFixtureReservationWrites:paidWrites,freeReservationWrites:freeWrites,paidPortCalls:paidCalls,hostingReleaseUnits:held.amounts.releases}));

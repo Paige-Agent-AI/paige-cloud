@@ -41,9 +41,11 @@ source, not actual paid activation or managed original producer.
 Decimal SI bytes follow exact Accounts catalog units. Original meter keys map
 automation.gbSeconds × 1000 and agents.aggregateHours × 3600000 to integer
 GB-ms/ms, with other counts/bytes unchanged. Exact approved limits are checked
-against original account balances; use the smaller of original coarse account
-remaining coverage and exact locked subunit remaining, withholding unknown or
-malformed balances. Original meter/ledger producer must ratify conversion and
+against original account balances. Each balance must declare the exact unit
+and monthly timing before conversion. Agent concurrency must declare count
+with capacity timing. Admission uses the smaller of the original coarse
+remaining coverage and the exact locked subunit balance. Unknown quantities
+withhold new admission. Original meter/ledger producer must ratify conversion and
 precise fractional consumption projection before activation; no rounding into
 eligibility or inferred cost. The two counters never borrow from each other.
 A native original bounded compute/time estimate must be positive, and includes
@@ -108,13 +110,14 @@ original producer concurrence; not claimed installed canonical native fields.
 ## Controlled verification and release distinction
 
 Run `node --test infra/aws/customer-zero/knowledge-paste/commercial-execution-allowance.test.mjs`.
-Fourteen controlled groups pass on Node 24.18.0: original 17-item catalog and
+Sixteen controlled groups pass on Node 24.18.0: original 17-item catalog and
 coverage, Free/inference exclusion, separate exact meters, account-wide
 last-slot race across projects, all caps/resource profiles, duplicate/changed
 intent and lost acknowledgment, uncertain/unrecorded completion and original
 recovery with one settlement, foreign receipt/account/attempt/digest/units,
 A/B/reopen, Agent settlement and slot release, Agent uncertain recovery/duplicate
-and contradictory re-settlement, period identity, cutoff/malformed/late receipt.
+and contradictory re-settlement, declared meter units and timing, period identity,
+cutoff and malformed or late receipts.
 Generic Agent
 historical reopen is still an original managed reader dependency, not a second
 history implementation or a proven native read.

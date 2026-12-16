@@ -14,10 +14,21 @@ const limits = Object.freeze({
     logBytes:500000000, resultBytes:1000000000 })
 });
 const offerIds = {[AUTOMATION]:'automation',[AGENT]:'agent-execution'};
-const meterMap = {[AUTOMATION]:{completedJobs:['automation.completedJobs',1],workflowActions:['automation.workflowActions',1],
-  computeGbMs:['automation.gbSeconds',1000],logBytes:['automation.logBytes',1],resultBytes:['automation.resultBytes',1]},
-  [AGENT]:{completedWorkItems:['agents.completedWork',1],executionMs:['agents.aggregateHours',3600000],
-    logBytes:['agents.logBytes',1],resultBytes:['agents.resultBytes',1]}};
+const meterMap = {
+  [AUTOMATION]: {
+    completedJobs: { meter:'automation.completedJobs', unit:'count', scale:1 },
+    workflowActions: { meter:'automation.workflowActions', unit:'count', scale:1 },
+    computeGbMs: { meter:'automation.gbSeconds', unit:'gb-seconds', scale:1000 },
+    logBytes: { meter:'automation.logBytes', unit:'bytes', scale:1 },
+    resultBytes: { meter:'automation.resultBytes', unit:'bytes', scale:1 }
+  },
+  [AGENT]: {
+    completedWorkItems: { meter:'agents.completedWork', unit:'count', scale:1 },
+    executionMs: { meter:'agents.aggregateHours', unit:'hours', scale:3600000 },
+    logBytes: { meter:'agents.logBytes', unit:'bytes', scale:1 },
+    resultBytes: { meter:'agents.resultBytes', unit:'bytes', scale:1 }
+  }
+};
 const fields = ['organization','project','application','environment'];
 const keys = ['operationId','intentId','intentDigest','workId','actorId','tenantId','serviceId','workload'];
 const uuid = x => typeof x === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
@@ -80,10 +91,13 @@ export function executionCoverage(catalog, scope, account) {
     result[id]=null;
     if(!included.has(offerIds[id])) continue;
     for(const k of meterKeys(id)){
-      const [meter,scale]=meterMap[id][k], row=account.balances.find(x=>x.meter===meter);
-      if(!count(row?.limit)||row.limit*scale!==limits[id][k])return null;
+      const {meter,unit,scale}=meterMap[id][k], row=account.balances.find(x=>x.meter===meter);
+      if(row?.unit!==unit||row.timing!=='month'||!count(row.limit)||row.limit*scale!==limits[id][k])return null;
     }
-    if(id===AGENT&&account.balances.find(x=>x.meter==='agents.concurrent')?.limit!==1)return null;
+    if(id===AGENT){
+      const concurrent=account.balances.find(x=>x.meter==='agents.concurrent');
+      if(concurrent?.unit!=='count'||concurrent.timing!=='capacity'||concurrent.limit!==1)return null;
+    }
     result[id]=limits[id];
   }
   return result;
@@ -95,7 +109,7 @@ export function executionCoverage(catalog, scope, account) {
 function remainingAccountUnits(account,id){
   const result={};
   for(const k of meterKeys(id)){
-    const [meter,scale]=meterMap[id][k],row=account.balances.find(x=>x.meter===meter);
+    const {meter,scale}=meterMap[id][k],row=account.balances.find(x=>x.meter===meter);
     if(!count(row?.used)||!count(row.held)||!count(row.used+row.held)||
       !count(row.remaining)||row.remaining!==Math.max(0,row.limit-row.used-row.held)||
       !count(row.remaining*scale))return null;

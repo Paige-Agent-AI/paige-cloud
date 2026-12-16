@@ -30,11 +30,13 @@ function account(s,offers,l=ledger){
     else if(offer==='Automation + Agents'){ids.add('automation-agents');ids.add('automation');ids.add('agent-execution');}
     else ids.add(offer);
   }
-  const balances=[];const add=(meter,limit,used)=>balances.push({meter,limit,used,held:0,remaining:Math.max(0,limit-used)});
+  const balances=[];
+  const add=(meter,limit,used,unit='count',timing='month')=>
+    balances.push({meter,timing,unit,limit,used,held:0,remaining:Math.max(0,limit-used)});
   if(ids.has('automation')){const x=l.encumbered[A];add('automation.completedJobs',5000,x.completedJobs);add('automation.workflowActions',50000,x.workflowActions);
-    add('automation.gbSeconds',5000,Math.ceil(x.computeGbMs/1000));add('automation.logBytes',500000000,x.logBytes);add('automation.resultBytes',1000000000,x.resultBytes);}
-  if(ids.has('agent-execution')){const x=l.encumbered[G];add('agents.completedWork',500,x.completedWorkItems);add('agents.aggregateHours',10,Math.ceil(x.executionMs/3600000));
-    add('agents.concurrent',1,l.agentActiveSlots);add('agents.logBytes',500000000,x.logBytes);add('agents.resultBytes',1000000000,x.resultBytes);}
+    add('automation.gbSeconds',5000,Math.ceil(x.computeGbMs/1000),'gb-seconds');add('automation.logBytes',500000000,x.logBytes,'bytes');add('automation.resultBytes',1000000000,x.resultBytes,'bytes');}
+  if(ids.has('agent-execution')){const x=l.encumbered[G];add('agents.completedWork',500,x.completedWorkItems);add('agents.aggregateHours',10,Math.ceil(x.executionMs/3600000),'hours');
+    add('agents.concurrent',1,l.agentActiveSlots,'count','capacity');add('agents.logBytes',500000000,x.logBytes,'bytes');add('agents.resultBytes',1000000000,x.resultBytes,'bytes');}
   return {schema:'paige.cloud.commercial-account.v1',catalogRevision:'2026-12-16.3',state:'authorized',scope:s,billingAccountId:l.billingAccount,
     period:{id:l.periodId,startsAt:l.periodStartsAt,endsAt:l.periodEndsAt,verifiedUntil:cutoff},includedOfferIds:[...ids],balances};
 }
@@ -113,6 +115,47 @@ test('exact v1 catalog IDs; separate standalone, combined, overlapping coverage'
   assert.equal(executionCoverage(c,scope,account(scope,['launch']))[A],null);
   const wrong=account(scope,['Automation + Agents']);wrong.includedOfferIds=['automation-agents'];
   assert.equal(executionCoverage(c,scope,wrong),null);
+});
+test('contradictory or missing unit and timing withhold every paid balance',()=>{
+  const c=catalog(scope);
+  const both=account(scope,['Automation + Agents']);
+  assert.ok(executionCoverage(c,scope,both));
+  assert.equal(both.balances.length,10);
+  for(const balance of both.balances){
+    for(const field of ['unit','timing']){
+      for(const changedValue of [undefined,field==='unit'?'seconds':'week']){
+        const changed=structuredClone(both);
+        changed.balances.find(row=>row.meter===balance.meter)[field]=changedValue;
+        assert.equal(executionCoverage(c,scope,changed),null,balance.meter+' '+field);
+      }
+    }
+  }
+});
+test('contradictory units or unknown quantities cannot reserve or replay coverage',async()=>{
+  for(const [service,meter] of [[A,'automation.gbSeconds'],[G,'agents.aggregateHours'],[G,'agents.concurrent']]){
+    const h=harness(), b=selected(service);
+    h.adjust=s=>{
+      const row=s.commercialAccount.balances.find(candidate=>candidate.meter===meter);
+      row.unit='seconds';
+    };
+    assert.equal((await h.apply('reserve',b)).state,'unavailable');
+    assert.deepEqual(h.writes,[]);
+    h.adjust=s=>{
+      const row=s.commercialAccount.balances.find(candidate=>candidate.meter===meter);
+      Object.assign(row,{used:null,held:null,remaining:null});
+    };
+    assert.equal((await h.apply('reserve',b)).state,'unavailable');
+    assert.deepEqual(h.writes,[]);
+    h.adjust=undefined;
+    const held=await h.apply('reserve',b);
+    assert.equal(held.state,'held');
+    h.adjust=s=>{s.commercialAccount.balances.find(row=>row.meter===meter).timing='week';};
+    assert.equal((await h.apply('reserve',b)).state,'unavailable');
+    assert.deepEqual(h.writes,['reserve']);
+    h.setEvidence(b);
+    assert.equal((await h.apply('settle',b)).state,'settled');
+    assert.deepEqual(h.writes,['reserve','settle']);
+  }
 });
 test('Free hosting, Preview, conditional inference and unknown operations never enter paid path',async()=>{
   const h=harness([]);
