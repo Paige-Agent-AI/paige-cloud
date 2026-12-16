@@ -99,6 +99,14 @@ function verifiedObservation(observed, binding, now) {
     matches(observed.instanceId, instance) && time(observed.observedAt) <= now;
 }
 
+function terminalUsage(observed, binding) {
+  const usage = observed.usage;
+  if (observed.state !== 'terminated' || !sameBinding(usage, binding) || usage.instanceId !== observed.instanceId ||
+      usage.observationReceiptId !== observed.receiptId || !matches(usage.receiptId, uuid) ||
+      !Number.isSafeInteger(usage.runtimeMilliseconds) || usage.runtimeMilliseconds < 0) return null;
+  return copy(usage, ['receiptId', 'runtimeMilliseconds']);
+}
+
 function runtimeEvidence(observed, binding) {
   if (!sameBinding(observed, binding) || !matches(observed.instanceId, instance) ||
       !matches(observed.receiptId, uuid) || !Number.isFinite(time(observed.observedAt))) return null;
@@ -107,14 +115,10 @@ function runtimeEvidence(observed, binding) {
   const retained = checkpoint(observed.checkpoint, binding.intent, binding.plan.incarnation);
   if (observed.state === 'running') return Object.freeze({ ...evidence, checkpoint: retained });
 
-  const usage = observed.usage;
+  const usage = terminalUsage(observed, binding);
   if (observed.cleanup?.rootVolumeDeleted !== true || observed.cleanup?.networkInterfaceDeleted !== true ||
-      !matches(observed.cleanup.receiptId, uuid) || !matches(usage?.receiptId, uuid) ||
-      !Number.isSafeInteger(usage.runtimeMilliseconds) || usage.runtimeMilliseconds < 0 ||
-      !sameBinding(usage, binding) || usage.instanceId !== observed.instanceId ||
-      usage.observationReceiptId !== observed.receiptId) return null;
-  return Object.freeze({ ...evidence, checkpoint: retained, cleanupReceiptId: observed.cleanup.receiptId,
-    usage: copy(usage, ['receiptId', 'runtimeMilliseconds']) });
+      !matches(observed.cleanup.receiptId, uuid) || !usage) return null;
+  return Object.freeze({ ...evidence, checkpoint: retained, cleanupReceiptId: observed.cleanup.receiptId, usage });
 }
 
 function reservationBinding(row, lookup) {
@@ -286,7 +290,9 @@ export function workspaceCompute({ claimCommitted, resolveProfile, readPriorChec
         const observed = await readRuntimeObservation(binding, retained.observationReceiptId);
         if (!verifiedObservation(observed, binding, now()) || observed.receiptId !== retained.observationReceiptId ||
             observed.instanceId !== retained.instanceId) return null;
-        return { ...lookup, ...binding.mark, receiptId: retained.receiptId, runtimeMilliseconds: retained.runtimeMilliseconds };
+        const measured = terminalUsage(observed, binding);
+        if (!same(measured, retained, ['receiptId', 'runtimeMilliseconds'])) return null;
+        return { ...lookup, ...binding.mark, ...measured };
       } catch {
         return null;
       }

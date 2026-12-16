@@ -216,7 +216,8 @@ test('original recovery Work and runtime ports withhold a different mark and all
 
 test('recovery projects verified cleanup and retained consumption independently', async () => {
   let recorded = null;
-  const f = fixture({ readRecordedUsage: async () => recorded, readRuntimeObservation: async () => ({ ...f.saved, ...terminated }) });
+  const f = fixture({ readRecordedUsage: async () => recorded,
+    readRuntimeObservation: async () => ({ ...f.saved, ...terminated, usage: measured }) });
   await f.submitWorkspaceOperation(create);
   const read = f.recoveryPorts;
   const query = { ...key, work: mark };
@@ -225,7 +226,8 @@ test('recovery projects verified cleanup and retained consumption independently'
   f.setRuntime(terminated);
   assert.deepEqual((await read.readRuntime(query)).cleanup, { state: 'verified', receiptId: id(20) });
   assert.equal(await read.readUsage(query), null);
-  recorded = { ...f.saved, receiptId: id(21), instanceId, runtimeMilliseconds: 173000, observationReceiptId: id(19) };
+  const measured = { ...f.saved, receiptId: id(21), instanceId, runtimeMilliseconds: 173000, observationReceiptId: id(19) };
+  recorded = measured;
   assert.deepEqual(await read.readUsage(query), { ...key, ...mark, receiptId: id(21), runtimeMilliseconds: 173000 });
   recorded = { ...recorded, plan: { ...plan, incarnation: id(22) } };
   assert.equal(await read.readUsage(query), null);
@@ -237,7 +239,7 @@ test('recovery rejects plausible usage references to a different instance or obs
   let recorded;
   const f = fixture({ readRecordedUsage: async () => recorded, readRuntimeObservation: async (binding, receiptId) => {
     assert.equal(receiptId, recorded.observationReceiptId);
-    return { ...binding, receiptId: id(19), instanceId, observedAt: new Date(start).toISOString() };
+    return { ...binding, state: 'terminated', receiptId: id(19), instanceId, observedAt: new Date(start).toISOString(), usage: valid };
   } });
   await f.submitWorkspaceOperation(create);
   const query = { ...key, work: mark };
@@ -248,6 +250,37 @@ test('recovery rejects plausible usage references to a different instance or obs
   }
   recorded = valid;
   assert.equal((await f.recoveryPorts.readUsage(query)).receiptId, valid.receiptId);
+});
+
+test('usage-only recovery requires the authenticated terminal observation and its exact usage receipt and amount', async () => {
+  let recorded;
+  let observed;
+  const f = fixture({ readRecordedUsage: async () => recorded, readRuntimeObservation: async () => observed });
+  await f.submitWorkspaceOperation(create);
+  const query = { ...key, work: mark };
+  const measured = { ...f.saved, receiptId: id(21), instanceId, runtimeMilliseconds: 59000, observationReceiptId: id(19) };
+  const terminal = { ...f.saved, state: 'terminated', receiptId: id(19), instanceId,
+    observedAt: new Date(start).toISOString(), usage: measured };
+
+  recorded = measured;
+  for (const invalid of [{ ...terminal, state: 'running' }, { ...terminal, usage: undefined }]) {
+    observed = invalid;
+    assert.equal(await f.recoveryPorts.readUsage(query), null);
+  }
+
+  observed = terminal;
+  for (const skew of [{ runtimeMilliseconds: 59001 }, { receiptId: id(22) }]) {
+    recorded = { ...measured, ...skew };
+    assert.equal(await f.recoveryPorts.readUsage(query), null);
+  }
+
+  recorded = measured;
+  f.setRuntime(terminal);
+  assert.deepEqual(await f.recoveryPorts.readUsage(query), { ...key, ...mark, receiptId: id(21), runtimeMilliseconds: 59000 });
+  assert.deepEqual((await f.recoveryPorts.readRuntime(query)).cleanup, { state: 'unverified' });
+  assert.equal((await f.reconcileWorkspace(key)).state, 'unverified');
+  assert.equal(f.effects.settled.length, 0);
+  assert.equal(f.effects.expiry.length, 0);
 });
 
 test('composed recovery distinguishes physical running from a lease at and after expiry', async () => {
