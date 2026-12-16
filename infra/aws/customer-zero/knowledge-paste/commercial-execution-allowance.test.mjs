@@ -21,6 +21,23 @@ const aActual={completedJobs:1,workflowActions:1,computeGbMs:1200,logBytes:12,re
 const gActual={completedWorkItems:1,executionMs:2000,logBytes:17,resultBytes:30};
 const ledger={billingAccount:uuid(10),periodId:uuid(11),periodStartsAt:'2026-12-01T00:00:00.000Z',periodEndsAt:'2027-01-01T00:00:00.000Z',
   encumbered:{[A]:az,[G]:gz},agentActiveSlots:0};
+// Exact commercial-account.v1 response shape; the detached cross-source
+// script exercises the actual original Accounts reader, not this double.
+function account(s,offers,l=ledger){
+  const ids=new Set();for(const offer of offers){
+    if(offer==='Automation')ids.add('automation');
+    else if(offer==='Agent Execution')ids.add('agent-execution');
+    else if(offer==='Automation + Agents'){ids.add('automation-agents');ids.add('automation');ids.add('agent-execution');}
+    else ids.add(offer);
+  }
+  const balances=[];const add=(meter,limit,used)=>balances.push({meter,limit,used,held:0,remaining:Math.max(0,limit-used)});
+  if(ids.has('automation')){const x=l.encumbered[A];add('automation.completedJobs',5000,x.completedJobs);add('automation.workflowActions',50000,x.workflowActions);
+    add('automation.gbSeconds',5000,Math.ceil(x.computeGbMs/1000));add('automation.logBytes',500000000,x.logBytes);add('automation.resultBytes',1000000000,x.resultBytes);}
+  if(ids.has('agent-execution')){const x=l.encumbered[G];add('agents.completedWork',500,x.completedWorkItems);add('agents.aggregateHours',10,Math.ceil(x.executionMs/3600000));
+    add('agents.concurrent',1,l.agentActiveSlots);add('agents.logBytes',500000000,x.logBytes);add('agents.resultBytes',1000000000,x.resultBytes);}
+  return {schema:'paige.cloud.commercial-account.v1',catalogRevision:'2026-12-16.1',state:'authorized',scope:s,billingAccountId:l.billingAccount,
+    period:{startsAt:l.periodStartsAt,endsAt:l.periodEndsAt},includedOfferIds:[...ids],balances};
+}
 const plan=uuid(12), content='Deterministic café', digest=hash(content);
 const selectedPaste=(b,attempt=1)=>({...b,workVersion:'9007199254740993',attempt,documentId:uuid(333),revision:2,sourceKind:'paste'});
 const pending=(p,receiptId)=>({status:'authorized',binding:p,pending:{contract_version:1,tenant_id:p.tenantId,document_id:p.documentId,revision:p.revision,
@@ -35,7 +52,7 @@ const pending=(p,receiptId)=>({status:'authorized',binding:p,pending:{contract_v
 const evidence=(b,h,attempt=1)=> {
   const p=selectedPaste(b,attempt), serial=Number(b.operationId.slice(-6))*10+attempt, receiptId=uuid(400+serial);
   return {work:{binding:b,outcome:'succeeded',receiptState:'verified',receiptId,workVersion:p.workVersion,attempt,resultSha256:digest},
-    measurement:{binding:b,reservationId:h.reservationId,billingAccount:h.billingAccount,periodId:h.periodId,planRevision:h.planRevision,
+    measurement:{binding:b,reservationId:h.reservationId,billingAccount:h.billingAccount,periodId:h.periodId,planRevision:h.planRevision,catalogRevision:h.catalogRevision,
       terminalReceiptId:receiptId,workVersion:p.workVersion,attempt,state:'measured',basis:'original-operation-total',
       usageReceiptId:uuid(500+serial),amounts:structuredClone(b.serviceId===A?aActual:gActual)},
     ...(b.workload==='knowledge-paste'?{pasteBinding:p,pasteJointResult:pending(p,receiptId)}:{})};
@@ -53,8 +70,8 @@ function harness(effectiveOffers=['Automation + Agents']){
       const k=b.intentId,existing=h.records.get(k)??null;
       const snap={
         authority:{state:command==='reserve'?'eligible':'settlement-authorized',binding:b,
-          billingAccount:h.ledger.billingAccount,periodId:h.ledger.periodId,planRevision:plan,cutoffAt:cutoff,effectiveOffers:h.effectiveOffers},
-        ledger:h.ledger,catalog:catalog(b.scope),existing,isCurrent:h.isCurrent,
+          billingAccount:h.ledger.billingAccount,periodId:h.ledger.periodId,planRevision:plan,catalogRevision:'2026-12-16.1',cutoffAt:cutoff},
+        ledger:h.ledger,catalog:catalog(b.scope),commercialAccount:account(b.scope,h.effectiveOffers,h.ledger),existing,isCurrent:h.isCurrent,
         estimate:{amounts:structuredClone(b.serviceId===A?aEstimate:gEstimate),vcpuMilli:1000,memoryBytes:2000000000},
         observation:h.observations.get(k),
         persist:async({kind,record:r})=>{
@@ -85,15 +102,17 @@ function harness(effectiveOffers=['Automation + Agents']){
 test('exact v1 catalog IDs; separate standalone, combined, overlapping coverage',()=>{
   const c=catalog(scope);
   assert.equal(c.services.length,17);
-  assert.equal(executionCoverage(c,scope,[])[A],null);
-  assert.equal(executionCoverage(c,scope,['Automation'])[G],null);
-  assert.equal(executionCoverage(c,scope,['Agent Execution'])[A],null);
-  const both=executionCoverage(c,scope,['Automation + Agents','Automation','Agent Execution','Automation + Agents']);
+  assert.equal(executionCoverage(c,scope,account(scope,[]))[A],null);
+  assert.equal(executionCoverage(c,scope,account(scope,['Automation']))[G],null);
+  assert.equal(executionCoverage(c,scope,account(scope,['Agent Execution']))[A],null);
+  const both=executionCoverage(c,scope,account(scope,['Automation + Agents','Automation','Agent Execution','Automation + Agents']));
   assert.deepEqual(both[A],{completedJobs:5000,workflowActions:50000,computeGbMs:5000000,logBytes:500000000,resultBytes:1000000000});
   assert.deepEqual(both[G],{completedWorkItems:500,executionMs:36000000,logBytes:500000000,resultBytes:1000000000});
-  assert.equal(executionCoverage(c,{...scope,project:'other'},['Automation']),null);
-  assert.equal(executionCoverage({...c,services:[...c.services,c.services[0]]},scope,['Automation']),null);
-  assert.equal(executionCoverage(c,scope,['Launch']),null);
+  assert.equal(executionCoverage(c,{...scope,project:'other'},account(scope,['Automation'])),null);
+  assert.equal(executionCoverage({...c,services:[...c.services,c.services[0]]},scope,account(scope,['Automation'])),null);
+  assert.equal(executionCoverage(c,scope,account(scope,['launch']))[A],null);
+  const wrong=account(scope,['Automation + Agents']);wrong.includedOfferIds=['automation-agents'];
+  assert.equal(executionCoverage(c,scope,wrong),null);
 });
 test('Free hosting, Preview, conditional inference and unknown operations never enter paid path',async()=>{
   const h=harness([]);
@@ -127,7 +146,7 @@ test('last job and independent Agent concurrency across projects are account-wid
 test('every Automation and Agent meter, profile and no malformed estimate',async()=>{
   for(const [service,amounts] of [[A,aEstimate],[G,gEstimate]]){
     for(const k of Object.keys(amounts)){
-      const h=harness();h.ledger.encumbered[service][k]=executionCoverage(catalog(scope),scope,['Automation + Agents'])[service][k];
+      const h=harness();h.ledger.encumbered[service][k]=executionCoverage(catalog(scope),scope,account(scope,['Automation + Agents']))[service][k];
       const r=await h.apply('reserve',selected(service));assert.equal(r.meter,k);assert.equal(h.writes.length,0);
     }
   }
@@ -171,7 +190,7 @@ test('unknown or unrecorded extraction never settles; original recovery attempt 
 });
 test('same-attempt Work/Rail and measured attribution: forged links, wrong account, amount, stale bytes, or late authority refused',async()=>{
   for(const mutate of [o=>o.measurement.terminalReceiptId=uuid(99),o=>o.measurement.billingAccount=uuid(99),
-    o=>o.measurement.planRevision=uuid(99),o=>o.measurement.periodId=uuid(99),o=>o.measurement.reservationId=uuid(99),
+    o=>o.measurement.planRevision=uuid(99),o=>o.measurement.periodId=uuid(99),o=>o.measurement.reservationId=uuid(99),o=>o.measurement.catalogRevision='other',
     o=>o.measurement.attempt++,o=>o.measurement.workVersion='9007199254740994',
     o=>o.measurement.amounts.computeGbMs=2001,o=>o.measurement.amounts.completedJobs=2,
     o=>o.measurement.amounts.computeGbMs=0,o=>o.measurement.amounts.resultBytes=0,
@@ -226,7 +245,10 @@ test('period/cutoff/ack/fence guards: no positive late coverage or second hold',
     assert.deepEqual(h.writes,['reserve']);assert.equal((await h.apply('reserve',a)).state,'unavailable');
   }
   for(const mutate of [s=>s.authority.cutoffAt='2026-02-30T12:00:00.000Z',s=>s.authority.binding={...s.authority.binding,actorId:uuid(99)},
-    s=>s.ledger.billingAccount=uuid(99),s=>s.ledger.periodStartsAt='2026-12-32T00:00:00.000Z',s=>s.catalog.scope={...scope,project:'foreign'}]){
+    s=>s.ledger.billingAccount=uuid(99),s=>s.ledger.periodStartsAt='2026-12-32T00:00:00.000Z',s=>s.catalog.scope={...scope,project:'foreign'},
+    s=>s.commercialAccount.catalogRevision='old',s=>s.commercialAccount.billingAccountId=uuid(99),
+    s=>s.commercialAccount.period=null,s=>s.commercialAccount.balances[0].remaining=null,
+    s=>s.commercialAccount.balances[0].limit=5001]){
     const h=harness();h.adjust=mutate;assert.equal((await h.apply('reserve',selected())).state,'unavailable');
     assert.equal(h.writes.length,0);
   }
