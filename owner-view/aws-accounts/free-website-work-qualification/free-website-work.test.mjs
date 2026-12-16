@@ -13,7 +13,8 @@ const pointer = { scope, operationId: id(2), workId: id(3) };
 const actor = id(4);
 const bindingId = id(5);
 const reservation = { state: 'covered', offer: 'free-v1', actor, scope, bindingId, operationId: pointer.operationId,
-  reservationId: id(6), billingAccount: id(7), planRevision: id(8), ledgerEvidenceSha256: 'd'.repeat(64), validUntil: iso(1000) };
+  reservationId: id(6), billingAccount: id(7), planRevision: id(8), ledgerEvidenceSha256: 'd'.repeat(64), validUntil: iso(1000),
+  periodId: 'original-period-1', catalogRevision: '2026-12-16.3', periodStartsAt: iso(-5000), periodEndsAt: iso(10000) };
 const source = { installationId: '12', repositoryId: '34', workflowId: '56', runId: '78', runAttempt: '2',
   ref: 'refs/heads/main', commit: 'e'.repeat(40) };
 const work = { ...pointer, state: 'committed', actor, bindingId, workVersion: '9007199254740993', attempt: 1,
@@ -47,6 +48,8 @@ function fixture(overrides = {}) {
       assert.deepEqual(target, pointer);
       assert.equal(fence.binding.admissionReceiptId, work.admissionReceiptId);
       assert.equal(fence.cutoffAt, reservation.validUntil);
+      assert.equal(fence.binding.reservation.periodId, reservation.periodId);
+      assert.equal(fence.binding.reservation.catalogRevision, reservation.catalogRevision);
       calls.wake++;
       existingWake = true;
       return true;
@@ -111,6 +114,48 @@ test('an expired admission can read the existing wake but cannot acquire a new r
   assert.equal(await f.wakeProductionWork(pointer), true);
   assert.equal(f.calls.claim, 1);
   assert.equal(f.calls.wake, 1);
+});
+
+test('fresh dispatch requires a started protected period and ends at its exclusive upper bound', async () => {
+  const future = fixture({ readCommittedAdmission: async () => ({ ...work, reservation: { ...reservation, periodStartsAt: iso(1) } }) });
+  assert.equal(await future.wakeProductionWork(pointer), false);
+  assert.equal(future.calls.claim, 0);
+
+  const beforeEnd = fixture({ readCommittedAdmission: async () => ({ ...work, reservation: { ...reservation, periodEndsAt: iso(50) } }),
+    wakeOriginalWork: async (_target, fence) => { assert.equal(fence.cutoffAt, iso(50)); beforeEnd.calls.wake++; return true; } });
+  beforeEnd.moveClock(49);
+  assert.equal(await beforeEnd.wakeProductionWork(pointer), true);
+  beforeEnd.moveClock(50);
+  assert.equal(await beforeEnd.wakeProductionWork(pointer), false);
+  assert.equal(beforeEnd.calls.claim, 1);
+  assert.equal(beforeEnd.calls.wake, 1);
+});
+
+test('same-date substituted periods, revised catalog terms or a closed hold cannot acquire a fresh wake', async () => {
+  for (const drift of [{ periodId: 'different-period' }, { catalogRevision: '2026-12-16.4' },
+    { periodStartsAt: iso(-4000) }, { periodEndsAt: iso(11000) }, { state: 'settled' }, { periodId: undefined }]) {
+    const f = fixture({ claimOriginalDispatch: async binding => ({ ...binding, state: 'fresh', dispatchReceiptId: id(14),
+      reservation: { ...binding.reservation, ...drift } }) });
+    assert.equal(await f.wakeProductionWork(pointer), false);
+    assert.equal(f.calls.wake, 0);
+  }
+});
+
+test('legacy receipt without period bounds remains usable only for historical readback', async () => {
+  const { periodStartsAt, periodEndsAt, ...oldReservation } = reservation;
+  const historical = { ...work, reservation: oldReservation };
+  const f = fixture({ readCommittedAdmission: async () => historical, readOriginalWake: async observed => {
+    assert.equal(observed.reservation.periodId, oldReservation.periodId);
+    assert.equal(observed.reservation.catalogRevision, oldReservation.catalogRevision);
+    f.calls.observe++;
+    return true;
+  } });
+  assert.equal(await f.wakeProductionWork(pointer), true);
+  assert.equal(f.calls.claim, 0);
+  assert.equal(f.calls.wake, 0);
+  assert.equal(f.calls.observe, 1);
+  f.replace({ admission: historical, build, target, publication: serving, settlement });
+  assert.equal((await f.readProductionRecovery(pointer)).coverage.state, 'settled');
 });
 
 test('build success and a stray settlement do not establish serving or release the original hold', async () => {
@@ -289,4 +334,31 @@ test('exact #157 account-wide reservation and Work preserve one hold when the ac
     assert.equal(await unstarted.wakeProductionWork(pointer), false);
     assert.equal(unstarted.calls.claim, 0);
     assert.equal(writes, 1);
+  });
+
+const accountsAdmission = process.env.PAIGE_FREE_COMMITTED_ADMISSION_SOURCE;
+test('exact #162 projection retains history and needs the original interval for a fresh claim',
+  { skip: !accountsAdmission }, async () => {
+    const bytes = await readFile(accountsAdmission);
+    assert.equal(createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex'),
+      'c0304269947694234f0cec05f79631bfccbae214');
+    const { projectCommittedFreeWebsiteAdmission } = await import(pathToFileURL(accountsAdmission).href);
+    const payer = { ...reservation, billingAccountId: reservation.billingAccount };
+    const projected = projectCommittedFreeWebsiteAdmission({ admission: { ...payer, ...work }, hold: payer }, pointer);
+    assert.equal(projected.reservation.periodId, reservation.periodId);
+    assert.equal(projected.reservation.catalogRevision, reservation.catalogRevision);
+    assert.equal(projected.reservation.periodStartsAt, undefined);
+    const unchanged = fixture({ readCommittedAdmission: async () => projected, readOriginalWake: async () => true });
+    assert.equal(await unchanged.wakeProductionWork(pointer), true);
+    assert.equal(unchanged.calls.claim, 0);
+    assert.equal(unchanged.calls.wake, 0);
+
+    // The original locked record supplies the interval. Dates never come from
+    // the event or from the customer projection.
+    const full = { ...projected, reservation: { ...projected.reservation,
+      periodStartsAt: payer.periodStartsAt, periodEndsAt: payer.periodEndsAt } };
+    const joined = fixture({ readCommittedAdmission: async () => full });
+    assert.equal(await joined.wakeProductionWork(pointer), true);
+    assert.equal(joined.calls.claim, 1);
+    assert.equal(joined.calls.wake, 1);
   });

@@ -10,6 +10,9 @@ const scopeKeys = ['organization', 'project', 'application', 'environment'];
 const sourceKeys = ['installationId', 'repositoryId', 'ref', 'commit', 'workflowId', 'runId', 'runAttempt'];
 const workKeys = ['operationId', 'workId', 'workVersion', 'attempt', 'admissionReceiptId'];
 const reservationKeys = ['reservationId', 'billingAccount', 'planRevision', 'ledgerEvidenceSha256'];
+const periodKeys = ['periodId', 'catalogRevision', 'periodStartsAt', 'periodEndsAt'];
+const opaque = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const catalogRevision = /^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[1-9][0-9]*$/;
 
 function matches(value, pattern) {
   return typeof value === 'string' && pattern.exec(value)?.[0] === value;
@@ -26,6 +29,19 @@ function same(value, expected, keys) {
 function instant(value) {
   const time = typeof value === 'string' && value.length === 24 ? Date.parse(value) : NaN;
   return Number.isFinite(time) && new Date(time).toISOString() === value ? time : NaN;
+}
+
+function periodEvidence(reservation) {
+  const { periodId, catalogRevision: revision, periodStartsAt, periodEndsAt } = reservation;
+  if ((periodId !== undefined && !matches(periodId, opaque)) ||
+      (revision !== undefined && !matches(revision, catalogRevision))) return null;
+  if (periodStartsAt === undefined && periodEndsAt === undefined) {
+    return Object.freeze({ ...(periodId !== undefined && { periodId }),
+      ...(revision !== undefined && { catalogRevision: revision }) });
+  }
+  if (!matches(periodId, opaque) || !matches(revision, catalogRevision) ||
+      !(instant(periodStartsAt) < instant(periodEndsAt))) return null;
+  return fields(reservation, periodKeys);
 }
 
 function pointer(value) {
@@ -45,20 +61,27 @@ function joinedAdmission(record, target) {
       !matches(source.commit, commitId) || source.commit === '0'.repeat(40) ||
       !matches(artifact?.id, githubId) || !matches(artifact.sha256, sha256)) return null;
 
-  const cutoff = Math.min(instant(record.cutoffAt), instant(reservation?.validUntil));
   if (reservation?.state !== 'covered' || reservation.offer !== 'free-v1' ||
       !same(reservation, record, ['actor', 'operationId', 'bindingId']) || !same(reservation.scope, target.scope, scopeKeys) ||
       ![reservation.reservationId, reservation.billingAccount, reservation.planRevision].every(id => matches(id, uuid)) ||
-      !matches(reservation.ledgerEvidenceSha256, sha256) || !Number.isFinite(cutoff)) return null;
+      !matches(reservation.ledgerEvidenceSha256, sha256)) return null;
+  const period = periodEvidence(reservation);
+  if (!period) return null;
+  const cutoff = Math.min(instant(record.cutoffAt), instant(reservation.validUntil),
+    period.periodEndsAt === undefined ? Infinity : instant(period.periodEndsAt));
+  if (!Number.isFinite(cutoff)) return null;
   return Object.freeze({ ...target, ...fields(record, workKeys), actor: record.actor, bindingId: record.bindingId,
     source: fields(source, sourceKeys), artifact: fields(artifact, ['id', 'sha256']),
-    reservation: fields(reservation, reservationKeys), cutoffAt: new Date(cutoff).toISOString() });
+    reservation: Object.freeze({ ...fields(reservation, [...reservationKeys, 'state', 'offer']), ...period }),
+    cutoffAt: new Date(cutoff).toISOString() });
 }
 
 function sameAdmission(value, binding) {
   return same(value, binding, [...workKeys, 'actor', 'bindingId']) && same(value.scope, binding.scope, scopeKeys) &&
     same(value.source, binding.source, sourceKeys) && same(value.artifact, binding.artifact, ['id', 'sha256']) &&
-    same(value.reservation, binding.reservation, reservationKeys);
+    same(value.reservation, binding.reservation, reservationKeys) &&
+    periodKeys.every(key => value.reservation[key] === undefined || binding.reservation[key] === undefined ||
+      value.reservation[key] === binding.reservation[key]);
 }
 
 function servingEvidence(target, build, publication, binding, now) {
@@ -100,11 +123,13 @@ export function createFreeWebsiteWork({ readCommittedAdmission, claimOriginalDis
       const binding = joinedAdmission(await readCommittedAdmission(target), target);
       if (!binding) return false;
       const cutoff = instant(binding.cutoffAt);
-      if (!(cutoff > clock())) return await readOriginalWake(binding) === true;
+      const now = clock();
+      if (!(instant(binding.reservation.periodStartsAt) <= now && now < cutoff)) return await readOriginalWake(binding) === true;
       const claim = await claimOriginalDispatch(binding);
       if (!sameAdmission(claim, binding)) return false;
       if (claim.state === 'observe-only') return await readOriginalWake(binding) === true;
       if (claim.state !== 'fresh' || !matches(claim.dispatchReceiptId, uuid) ||
+          !same(claim.reservation, binding.reservation, [...periodKeys, 'state', 'offer']) ||
           !(instant(claim.cutoffAt) > clock() && instant(claim.cutoffAt) <= cutoff)) return false;
 
       // The protected carrier verifies the committed fence at effect time and
