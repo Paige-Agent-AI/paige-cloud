@@ -10,18 +10,20 @@ const now = Date.parse("2026-12-16T18:00:00Z");
 const cutoffAt = "2026-12-16T19:00:00.000Z";
 const usage = { buildSeconds: 10, releases: 1, transferBytes: 50, storageBytes: 50 };
 
-function fixture({ site = null, initial = 0, estimate = usage, response = receipt => receipt } = {}) {
+function fixture({ site = null, initial = 0, estimate = usage, response = receipt => receipt,
+  authorityCutoff = cutoffAt, period = {}, advanceAfterPersist = 0, advanceAfterCommit = 0 } = {}) {
   const ledger = { billingAccount: id(5), site, periodStartsAt: "2026-12-01T00:00:00.000Z", periodEndsAt: "2027-01-01T00:00:00.000Z",
-    encumbered: { buildSeconds: 0, releases: initial, transferBytes: 0, storageBytes: 0 } };
+    encumbered: { buildSeconds: 0, releases: initial, transferBytes: 0, storageBytes: 0 }, ...period };
   const receipts = new Map();
   let chain = Promise.resolve();
   let denied = false;
+  let time = now;
 
   // Only the fixture serializes in memory. Production must use the original
   // same-primary transaction across workers and all the account's targets.
   const port = (incoming, decide) => {
     const result = chain.then(() => decide({
-      authority: denied ? { state: "denied" } : { ...incoming, offer: "free-v1", state: "eligible", cutoffAt,
+      authority: denied ? { state: "denied" } : { ...incoming, offer: "free-v1", state: "eligible", cutoffAt: authorityCutoff,
         billingAccount: ledger.billingAccount, planRevision: id(6) },
       ledger, estimate, existing: receipts.get(incoming.operationId) ?? null,
       async persist(hold) {
@@ -30,13 +32,17 @@ function fixture({ site = null, initial = 0, estimate = usage, response = receip
         for (const [meter, amount] of Object.entries(hold.amounts)) ledger.encumbered[meter] += amount;
         const receipt = { ...hold, state: "covered", reservationId: id(90 + receipts.size) };
         receipts.set(hold.operationId, receipt);
+        time += advanceAfterPersist;
         return response(receipt);
       }
-    }));
+    })).then(decision => {
+      time += advanceAfterCommit;
+      return decision;
+    });
     chain = result.then(() => undefined, () => undefined);
     return result;
   };
-  return { reserve: createFreeHostingReservation(port, () => now), receipts, ledger, withdraw: () => { denied = true; } };
+  return { reserve: createFreeHostingReservation(port, () => time), receipts, ledger, withdraw: () => { denied = true; } };
 }
 
 test("a second project and delegated actor cannot multiply the included site", async () => {
@@ -78,4 +84,30 @@ test("incomplete returned amounts withhold coverage and retry reconciles the ori
   assert.equal(f.receipts.size, 1);
   assert.equal((await f.reserve(request(10))).state, "covered");
   assert.equal(f.ledger.encumbered.releases, 1);
+});
+
+test("noncanonical UTC in the authority, period or retained receipt withholds coverage", async () => {
+  for (const f of [fixture({ authorityCutoff: "2027-02-29T00:00:00.000Z" }),
+    fixture({ period: { periodStartsAt: "2026-11-31T00:00:00.000Z" } }),
+    fixture({ period: { periodEndsAt: "2027-02-29T00:00:00.000Z" } })]) {
+    assert.deepEqual(await f.reserve(request(10)), { state: "unavailable" });
+    assert.equal(f.receipts.size, 0);
+  }
+  const f = fixture();
+  assert.equal((await f.reserve(request(10))).state, "covered");
+  f.receipts.get(id(10)).validUntil = "2027-02-29T00:00:00.000Z";
+  assert.deepEqual(await f.reserve(request(10)), { state: "unavailable" });
+  assert.equal(f.ledger.encumbered.releases, 1);
+});
+
+test("an acknowledgment at the exclusive cutoff keeps the original hold without granting coverage", async () => {
+  const delay = Date.parse(cutoffAt) - now;
+  for (const option of ["advanceAfterPersist", "advanceAfterCommit"]) {
+    const f = fixture({ [option]: delay });
+    assert.deepEqual(await f.reserve(request(10)), { state: "unavailable" });
+    assert.equal(f.receipts.get(id(10)).validUntil, cutoffAt);
+    assert.deepEqual(await f.reserve(request(10)), { state: "unavailable" });
+    assert.equal(f.receipts.size, 1);
+    assert.equal(f.ledger.encumbered.releases, 1);
+  }
 });

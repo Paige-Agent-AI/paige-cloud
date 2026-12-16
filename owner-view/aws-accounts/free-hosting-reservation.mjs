@@ -9,9 +9,14 @@ const sameOperation = (a, b) => a?.operationId === b.operationId && a.actor === 
   a.billingAccount === b.billingAccount && a.planRevision === b.planRevision &&
   a.bindingId === b.bindingId && sameScope(a.scope, b.scope);
 const count = value => Number.isSafeInteger(value) && value >= 0;
-const until = value => typeof value === "string" ? Date.parse(value) : NaN;
 const identity = value => typeof value === "string" && value.length === 36 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 const production = scope => identity(scope?.organization) && slug(scope.project) && slug(scope.application) && scope.environment === "production";
+
+function until(value) {
+  if (typeof value !== "string" || value.length !== 24) return NaN;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString() === value ? time : NaN;
+}
 
 // The original Accounts authority resolves the billing account and locks its
 // site, period totals, pending holds and operation receipts on the primary.
@@ -22,8 +27,13 @@ export function createFreeHostingReservation(withLockedAccount, clock = Date.now
     if (![actor, sessionRef, bindingId, operationId].every(identity) || !production(scope)) return { state: "denied" };
     const target = Object.freeze(Object.fromEntries(scopeFields.map(field => [field, scope[field]])));
     const request = Object.freeze({ actor, sessionRef, bindingId, operationId, scope: target });
+    let coverage;
+    const verifyCoverage = (reservationId, validUntil) => {
+      coverage = Object.freeze({ state: "covered", reservationId, validUntil });
+      return coverage;
+    };
     try {
-      return await withLockedAccount(request, async ({ authority, ledger, estimate, existing, persist }) => {
+      const result = await withLockedAccount(request, async ({ authority, ledger, estimate, existing, persist }) => {
         if (authority?.state === "denied" || authority?.state === "session-denied") return { state: "denied" };
         if (authority?.state !== "eligible" || authority.offer !== "free-v1" || authority.sessionRef !== sessionRef ||
             authority.actor !== actor || authority.bindingId !== bindingId || authority.operationId !== operationId ||
@@ -37,9 +47,10 @@ export function createFreeHostingReservation(withLockedAccount, clock = Date.now
           billingAccount: authority.billingAccount, planRevision: authority.planRevision });
         if (existing) {
           if (!sameOperation(existing, operation)) return { state: "conflict" };
-          return existing.state === "covered" && identity(existing.reservationId) && until(existing.validUntil) > now &&
+          const retainedDeadline = until(existing.validUntil);
+          return existing.state === "covered" && identity(existing.reservationId) && retainedDeadline > now &&
               existing.amounts?.releases === 1 && meters.every(meter => count(existing.amounts?.[meter]))
-            ? { state: "covered", reservationId: existing.reservationId, validUntil: new Date(Math.min(deadline, until(existing.validUntil))).toISOString() }
+            ? verifyCoverage(existing.reservationId, new Date(Math.min(deadline, retainedDeadline)).toISOString())
             : unavailable;
         }
         if (existing !== null || (ledger.site !== null && !production(ledger.site)) ||
@@ -56,9 +67,14 @@ export function createFreeHostingReservation(withLockedAccount, clock = Date.now
         return receipt?.state === "covered" && sameOperation(receipt, operation) &&
           identity(receipt.reservationId) && receipt.validUntil === validUntil &&
           meters.every(meter => receipt.amounts?.[meter] === amounts[meter])
-          ? { state: "covered", reservationId: receipt.reservationId, validUntil }
+          ? verifyCoverage(receipt.reservationId, validUntil)
           : unavailable;
-      }) ?? unavailable;
+      });
+      if (result?.state !== "covered") return result ?? unavailable;
+      // The original hold can outlive the admission deadline. A late reply
+      // withholds coverage without releasing or creating another hold.
+      return coverage && result.reservationId === coverage.reservationId && result.validUntil === coverage.validUntil &&
+        until(coverage.validUntil) > clock() ? coverage : unavailable;
     } catch {
       return unavailable;
     }
