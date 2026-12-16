@@ -125,14 +125,16 @@ export function createPreviewManagement(withLockedTransition, clock = Date.now) 
           grant.account === request.account && (grant.kind ?? "account") === "account" && sameScope(grant.scope, target))) {
           return denied();
         }
-        const cutoff = Math.min(timestamp(authority.cutoffAt), timestamp(unit.expiresAt));
+        let cutoff = Math.min(timestamp(authority.cutoffAt), timestamp(unit.expiresAt));
         if (request.action === "share") {
           const recipient = authority.recipient;
+          const shareExpires = timestamp(request.expiresAt);
+          const recipientExpires = timestamp(recipient?.validUntil);
           if (recipient?.account !== request.account || !sameScope(recipient.scope, target) || recipient.unitId !== unitId ||
-              recipient.state !== "eligible" || timestamp(recipient.validUntil) < timestamp(request.expiresAt) ||
-              !current(recipient.validUntil, now) || !current(request.expiresAt, now) ||
-              timestamp(request.expiresAt) > timestamp(unit.expiresAt) || !Array.isArray(recipient.delegableActions) ||
+              recipient.state !== "eligible" || !(recipientExpires >= shareExpires && shareExpires > now) ||
+              shareExpires > timestamp(unit.expiresAt) || !Array.isArray(recipient.delegableActions) ||
               request.grantActions.some(action => !recipient.delegableActions.includes(action))) return denied();
+          cutoff = Math.min(cutoff, shareExpires, recipientExpires);
         }
         const effectTime = clock();
         if (typeof commit !== "function" || !Number.isFinite(effectTime) || cutoff <= effectTime) return unavailable();

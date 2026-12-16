@@ -131,3 +131,31 @@ test("the decision checks the authorization cutoff again before commit", async (
   assert.deepEqual(await manage({ ...previews, intent: share }), { state: "authority-unavailable" });
   assert.equal(writes.length, 0);
 });
+
+test("share expiry is an exclusive commit boundary, even with later requester and unit authority", async () => {
+  const shortShare = { ...share, expiresAt: "2026-12-16T16:00:30.000Z" };
+  for (const recipientUntil of [shortShare.expiresAt, validUntil]) {
+    const changeAuthority = a => ({ ...a, recipient: { ...a.recipient, validUntil: recipientUntil } });
+    let sampled = false;
+    const expired = previewFixture({ changeAuthority, clock: () => {
+      if (sampled) return Date.parse(shortShare.expiresAt);
+      sampled = true;
+      return now;
+    } });
+    assert.deepEqual(await expired.manage({ ...previews, intent: shortShare }), { state: "authority-unavailable" });
+    assert.equal(expired.writes.length, 0);
+
+    const current = previewFixture({ changeAuthority, clock: () => Date.parse(shortShare.expiresAt) - 1 });
+    assert.deepEqual(await current.manage({ ...previews, intent: shortShare }), { state: "committed", receiptId });
+    assert.equal(current.writes.length, 1);
+    assert.equal(current.writes[0].cutoffAt, shortShare.expiresAt);
+  }
+});
+
+test("a prior share receipt can be replayed after the share expires under current requester authority", async () => {
+  const shortShare = { ...share, expiresAt: "2026-12-16T16:00:30.000Z" };
+  const replay = { actor, scope: preview, unitId, ...shortShare, grantActions: ["content", "metadata"], receiptId };
+  const { manage, writes } = previewFixture({ replay, clock: () => Date.parse(shortShare.expiresAt) });
+  assert.deepEqual(await manage({ ...previews, intent: shortShare }), { state: "replayed", receiptId });
+  assert.equal(writes.length, 0);
+});
