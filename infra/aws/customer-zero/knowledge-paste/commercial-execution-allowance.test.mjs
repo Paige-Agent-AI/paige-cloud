@@ -204,6 +204,21 @@ test('Agent execution settlement does not consume Automation, frees reserved slo
   assert.deepEqual(h.ledger.encumbered[A],az);assert.deepEqual(h.ledger.encumbered[G],gActual);
   assert.equal(h.ledger.agentActiveSlots,0);assert.equal((await h.apply('reserve',selected(G,4))).state,'held');
 });
+test('Agent uncertainty/recovery keeps one original intent, one slot and one settlement',async()=>{
+  const h=harness(),g=selected(G,3);const held=await h.apply('reserve',g);
+  assert.deepEqual(await h.apply('reserve',g),held);
+  assert.equal((await h.apply('reserve',{...g,serviceId:A,workload:'workflow-job'})).state,'conflict');
+  h.setEvidence(g);h.observations.get(g.intentId).work.outcome='outcome_unknown';
+  assert.equal((await h.apply('settle',g)).state,'reconciliation-required');
+  assert.equal(h.ledger.agentActiveSlots,1);assert.deepEqual(h.ledger.encumbered[G],gEstimate);
+  assert.equal((await h.apply('reserve',selected(G,4))).meter,'concurrentExecution');
+  h.setEvidence(g,2);h.lost='settle';assert.equal((await h.apply('settle',g)).state,'unavailable');
+  const settled=await h.apply('settle',g);assert.equal(settled.state,'settled');
+  assert.deepEqual(await h.apply('settle',g),settled);assert.deepEqual(h.writes,['reserve','settle']);
+  assert.deepEqual(h.ledger.encumbered[A],az);assert.deepEqual(h.ledger.encumbered[G],gActual);
+  h.setEvidence(g,3);assert.equal((await h.apply('settle',g)).state,'reconciliation-required');
+  assert.equal(h.ledger.agentActiveSlots,0);assert.deepEqual(h.writes,['reserve','settle']);
+});
 test('period/cutoff/ack/fence guards: no positive late coverage or second hold',async()=>{
   for(const field of ['outerLate','late']){
     const h=harness(),a=selected();h[field]=field==='late'?'reserve':true;
