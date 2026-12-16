@@ -1,14 +1,8 @@
-const categories = ["Launch", "Backend", "Developer", "Automation + Agents", "Protect"];
-const bundleTerms = new Map([
-  ["App", { categories: categories.slice(0, 2), betaMonthlyCents: 2400, standardMonthlyCents: 3000 }],
-  ["Studio", { categories: categories.slice(0, 4), betaMonthlyCents: 3900, standardMonthlyCents: 5200, recommended: true }],
-  ["Complete", { categories: categories.slice(), betaMonthlyCents: 5200, standardMonthlyCents: 6900 }]
-]);
+import { commercialCatalog, commercialCoverage, commercialOffer } from "../commercial-catalog-v1.mjs";
 
-const freeHosting = Object.freeze({ sites: 1, buildMinutes: 50, productionReleases: 10, transferGb: 5,
-  storageGb: 1, privatePreviews: 2, httpsRequests: null, extendedHistory: false });
-const launchHosting = Object.freeze({ sites: 3, buildMinutes: 250, productionReleases: 50, transferGb: 25,
-  storageGb: 8, privatePreviews: 6, httpsRequests: 400_000, extendedHistory: true });
+const section = commercialCatalog.sections.find(entry => entry.id === "bundles");
+const categories = section.policy.separateCategoryOffers.map(commercialOffer);
+const bundleTerms = new Map(section.offers.filter(offer => offer.status === "approved_terms").map(offer => [offer.name, offer]));
 
 // Inputs describe normalized category coverage from the original catalog.
 // Individually purchased add-on units and effective subscription prices are
@@ -16,21 +10,26 @@ const launchHosting = Object.freeze({ sites: 3, buildMinutes: 250, productionRel
 function coverage(selection) {
   const { bundle, individualCategories } = selection ?? {};
   if (bundle !== null && !bundleTerms.has(bundle)) return null;
-  if (!Array.isArray(individualCategories) || individualCategories.some(category => !categories.includes(category))) return null;
+  if (!Array.isArray(individualCategories) || individualCategories.some(name => !categories.some(category => category.name === name))) return null;
 
   const selectedBundle = bundleTerms.get(bundle);
-  const included = new Set(selectedBundle?.categories);
-  const purchased = new Set(individualCategories);
-  const active = categories.filter(category => included.has(category) || purchased.has(category));
+  const purchases = categories.filter(category => individualCategories.includes(category.name))
+    .map(category => ({ receiptId: category.id, offerId: category.id, units: 1 }));
+  if (selectedBundle) purchases.push({ receiptId: selectedBundle.id, offerId: selectedBundle.id, units: 1 });
+  const { includedOfferIds, overlappingOfferIds, limits } = commercialCoverage(purchases, true);
   return {
     bundle,
-    categoryCoverage: active,
-    overlappingCategories: categories.filter(category => included.has(category) && purchased.has(category)),
+    categoryCoverage: categories.filter(category => includedOfferIds.includes(category.id)).map(category => category.name),
+    overlappingCategories: categories.filter(category => overlappingOfferIds.includes(category.id)).map(category => category.name),
     freeIncluded: true,
-    includedHosting: active.includes("Launch") ? launchHosting : freeHosting,
+    includedHosting: {
+      sites: limits["hosting.sites"], buildMinutes: limits["hosting.buildSeconds"] / 60, productionReleases: limits["hosting.releases"],
+      transferGb: limits["hosting.transferBytes"] / commercialCatalog.units.gb, storageGb: limits["hosting.storageBytes"] / commercialCatalog.units.gb,
+      privatePreviews: limits["hosting.previews"], httpsRequests: limits["hosting.httpsRequests"] ?? null, extendedHistory: includedOfferIds.includes("launch")
+    },
     approvedOffer: selectedBundle ? {
-      currency: "USD", betaMonthlyCents: selectedBundle.betaMonthlyCents,
-      standardMonthlyCents: selectedBundle.standardMonthlyCents, recommended: selectedBundle.recommended === true
+      currency: commercialCatalog.currency, betaMonthlyCents: selectedBundle.price.betaUsdMicros / 10_000,
+      standardMonthlyCents: selectedBundle.price.standardUsdMicros / 10_000, recommended: selectedBundle.recommended === true
     } : null
   };
 }
