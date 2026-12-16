@@ -1,0 +1,64 @@
+const limits = Object.freeze({ buildSeconds: 3_000, releases: 10, transferBytes: 5_000_000_000, storageBytes: 1_000_000_000 });
+const meters = Object.keys(limits);
+const scopeFields = ["organization", "project", "application", "environment"];
+const unavailable = Object.freeze({ state: "unavailable" });
+const slug = value => typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value);
+
+const sameScope = (a, b) => !!a && !!b && scopeFields.every(field => a[field] === b[field]);
+const sameOperation = (a, b) => a?.operationId === b.operationId && a.actor === b.actor &&
+  a.billingAccount === b.billingAccount && a.planRevision === b.planRevision &&
+  a.bindingId === b.bindingId && sameScope(a.scope, b.scope);
+const count = value => Number.isSafeInteger(value) && value >= 0;
+const until = value => typeof value === "string" ? Date.parse(value) : NaN;
+const identity = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+const production = scope => identity(scope?.organization) && slug(scope.project) && slug(scope.application) && scope.environment === "production";
+
+// The original Accounts authority resolves the billing account and locks its
+// site, period totals, pending holds and operation receipts on the primary.
+// persist() must commit there before granting coverage. A per-target lock,
+// a local queue, or an asynchronously updated usage cache cannot back this port.
+export function createFreeHostingReservation(withLockedAccount, clock = Date.now) {
+  return async ({ actor, sessionRef, bindingId, operationId, scope } = {}) => {
+    if (![actor, sessionRef, bindingId, operationId].every(identity) || !production(scope)) return { state: "denied" };
+    const target = Object.freeze(Object.fromEntries(scopeFields.map(field => [field, scope[field]])));
+    const request = Object.freeze({ actor, sessionRef, bindingId, operationId, scope: target });
+    try {
+      return await withLockedAccount(request, async ({ authority, ledger, estimate, existing, persist }) => {
+        if (authority?.state === "denied" || authority?.state === "session-denied") return { state: "denied" };
+        if (authority?.state !== "eligible" || authority.offer !== "free-v1" || authority.sessionRef !== sessionRef ||
+            authority.actor !== actor || authority.bindingId !== bindingId || authority.operationId !== operationId ||
+            !sameScope(authority.scope, target) || !identity(authority.billingAccount) ||
+            !identity(authority.planRevision) || ledger?.billingAccount !== authority.billingAccount) return unavailable;
+        const deadline = Math.min(until(authority.cutoffAt), until(ledger.periodEndsAt));
+        const now = clock();
+        if (!(until(ledger.periodStartsAt) <= now && deadline > now)) return unavailable;
+
+        const operation = Object.freeze({ actor, bindingId, operationId, scope: target,
+          billingAccount: authority.billingAccount, planRevision: authority.planRevision });
+        if (existing) {
+          if (!sameOperation(existing, operation)) return { state: "conflict" };
+          return existing.state === "covered" && identity(existing.reservationId) && until(existing.validUntil) > now
+            ? { state: "covered", reservationId: existing.reservationId, validUntil: new Date(Math.min(deadline, until(existing.validUntil))).toISOString() }
+            : unavailable;
+        }
+        if (existing !== null || (ledger.site !== null && !production(ledger.site)) ||
+            !meters.every(meter => count(ledger.encumbered?.[meter]) && count(estimate?.[meter])) || estimate.releases !== 1 ||
+            typeof persist !== "function") return unavailable;
+        if (ledger.site && !sameScope(ledger.site, target)) return { state: "exhausted", limit: "sites" };
+        const exhausted = meters.find(meter => estimate[meter] > limits[meter] - ledger.encumbered[meter]);
+        if (exhausted) return { state: "exhausted", limit: exhausted };
+        if (!(deadline > clock())) return unavailable;
+
+        const validUntil = new Date(deadline).toISOString();
+        const amounts = Object.freeze(Object.fromEntries(meters.map(meter => [meter, estimate[meter]])));
+        const receipt = await persist(Object.freeze({ ...operation, amounts, validUntil }));
+        return receipt?.state === "covered" && sameOperation(receipt, operation) &&
+          identity(receipt.reservationId) && receipt.validUntil === validUntil
+          ? { state: "covered", reservationId: receipt.reservationId, validUntil }
+          : unavailable;
+      }) ?? unavailable;
+    } catch {
+      return unavailable;
+    }
+  };
+}
