@@ -200,6 +200,7 @@ credentials?.addEventListener("submit", event => {
       }
       throw error;
     }
+    let signedInReturn = "";
     if (submitted === "/sign-in") {
       try {
         const account = await request("/account");
@@ -207,6 +208,12 @@ credentials?.addEventListener("submit", event => {
         if (!expectedEmail || typeof account?.email !== "string" ||
             account.email.trim().toLowerCase() !== expectedEmail) {
           throw new Error("Unexpected account identity");
+        }
+        const requestedReturn = missionControlReturnHash();
+        const requestedScope = requestedReturn && companyReturn(requestedReturn, true);
+        if (requestedScope && Array.isArray(account.organizations) &&
+            account.organizations.some(organization => organization?.id === requestedScope.organization)) {
+          signedInReturn = requestedReturn;
         }
       } catch {
         throw new Error("PAIGE Cloud could not confirm your session. Try signing in again.");
@@ -222,7 +229,7 @@ credentials?.addEventListener("submit", event => {
         advance("/sign-in", values.email, "Password reset. Sign in with your new password.");
         break;
       case "/sign-in":
-        location.replace("/mission-control" + (missionControlReturnHash() || (entrySource === "integrations" ? "#developer" : "")));
+        location.replace("/mission-control" + (signedInReturn || (entrySource === "integrations" ? "#developer" : "")));
         break;
     }
   }, isCurrent);
