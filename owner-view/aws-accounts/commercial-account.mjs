@@ -8,6 +8,7 @@ const capacityMeters = new Set(["hosting.sites", "hosting.storageBytes", "hostin
 const exhaustionMeters = new Set(["sites", "buildSeconds", "releases", "transferBytes", "storageBytes"]);
 const scopeSlug = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const periodKey = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 
 function matches(pattern, value) {
   return typeof value === "string" && pattern.exec(value)?.[0] === value;
@@ -29,6 +30,7 @@ function units(value) {
 
 function meterUnit(meter) {
   if (meter.endsWith("Bytes")) return "bytes";
+  if (meter.endsWith("gbMilliseconds")) return "gb-milliseconds";
   if (meter.endsWith("gbSeconds")) return "gb-seconds";
   if (meter.endsWith("Seconds")) return "seconds";
   if (meter.endsWith("Hours")) return "hours";
@@ -49,7 +51,7 @@ export function priceProtection(firstPaidAt, now) {
   return { state: now < +expires ? "beta-protected" : "agreement-required", betaProtectedUntil: expires.toISOString() };
 }
 
-function reservationDecision(facts, request, now) {
+function reservationDecision(facts, request, period, now) {
   if (request.operationId === null) return { state: "not-requested" };
   const data = facts.reservation;
   if (data?.catalogRevision !== commercialCatalog.revision || data.operationId !== request.operationId || data.actor !== request.actor ||
@@ -57,7 +59,8 @@ function reservationDecision(facts, request, now) {
     return { state: "unavailable", reason: "reservation-unverified" };
   }
   if (data.state === "revoked" || data.state === "denied") return { state: "unavailable", reason: "reservation-revoked" };
-  const cutoff = Math.min(utc(data.validUntil), utc(facts.validUntil), utc(facts.entitlements.validUntil));
+  if (!period || data.periodId !== period.id) return { state: "unavailable", reason: "reservation-period-unverified" };
+  const cutoff = Math.min(utc(data.validUntil), utc(facts.validUntil), utc(facts.entitlements.validUntil), utc(period.verifiedUntil));
   if (!Number.isFinite(cutoff)) return { state: "unavailable", reason: "reservation-unverified" };
   if (cutoff <= now) return { state: "unavailable", reason: "reservation-expired" };
   if (data.state === "exhausted" && exhaustionMeters.has(data.limit)) return { state: "exhausted", limit: data.limit, reason: "allowance-exhausted" };
@@ -93,8 +96,10 @@ export function createCommercialAccountReader(readCurrent, clock = Date.now) {
       if (!coverage) return reply("unavailable", "entitlement-unverified");
 
       const usage = facts.usage;
-      const usageCurrent = usage?.billingAccountId === facts.billingAccountId && utc(usage.periodStartsAt) <= now &&
+      const usageCurrent = usage?.billingAccountId === facts.billingAccountId && matches(periodKey, usage.periodId) && utc(usage.periodStartsAt) <= now &&
         Math.min(utc(usage.periodEndsAt), utc(usage.validUntil)) > now;
+      const period = usageCurrent ? { id: usage.periodId, startsAt: usage.periodStartsAt, endsAt: usage.periodEndsAt,
+        verifiedUntil: new Date(Math.min(utc(usage.periodEndsAt), utc(usage.validUntil))).toISOString() } : null;
       const balances = Object.entries(coverage.limits).map(([meter, limit]) => {
         const measured = usageCurrent ? usage.meters?.[meter] : null;
         const timing = capacityMeters.has(meter) ? "capacity" : meter === "recovery.additionalWeeklyBackups" ? "week" : "month";
@@ -111,9 +116,9 @@ export function createCommercialAccountReader(readCurrent, clock = Date.now) {
         return { ...snapshot, used: measured.used, held: measured.held, remaining: Math.max(0, limit - measured.used - measured.held) };
       });
       return { ...reply("authorized"), scope: target, billingAccountId: facts.billingAccountId,
-        period: usageCurrent ? { startsAt: usage.periodStartsAt, endsAt: usage.periodEndsAt } : null,
+        period,
         includedOfferIds: coverage.includedOfferIds, overlappingOfferIds: coverage.overlappingOfferIds, balances,
-        reservation: reservationDecision(facts, request, now),
+        reservation: reservationDecision(facts, request, period, now),
         priceProtection: grant.firstPaidAt === null && grant.purchases.length === 0
           ? { state: "free" } : priceProtection(grant.firstPaidAt, now) };
     } catch {

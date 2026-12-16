@@ -19,7 +19,7 @@ function freeze(value) {
 // Internal owner-approved terms. An approved price or allowance is neither an
 // active checkout offer nor evidence that an account can use a service.
 export const commercialCatalog = freeze({
-  schema: "paige.cloud.commercial-catalog.v1", revision: "2026-12-16.1", version: "1.0", ownerApprovedOn: "2026-12-16",
+  schema: "paige.cloud.commercial-catalog.v1", revision: "2026-12-16.2", version: "1.0", ownerApprovedOn: "2026-12-16",
   currency: "USD", units: { money: "usd-micros", gb: 1_000_000_000, mb: 1_000_000 },
   policy: { monthlyPricing: true, betaProtectionMonths: 12, betaAnchor: "first-paid-activation", betaAppliesTo: "price",
     changeRequiresAgreement: true, advanceNoticeRequired: true, automaticPaidUpgrades: false, automaticOverageBilling: false,
@@ -47,9 +47,9 @@ export const commercialCatalog = freeze({
         "postgresql.storageBytes": 5_000_000_000, "postgresql.outboundBytes": 2_000_000_000,
         "postgresql.ioOperations": 2_000_000, "postgresql.dataApiUnits": 500_000 } }),
       monthly("object-storage", "Object storage", 500, 700, { coverage: "baseline", versionsIncluded: true, limits: {
-        "objects.storageBytes": 25_000_000_000, "objects.outboundBytes": 10_000_000_000, "objects.writesOrListings": 50_000, "objects.reads": 500_000 } }),
+        "objects.storageBytes": 25_000_000_000, "objects.outboundBytes": 10_000_000_000, "objects.writesOrLists": 50_000, "objects.reads": 500_000 } }),
       monthly("functions", "Functions", 600, 800, { coverage: "baseline", limits: { "functions.calls": 1_000_000,
-        "functions.gbSeconds": 50_000, "functions.outboundBytes": 5_000_000_000, "functions.logBytes": 1_000_000_000 } }),
+        "functions.gbMilliseconds": 50_000_000, "functions.outboundBytes": 5_000_000_000, "functions.logBytes": 1_000_000_000 } }),
       monthly("backend", "Backend", 1700, 2200, { includes: ["postgresql", "object-storage", "functions"] }),
       inactive("free-database", "Free database allowance", "deferred", "offer-deferred"),
       inactive("free-functions", "Free function allowance", "deferred", "offer-deferred")

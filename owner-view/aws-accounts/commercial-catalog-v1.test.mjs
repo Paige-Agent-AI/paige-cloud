@@ -47,7 +47,8 @@ test("each category and nested bundle resolves exact components with nonduplicat
   assert.equal(included.limits["hosting.sites"], 3);
   assert.equal(included.limits["postgresql.dataApiUnits"], 500_000);
   assert.equal(included.limits["objects.reads"], 500_000);
-  assert.equal(included.limits["functions.gbSeconds"], 50_000);
+  assert.equal(included.limits["objects.writesOrLists"], 50_000);
+  assert.equal(included.limits["functions.gbMilliseconds"], 50_000_000);
   assert.equal(included.limits["automation.completedJobs"], 5000);
   assert.equal(included.limits["agents.completedWork"], 500);
   assert.equal(included.limits["workspace.concurrent"], 1);

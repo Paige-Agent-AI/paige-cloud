@@ -12,6 +12,7 @@ const scope = { organization: id(1), project: "site-project", application: "site
 const input = { actor: id(2), sessionRef: id(3), scope, operationId: id(4), bindingId: id(5) };
 const billingAccountId = id(6);
 const reservationId = id(7);
+const periodId = "2026-12";
 const validUntil = "2026-12-16T20:00:00.000Z";
 const now = Date.parse("2026-12-16T19:00:00.000Z");
 const catalogRevision = commercialCatalog.revision;
@@ -19,9 +20,9 @@ const catalogRevision = commercialCatalog.revision;
 function facts({ reservationState = "covered", reservationUntil = validUntil, changes = {}, receipts = [], measured = true } = {}) {
   return { ...input, state: "authorized", billingAccountId, validUntil,
     entitlements: { billingAccountId, catalogRevision, validUntil, freeEligible: true, purchases: receipts, firstPaidAt: null },
-    usage: measured ? { billingAccountId, validUntil, periodStartsAt: "2026-12-01T00:00:00.000Z", periodEndsAt: "2027-01-01T00:00:00.000Z",
+    usage: measured ? { billingAccountId, periodId, validUntil, periodStartsAt: "2026-12-01T00:00:00.000Z", periodEndsAt: "2027-01-01T00:00:00.000Z",
       meters: { "hosting.releases": { used: 9, held: 1 }, "hosting.buildSeconds": { used: 60, held: 120 } } } : null,
-    reservation: { ...input, state: reservationState, limit: "releases", billingAccountId, catalogRevision, reservationId, validUntil: reservationUntil },
+    reservation: { ...input, state: reservationState, limit: "releases", billingAccountId, periodId, catalogRevision, reservationId, validUntil: reservationUntil },
     ...changes };
 }
 
@@ -34,10 +35,15 @@ test("a single current billing-account snapshot returns shared Free limits, hold
   assert.equal(value.schema, "paige.cloud.commercial-account.v1");
   assert.equal(value.catalogRevision, catalogRevision);
   assert.equal(value.billingAccountId, billingAccountId);
+  assert.equal(value.period.id, periodId);
   assert.deepEqual(value.balances.find(row => row.meter === "hosting.releases"), { meter: "hosting.releases", timing: "month", unit: "count", limit: 10, used: 9, held: 1, remaining: 0 });
   assert.equal(value.balances.find(row => row.meter === "hosting.buildSeconds").remaining, 2820);
   assert.deepEqual(value.balances.find(row => row.meter === "hosting.storageBytes"), { meter: "hosting.storageBytes", timing: "capacity", unit: "bytes", limit: 1_000_000_000, remaining: null, reason: "meter-unverified" });
   assert.deepEqual(value.reservation, { state: "covered", reservationId, validUntil });
+  const shorter = facts();
+  shorter.usage.validUntil = "2026-12-16T19:30:00.000Z";
+  const earlier = await createCommercialAccountReader(async () => shorter, () => now)(input);
+  assert.equal(earlier.reservation.validUntil, shorter.usage.validUntil);
 });
 
 test("foreign, missing, revoked, expired and exhausted coverage remain distinct without positive authority", async () => {
@@ -46,10 +52,20 @@ test("foreign, missing, revoked, expired and exhausted coverage remain distinct 
   assert.equal((await read(facts({ changes: { scope: { ...scope, project: "other" } } }))).reason, "current-authority-unverified");
   assert.equal((await read(facts({ changes: { reservation: { ...facts().reservation, billingAccountId: id(11) } } }))).reservation.reason, "reservation-unverified");
   assert.equal((await read(facts({ changes: { reservation: { ...facts().reservation, catalogRevision: "foreign" } } }))).reservation.reason, "reservation-unverified");
+  assert.equal((await read(facts({ changes: { reservation: { ...facts().reservation, periodId: "foreign" } } }))).reservation.reason, "reservation-period-unverified");
   assert.equal((await read(facts({ reservationState: "revoked" }))).reservation.reason, "reservation-revoked");
   assert.equal((await read(facts({ reservationUntil: new Date(now).toISOString() }))).reservation.reason, "reservation-expired");
   assert.deepEqual((await read(facts({ reservationState: "exhausted" }))).reservation, { state: "exhausted", limit: "releases", reason: "allowance-exhausted" });
   assert.equal((await read(facts({ measured: false }))).balances.every(meter => meter.remaining === null), true);
+});
+
+test("Backend uses exact original function GB-milliseconds without rounding remaining balances", async () => {
+  const snapshot = facts({ receipts: [{ receiptId: "eligible-backend", offerId: "backend", units: 1 }] });
+  snapshot.usage.meters["functions.gbMilliseconds"] = { used: 1, held: 999 };
+  const read = createCommercialAccountReader(async () => snapshot, () => now);
+  assert.deepEqual((await read(input)).balances.find(meter => meter.meter === "functions.gbMilliseconds"), {
+    meter: "functions.gbMilliseconds", timing: "month", unit: "gb-milliseconds", limit: 50_000_000, used: 1, held: 999, remaining: 49_999_000
+  });
 });
 
 test("Recovery Plus lists the limit but withholds availability without an eligible registered database", async () => {
@@ -79,7 +95,7 @@ test("recommended savings require a cheaper current, same-account quote with exa
 });
 
 function witness({ reservationState = "covered", reservationUntil = validUntil, workDenied = false,
-  wrongReservation = false, wrongBillingAccount = false, expireAtAuthority = false } = {}) {
+  wrongReservation = false, wrongBillingAccount = false, wrongPeriod = false, expireAtAuthority = false } = {}) {
   let time = now;
   let saved;
   const trace = [];
@@ -93,13 +109,14 @@ function witness({ reservationState = "covered", reservationUntil = validUntil, 
         binding: { id: input.bindingId, scope }, policy: { id: id(9), bindingId: input.bindingId, scope, validUntil },
         entitlement: { state: "eligible", service: "cloud.deployment", actor: input.actor, bindingId: input.bindingId, policyId: id(9), scope, planRevision: id(10), validUntil },
         funding: { ...input, state: "covered", billingAccountId: wrongBillingAccount ? id(18) : billingAccountId, catalogRevision,
-          reservationId: wrongReservation ? id(19) : reservationId, validUntil }
+          periodId: wrongPeriod ? "foreign" : periodId, reservationId: wrongReservation ? id(19) : reservationId, validUntil }
       };
     },
     async commitWorkOnce(operation) {
       trace.push("commit");
       assert.equal(operation.reservationId, reservationId);
       assert.equal(operation.billingAccountId, billingAccountId);
+      assert.equal(operation.periodId, periodId);
       assert.deepEqual(operation.scope, scope);
       if (saved) return { ...saved, state: "replayed" };
       saved = { ...operation, workId: id(11), state: "committed" };
@@ -125,7 +142,7 @@ test("Work uses the exact billing account and original reservation and rechecks 
 test("Work does not attempt admission with revoked, expired, unknown, or exhausted coverage", async () => {
   const examples = [{ reservationState: "revoked" }, { reservationUntil: new Date(now).toISOString() },
     { reservationState: "unavailable" }, { reservationState: "exhausted" }, { workDenied: true }, { wrongReservation: true },
-    { wrongBillingAccount: true }, { expireAtAuthority: true }];
+    { wrongBillingAccount: true }, { wrongPeriod: true }, { expireAtAuthority: true }];
   for (const example of examples) {
     const { trace, admit } = witness(example);
     const result = await admit(input);

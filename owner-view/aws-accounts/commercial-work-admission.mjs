@@ -13,6 +13,7 @@ function timestamp(value) {
 
 function sameOperation(result, operation) {
   return result?.catalogRevision === operation.catalogRevision && result.billingAccountId === operation.billingAccountId &&
+    result.periodId === operation.periodId &&
     result.actor === operation.actor && result.operationId === operation.operationId && result.bindingId === operation.bindingId &&
     result.reservationId === operation.reservationId && scopeKeys.every(key => result.scope?.[key] === operation.scope[key]);
 }
@@ -38,7 +39,8 @@ export function createCommercialWorkAdmission(withLockedAdmission, createHosting
           const facts = await readHostingAuthority(current);
           if (facts?.state === "denied" || facts?.state === "session-denied") return facts;
           if (facts?.funding?.reservationId !== reservationId || facts.funding.billingAccountId !== account.billingAccountId ||
-              facts.funding.catalogRevision !== commercialCatalog.revision || facts.binding?.id !== request.bindingId) return null;
+              facts.funding.periodId !== account.period.id || facts.funding.catalogRevision !== commercialCatalog.revision ||
+              facts.binding?.id !== request.bindingId) return null;
           cutoff = Math.min(timestamp(validUntil), timestamp(facts.cutoffAt), timestamp(facts.policy?.validUntil),
             timestamp(facts.entitlement?.validUntil), timestamp(facts.funding.validUntil));
           return facts;
@@ -46,7 +48,7 @@ export function createCommercialWorkAdmission(withLockedAdmission, createHosting
         const eligible = await assess(request);
         if (eligible.state === "denied" || eligible.state === "session-denied") return { state: "denied", reason: "current-authority-denied" };
         if (eligible.financialCoverage !== "covered" || !(cutoff > clock())) return unavailable;
-        const operation = Object.freeze({ ...request, billingAccountId: account.billingAccountId, reservationId,
+        const operation = Object.freeze({ ...request, billingAccountId: account.billingAccountId, periodId: account.period.id, reservationId,
           catalogRevision: commercialCatalog.revision, cutoffAt: new Date(cutoff).toISOString() });
         const record = await commitWorkOnce(operation);
         if (!["committed", "replayed"].includes(record?.state) || !sameOperation(record, operation) ||
