@@ -95,12 +95,15 @@ original producer concurrence; not claimed installed canonical native fields.
 ## Controlled verification and release distinction
 
 Run `node --test infra/aws/customer-zero/knowledge-paste/commercial-execution-allowance.test.mjs`.
-Eleven controlled groups pass on Node 24.18.0: original 17-item catalog and
+Twelve controlled groups pass on Node 24.18.0: original 17-item catalog and
 coverage, Free/inference exclusion, separate exact meters, account-wide
 last-slot race across projects, all caps/resource profiles, duplicate/changed
 intent and lost acknowledgment, uncertain/unrecorded completion and original
 recovery with one settlement, foreign receipt/account/attempt/digest/units,
-A/B/reopen, Agent settlement and slot release, cutoff/malformed/late receipt.
+A/B/reopen, Agent settlement and slot release, Agent uncertain recovery/duplicate
+and contradictory re-settlement, cutoff/malformed/late receipt. Generic Agent
+historical reopen is still an original managed reader dependency, not a second
+history implementation or a proven native read.
 Tests use a disconnected serialized original-port double, not a managed lock.
 Exact illustrative fixture: Automation hold 1 job / 2 actions / 2000 GB-ms /
 30 log bytes / 100 result bytes, settle 1 / 1 / 1200 / 12 / 23; independent
