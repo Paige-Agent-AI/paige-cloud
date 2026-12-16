@@ -2,7 +2,7 @@ const limits = Object.freeze({ buildSeconds: 3_000, releases: 10, transferBytes:
 const meters = Object.keys(limits);
 const scopeFields = ["organization", "project", "application", "environment"];
 const unavailable = Object.freeze({ state: "unavailable" });
-const slug = value => typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value);
+const slug = value => typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,47}$/.exec(value)?.[0] === value;
 
 const sameScope = (a, b) => !!a && !!b && scopeFields.every(field => a[field] === b[field]);
 const sameOperation = (a, b) => a?.operationId === b.operationId && a.actor === b.actor &&
@@ -10,7 +10,7 @@ const sameOperation = (a, b) => a?.operationId === b.operationId && a.actor === 
   a.bindingId === b.bindingId && sameScope(a.scope, b.scope);
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const until = value => typeof value === "string" ? Date.parse(value) : NaN;
-const identity = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+const identity = value => typeof value === "string" && value.length === 36 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 const production = scope => identity(scope?.organization) && slug(scope.project) && slug(scope.application) && scope.environment === "production";
 
 // The original Accounts authority resolves the billing account and locks its
@@ -37,7 +37,8 @@ export function createFreeHostingReservation(withLockedAccount, clock = Date.now
           billingAccount: authority.billingAccount, planRevision: authority.planRevision });
         if (existing) {
           if (!sameOperation(existing, operation)) return { state: "conflict" };
-          return existing.state === "covered" && identity(existing.reservationId) && until(existing.validUntil) > now
+          return existing.state === "covered" && identity(existing.reservationId) && until(existing.validUntil) > now &&
+              existing.amounts?.releases === 1 && meters.every(meter => count(existing.amounts?.[meter]))
             ? { state: "covered", reservationId: existing.reservationId, validUntil: new Date(Math.min(deadline, until(existing.validUntil))).toISOString() }
             : unavailable;
         }
@@ -53,7 +54,8 @@ export function createFreeHostingReservation(withLockedAccount, clock = Date.now
         const amounts = Object.freeze(Object.fromEntries(meters.map(meter => [meter, estimate[meter]])));
         const receipt = await persist(Object.freeze({ ...operation, amounts, validUntil }));
         return receipt?.state === "covered" && sameOperation(receipt, operation) &&
-          identity(receipt.reservationId) && receipt.validUntil === validUntil
+          identity(receipt.reservationId) && receipt.validUntil === validUntil &&
+          meters.every(meter => receipt.amounts?.[meter] === amounts[meter])
           ? { state: "covered", reservationId: receipt.reservationId, validUntil }
           : unavailable;
       }) ?? unavailable;

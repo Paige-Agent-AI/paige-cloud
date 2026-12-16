@@ -10,7 +10,7 @@ const now = Date.parse("2026-12-16T18:00:00Z");
 const cutoffAt = "2026-12-16T19:00:00.000Z";
 const usage = { buildSeconds: 10, releases: 1, transferBytes: 50, storageBytes: 50 };
 
-function fixture({ site = null, initial = 0, estimate = usage } = {}) {
+function fixture({ site = null, initial = 0, estimate = usage, response = receipt => receipt } = {}) {
   const ledger = { billingAccount: id(5), site, periodStartsAt: "2026-12-01T00:00:00.000Z", periodEndsAt: "2027-01-01T00:00:00.000Z",
     encumbered: { buildSeconds: 0, releases: initial, transferBytes: 0, storageBytes: 0 } };
   const receipts = new Map();
@@ -30,7 +30,7 @@ function fixture({ site = null, initial = 0, estimate = usage } = {}) {
         for (const [meter, amount] of Object.entries(hold.amounts)) ledger.encumbered[meter] += amount;
         const receipt = { ...hold, state: "covered", reservationId: id(90 + receipts.size) };
         receipts.set(hold.operationId, receipt);
-        return receipt;
+        return response(receipt);
       }
     }));
     chain = result.then(() => undefined, () => undefined);
@@ -70,4 +70,12 @@ test("unknown measurement or site state is unavailable and does not reserve", as
     assert.deepEqual(await f.reserve(request(10)), { state: "unavailable" });
     assert.equal(f.receipts.size, 0);
   }
+});
+
+test("incomplete returned amounts withhold coverage and retry reconciles the original hold", async () => {
+  const f = fixture({ response: receipt => ({ ...receipt, amounts: { ...receipt.amounts, storageBytes: 0 } }) });
+  assert.deepEqual(await f.reserve(request(10)), { state: "unavailable" });
+  assert.equal(f.receipts.size, 1);
+  assert.equal((await f.reserve(request(10))).state, "covered");
+  assert.equal(f.ledger.encumbered.releases, 1);
 });
