@@ -4,6 +4,8 @@ const positive = /^[1-9][0-9]{0,18}$/;
 const githubId = /^[1-9][0-9]{0,15}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const commitId = /^[a-f0-9]{40}$/;
+const domain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const httpsObservation = 'paige.cloud.production-website-https-observation.v1';
 const scopeKeys = ['organization', 'project', 'application', 'environment'];
 const sourceKeys = ['installationId', 'repositoryId', 'ref', 'commit', 'workflowId', 'runId', 'runAttempt'];
 const workKeys = ['operationId', 'workId', 'workVersion', 'attempt', 'admissionReceiptId'];
@@ -59,8 +61,30 @@ function sameAdmission(value, binding) {
     same(value.reservation, binding.reservation, reservationKeys);
 }
 
-function evidenceTime(value, now) {
-  return matches(value?.receiptId, uuid) && instant(value.observedAt) <= now;
+function servingEvidence(target, build, publication, binding, now) {
+  const { signedArtifact } = build ?? {};
+  const { observation } = publication ?? {};
+  if (build?.state !== 'succeeded' || signedArtifact?.state !== 'verified' ||
+      !same(signedArtifact, binding.artifact, ['id', 'sha256']) || !matches(signedArtifact.inventorySha256, sha256) ||
+      !sameAdmission(target, binding) || !matches(target.releaseId, uuid) ||
+      !matches(target.registeredHostname, domain) || target.registeredHostname.length > 253 ||
+      !sameAdmission(publication, binding) || publication.state !== 'verified-serving' ||
+      publication.releaseId !== target.releaseId || publication.liveUrl !== `https://${target.registeredHostname}/` ||
+      !matches(publication.receiptId, uuid) || observation?.contract !== httpsObservation ||
+      observation.receiptId !== publication.receiptId || observation.workId !== binding.workId ||
+      observation.releaseId !== target.releaseId || observation.buildReceiptId !== build.receiptId ||
+      observation.artifactId !== signedArtifact.id || observation.artifactSha256 !== signedArtifact.sha256 ||
+      publication.servingRevision !== signedArtifact.inventorySha256 ||
+      observation.observedInventorySha256 !== signedArtifact.inventorySha256) return null;
+
+  const observed = instant(observation.observedAt);
+  if (!(instant(build.completedAt) <= observed && observed <= now) ||
+      (publication.recordedAt !== undefined && !(observed <= instant(publication.recordedAt) && instant(publication.recordedAt) <= now))) {
+    return null;
+  }
+  return { state: 'serving', ...fields(publication, ['receiptId', 'releaseId', 'servingRevision', 'liveUrl']),
+    observation: fields(observation, ['contract', 'receiptId', 'observedAt', 'workId', 'releaseId']),
+    ...(publication.recordedAt !== undefined && { recordedAt: publication.recordedAt }) };
 }
 
 // Mount at the existing production-run ingress wake port. Both joined reads
@@ -104,25 +128,29 @@ export function createFreeWebsiteWork({ readCommittedAdmission, claimOriginalDis
       const row = await readOriginalOutcome(target);
       const binding = joinedAdmission(row?.admission, target);
       if (!binding) return null;
-      const { build, publication, settlement } = row;
+      const { build, publication, settlement, target: registeredTarget } = row;
       const now = clock();
-      const verifiedBuild = sameAdmission(build, binding) && evidenceTime(build, now) && ['succeeded', 'failed'].includes(build.state);
-      const verifiedServing = sameAdmission(publication, binding) && evidenceTime(publication, now) &&
-        publication.state === 'serving' && matches(publication.releaseId, uuid) && matches(publication.servingRevision, sha256) &&
-        matches(publication.liveUrl, /^https:\/\/[a-z0-9][a-z0-9.-]*(?::443)?\/$/);
-      const verifiedNoPublication = sameAdmission(publication, binding) && evidenceTime(publication, now) &&
-        publication.state === 'not-published';
-      const settled = (verifiedServing || verifiedNoPublication) && sameAdmission(settlement, binding) &&
-        evidenceTime(settlement, now) && settlement.state === 'settled' &&
-        settlement.observationReceiptId === publication.receiptId && instant(settlement.observedAt) >= instant(publication.observedAt);
+      const verifiedBuild = sameAdmission(build, binding) && matches(build.receiptId, uuid) &&
+        instant(build.completedAt) <= now && ['succeeded', 'failed'].includes(build.state);
+      const serving = verifiedBuild ? servingEvidence(registeredTarget, build, publication, binding, now) : null;
+      const noPublication = sameAdmission(publication, binding) && matches(publication.receiptId, uuid) &&
+        instant(publication.recordedAt) <= now && publication.state === 'not-published';
+      const recordedAt = sameAdmission(publication, binding) && matches(publication.receiptId, uuid) &&
+        instant(publication.recordedAt) <= now ? publication.recordedAt : undefined;
+      const outcomeTime = instant(serving?.recordedAt ?? serving?.observation.observedAt ?? publication?.recordedAt);
+      const settled = (serving || noPublication) && sameAdmission(settlement, binding) &&
+        matches(settlement.receiptId, uuid) && settlement.state === 'settled' &&
+        settlement.observationReceiptId === publication.receiptId &&
+        outcomeTime <= instant(settlement.recordedAt) && instant(settlement.recordedAt) <= now &&
+        (serving ? settlement.releaseId === serving.releaseId && settlement.quantity === 1
+          : settlement.releaseId === undefined && settlement.quantity === 0);
       if (await authorizeRecovery(target, binding) !== true) return null;
 
-      const status = verifiedServing ? 'serving' : verifiedNoPublication ? 'not-published' : 'publication-unconfirmed';
       return { ...target, source: fields(binding.source, ['commit', 'ref', 'runId', 'runAttempt']),
         workAttempt: binding.attempt, admissionReceiptId: binding.admissionReceiptId,
-        build: verifiedBuild ? fields(build, ['state', 'receiptId', 'observedAt']) : { state: 'unverified' },
-        publication: verifiedServing ? { state: status, ...fields(publication, ['receiptId', 'releaseId', 'servingRevision', 'liveUrl', 'observedAt']) }
-          : verifiedNoPublication ? { state: status, ...fields(publication, ['receiptId', 'observedAt']) } : { state: status },
+        build: verifiedBuild ? fields(build, ['state', 'receiptId', 'completedAt']) : { state: 'unverified' },
+        publication: serving ?? (noPublication ? fields(publication, ['state', 'receiptId', 'recordedAt'])
+          : { state: 'publication-unconfirmed', ...(recordedAt && { recordedAt }) }),
         coverage: settled ? { state: 'settled', receiptId: settlement.receiptId } : { state: 'held-for-reconciliation' } };
     } catch {
       return null;

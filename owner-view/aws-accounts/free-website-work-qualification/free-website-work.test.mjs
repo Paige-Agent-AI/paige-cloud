@@ -18,17 +18,23 @@ const source = { installationId: '12', repositoryId: '34', workflowId: '56', run
   ref: 'refs/heads/main', commit: 'e'.repeat(40) };
 const work = { ...pointer, state: 'committed', actor, bindingId, workVersion: '9007199254740993', attempt: 1,
   admissionReceiptId: id(9), cutoffAt: iso(5000), source, artifact: { id: '90', sha256: 'a'.repeat(64) }, reservation };
-const build = { ...work, state: 'succeeded', receiptId: id(10), observedAt: iso(-2000) };
-const serving = { ...work, state: 'serving', receiptId: id(11), observedAt: iso(-900), releaseId: id(12),
-  servingRevision: 'b'.repeat(64), liveUrl: 'https://eligible-site.example/' };
-const settlement = { ...work, state: 'settled', receiptId: id(13), observationReceiptId: serving.receiptId, observedAt: iso(-100) };
+const signedArtifact = { ...work.artifact, state: 'verified', inventorySha256: 'b'.repeat(64) };
+const build = { ...work, state: 'succeeded', receiptId: id(10), completedAt: iso(-2000), signedArtifact };
+const target = { ...work, releaseId: id(12), registeredHostname: 'eligible-site.example' };
+const observation = { contract: 'paige.cloud.production-website-https-observation.v1', receiptId: id(11),
+  observedAt: iso(-900), releaseId: target.releaseId, workId: work.workId, buildReceiptId: build.receiptId,
+  artifactId: signedArtifact.id, artifactSha256: signedArtifact.sha256, observedInventorySha256: signedArtifact.inventorySha256 };
+const serving = { ...work, state: 'verified-serving', receiptId: observation.receiptId, recordedAt: iso(-800),
+  releaseId: target.releaseId, servingRevision: signedArtifact.inventorySha256, liveUrl: 'https://eligible-site.example/', observation };
+const settlement = { ...work, state: 'settled', receiptId: id(13), observationReceiptId: serving.receiptId,
+  releaseId: serving.releaseId, quantity: 1, recordedAt: iso(-100) };
 
 function fixture(overrides = {}) {
   let now = clock;
   let allowed = true;
   let taken = false;
   let existingWake = false;
-  let row = { admission: work, build, publication: serving, settlement };
+  let row = { admission: work, build, target, publication: serving, settlement };
   const calls = { claim: 0, wake: 0, observe: 0, reads: 0 };
   const adapter = createFreeWebsiteWork({ clock: () => now, readCommittedAdmission: async () => work,
     claimOriginalDispatch: async binding => {
@@ -110,7 +116,7 @@ test('an expired admission can read the existing wake but cannot acquire a new r
 test('build success and a stray settlement do not establish serving or release the original hold', async () => {
   const f = fixture();
   const foreign = { ...serving, workId: id(54) };
-  f.replace({ admission: work, build, publication: foreign, settlement });
+  f.replace({ admission: work, build, target, publication: foreign, settlement });
   const state = await f.readProductionRecovery(pointer);
   assert.equal(state.build.state, 'succeeded');
   assert.equal(state.publication.state, 'publication-unconfirmed');
@@ -120,7 +126,7 @@ test('build success and a stray settlement do not establish serving or release t
 
 test('verified serving can retain a hold pending the exact settlement receipt', async () => {
   const f = fixture();
-  f.replace({ admission: work, build, publication: serving, settlement: { ...settlement, observationReceiptId: id(55) } });
+  f.replace({ admission: work, build, target, publication: serving, settlement: { ...settlement, observationReceiptId: id(55) } });
   const state = await f.readProductionRecovery(pointer);
   assert.equal(state.publication.state, 'serving');
   assert.equal(state.coverage.state, 'held-for-reconciliation');
@@ -132,6 +138,8 @@ test('the authorized customer sees the original build, live release, and coverag
   const state = await f.readProductionRecovery(pointer);
   assert.equal(state.build.receiptId, build.receiptId);
   assert.equal(state.publication.releaseId, serving.releaseId);
+  assert.equal(state.publication.observation.observedAt, iso(-900));
+  assert.equal(state.publication.recordedAt, iso(-800));
   assert.equal(state.coverage.receiptId, settlement.receiptId);
   assert.equal(state.admissionReceiptId, work.admissionReceiptId);
   assert.equal(state.workAttempt, work.attempt);
@@ -144,7 +152,8 @@ test('settlement needs independently confirmed no publication when a build faile
   const failure = { ...build, state: 'failed' };
   f.replace({ admission: work, build: failure });
   assert.equal((await f.readProductionRecovery(pointer)).coverage.state, 'held-for-reconciliation');
-  f.replace({ admission: work, build: failure, publication: { ...serving, state: 'not-published' }, settlement });
+  f.replace({ admission: work, build: failure, publication: { ...serving, state: 'not-published' },
+    settlement: { ...settlement, releaseId: undefined, quantity: 0 } });
   const state = await f.readProductionRecovery(pointer);
   assert.equal(state.build.state, 'failed');
   assert.equal(state.publication.state, 'not-published');
@@ -152,9 +161,95 @@ test('settlement needs independently confirmed no publication when a build faile
 });
 
 test('customer withdrawal at final disclosure hides the entire receipt chain', async () => {
-  const f = fixture({ readOriginalOutcome: async () => { f.revoke(); return { admission: work, build, publication: serving, settlement }; } });
+  const f = fixture({ readOriginalOutcome: async () => { f.revoke(); return { admission: work, build, target, publication: serving, settlement }; } });
   assert.equal(await f.readProductionRecovery(pointer), null);
 });
+
+test('failed, absent or substitute build evidence cannot expose a serving release or settlement', async () => {
+  const f = fixture();
+  for (const selectedBuild of [null, { ...build, state: 'failed' }, { ...build, receiptId: id(41) },
+    { ...build, signedArtifact: { ...signedArtifact, sha256: 'f'.repeat(64) } }]) {
+    f.replace({ admission: work, build: selectedBuild, target, publication: serving, settlement });
+    const result = await f.readProductionRecovery(pointer);
+    assert.equal(result.publication.state, 'publication-unconfirmed');
+    assert.equal(result.coverage.state, 'held-for-reconciliation');
+  }
+});
+
+test('serving requires the registered host and the observer to match the signed inventory', async () => {
+  const f = fixture();
+  for (const publication of [{ ...serving, liveUrl: 'https://foreign.example/' },
+    { ...serving, servingRevision: 'f'.repeat(64) },
+    { ...serving, observation: { ...observation, observedInventorySha256: undefined } },
+    { ...serving, observation: { ...observation, observedInventorySha256: 'f'.repeat(64) } }]) {
+    f.replace({ admission: work, build, target, publication, settlement });
+    const result = await f.readProductionRecovery(pointer);
+    assert.equal(result.publication.state, 'publication-unconfirmed');
+    assert.equal(result.coverage.state, 'held-for-reconciliation');
+  }
+  f.replace({ admission: work, build, target: { ...target, releaseId: id(41) }, publication: serving, settlement });
+  assert.equal((await f.readProductionRecovery(pointer)).publication.state, 'publication-unconfirmed');
+});
+
+test('legacy or impossible observation time does not replace authenticated HTTPS time', async () => {
+  const f = fixture();
+  for (const changed of [undefined, { ...observation, contract: undefined },
+    { ...observation, observedAt: iso(-3000) }, { ...observation, observedAt: iso(-750) },
+    { ...observation, receiptId: id(42) }]) {
+    f.replace({ admission: work, build, target, publication: { ...serving, observation: changed, observedAt: iso(-900) }, settlement });
+    const result = await f.readProductionRecovery(pointer);
+    assert.deepEqual(result.publication, { state: 'publication-unconfirmed', recordedAt: iso(-800) });
+    assert.equal(result.coverage.state, 'held-for-reconciliation');
+  }
+});
+
+test('replayed or mismatched deployment quantity cannot claim coverage settlement', async () => {
+  const f = fixture();
+  for (const drift of [{ quantity: 2 }, { releaseId: id(42) }, { recordedAt: iso(-2500) }, { recordedAt: iso(-850) }]) {
+    f.replace({ admission: work, build, target, publication: serving, settlement: { ...settlement, ...drift } });
+    const result = await f.readProductionRecovery(pointer);
+    assert.equal(result.publication.state, 'serving');
+    assert.equal(result.coverage.state, 'held-for-reconciliation');
+  }
+});
+
+const operationsSource = process.env.PAIGE_OPERATIONS_DEPLOYMENT_SOURCE;
+test('exact Operations and Work agree on positive serving and withhold both after evidence drift',
+  { skip: !operationsSource }, async () => {
+    const bytes = await readFile(operationsSource);
+    assert.equal(createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex'),
+      'b8ab385cdfbb1e076745a0cc172c195fb0caac5a');
+    const { projectCommercialDeployment } = await import(pathToFileURL(operationsSource).href);
+    const selection = { actor, billingAccount: reservation.billingAccount, operationId: pointer.operationId, scope, commit: source.commit };
+    const attempt = { ...selection, workId: work.workId, workVersion: work.workVersion,
+      attempt: work.attempt, buildId: source.runId, buildAttempt: Number(source.runAttempt) };
+    const operationsWork = { ...attempt, action: 'publish', releaseId: target.releaseId, registeredHostname: target.registeredHostname };
+    for (const [chosenBuild, publication, expected] of [
+      [build, serving, true],
+      [null, serving, false],
+      [{ ...build, state: 'failed' }, serving, false],
+      [build, { ...serving, liveUrl: 'https://foreign.example/' }, false],
+      [build, { ...serving, servingRevision: 'f'.repeat(64) }, false],
+      [build, { ...serving, observation: { ...observation, observedInventorySha256: 'f'.repeat(64) } }, false]
+    ]) {
+      const f = fixture();
+      f.replace({ admission: work, build: chosenBuild, target, publication, settlement });
+      const result = await f.readProductionRecovery(pointer);
+      const operations = projectCommercialDeployment(selection, { ...selection, state: 'verified', validUntil: iso(5000),
+        work: operationsWork,
+        build: chosenBuild && { ...attempt, state: chosenBuild.state, completedAt: chosenBuild.completedAt,
+          signedArtifact: { ...attempt, ...signedArtifact } },
+        serving: { ...attempt, ...publication.observation, state: publication.state, liveUrl: publication.liveUrl,
+          servingRevision: publication.servingRevision },
+        deploymentSettlements: [{ ...attempt, state: 'settled', releaseId: settlement.releaseId,
+          observationReceiptId: settlement.observationReceiptId, settlementId: settlement.receiptId, quantity: settlement.quantity }]
+      }, clock);
+      assert.equal(Boolean(operations.serving), expected);
+      assert.equal(operations.deploymentUsage.state, expected ? 'measured' : 'unverified');
+      assert.equal(result.publication.state === 'serving', expected);
+      assert.equal(result.coverage.state === 'settled', expected);
+    }
+  });
 
 const accountsSource = process.env.PAIGE_FREE_ACCOUNTS_SOURCE;
 test('exact #157 account-wide reservation and Work preserve one hold when the acknowledgment expires',
