@@ -21,7 +21,7 @@ const aActual={completedJobs:1,workflowActions:1,computeGbMs:1200,logBytes:12,re
 const gActual={completedWorkItems:1,executionMs:2000,logBytes:17,resultBytes:30};
 const ledger={billingAccount:uuid(10),periodId:uuid(11),periodStartsAt:'2026-12-01T00:00:00.000Z',periodEndsAt:'2027-01-01T00:00:00.000Z',
   encumbered:{[A]:az,[G]:gz},agentActiveSlots:0};
-const plan=uuid(12), content='Deterministic caf�', digest=hash(content);
+const plan=uuid(12), content='Deterministic café', digest=hash(content);
 const selectedPaste=(b,attempt=1)=>({...b,workVersion:'9007199254740993',attempt,documentId:uuid(333),revision:2,sourceKind:'paste'});
 const pending=(p,receiptId)=>({status:'authorized',binding:p,pending:{contract_version:1,tenant_id:p.tenantId,document_id:p.documentId,revision:p.revision,
   title:'Saved paste',record_state:'draft',review_available:true,extraction_work_id:p.workId,source_binding:null,extraction_source_binding:null,
