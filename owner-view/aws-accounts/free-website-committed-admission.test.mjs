@@ -37,6 +37,7 @@ test("foreign account, period, revision, scope or reservation identity is withhe
 
 test("an undefined protected hold, account display or invalid original period cannot supply a committed read", () => {
   const display = { state: "authorized", reservation: { state: "covered", reservationId: context.reservationId } };
+  assert.equal(projectCommittedFreeWebsiteAdmission(null, pointer), null);
   for (const wrongHold of [undefined, display, { ...hold, ledgerEvidenceSha256: "missing" },
     { ...hold, periodStartsAt: "2027-02-29T00:00:00.000Z" }, { ...hold, periodEndsAt: hold.periodStartsAt }]) {
     assert.equal(projectCommittedFreeWebsiteAdmission({ admission, hold: wrongHold }, pointer), null);

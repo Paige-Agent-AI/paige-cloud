@@ -21,7 +21,8 @@ function utc(value) {
 // matching immutable allowance hold. A display balance or a new reservation
 // decision cannot serve as either record. This projection never claims Work,
 // consumes allowances, or restores authority after the original cutoff.
-export function projectCommittedFreeWebsiteAdmission({ admission, hold } = {}, pointer) {
+export function projectCommittedFreeWebsiteAdmission(records, pointer) {
+  const { admission, hold } = records ?? {};
   if (admission?.state !== "committed" || hold?.state !== "covered" || hold.offer !== "free-v1" ||
       !matches(admission, pointer, ["operationId", "workId"]) || !matches(admission.scope, pointer.scope, scopeKeys) ||
       admission.scope.environment !== "production" || !matches(hold, admission, reservationKeys) || !matches(hold.scope, admission.scope, scopeKeys) ||
