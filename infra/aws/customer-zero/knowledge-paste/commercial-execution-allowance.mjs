@@ -1,0 +1,209 @@
+import { readSavedPasteResult } from './knowledge-paste-history.mjs';
+
+// Internal receiving boundary only. The original Accounts/Work transaction owns
+// the account-wide fence, effective grants, intent lookup, resource reservation,
+// immutable Work and Rail/measurement observations, and durable commit. This
+// module is not a ledger, public route, billing action, or execution authority.
+const AUTOMATION = 'cloud.event-job';
+const AGENT = 'cloud.agent-execution';
+const limits = Object.freeze({
+  [AUTOMATION]: Object.freeze({ completedJobs:5000, workflowActions:50000,
+    computeGbMs:5000000, logBytes:500000000, resultBytes:1000000000 }),
+  [AGENT]: Object.freeze({ completedWorkItems:500, executionMs:36000000,
+    logBytes:500000000, resultBytes:1000000000 })
+});
+const offers = new Map([['Automation',[AUTOMATION]], ['Agent Execution',[AGENT]],
+  ['Automation + Agents',[AUTOMATION,AGENT]]]);
+const fields = ['organization','project','application','environment'];
+const keys = ['operationId','intentId','intentDigest','workId','actorId','tenantId','serviceId','workload'];
+const uuid = x => typeof x === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
+const sha = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
+const mark = x => typeof x === 'string' && /^[1-9][0-9]{0,18}$/.test(x) && BigInt(x)<=9223372036854775807n;
+const count = x => Number.isSafeInteger(x) && x>=0;
+const positive = x => count(x) && x>0;
+const record = x => x!==null && typeof x==='object' && !Array.isArray(x);
+const slug = x => typeof x==='string' && /^[a-z0-9][a-z0-9-]{0,62}$/.test(x);
+const sameScope = (a,b) => record(a) && record(b) && fields.every(k=>a[k]===b[k]);
+const sameBinding = (a,b) => record(a) && record(b) && keys.every(k=>a[k]===b[k]) && sameScope(a.scope,b.scope);
+const validScope = s => uuid(s?.organization) && fields.slice(1).every(k=>slug(s[k]));
+const allowedWorkload = b => b.serviceId===AUTOMATION
+  ? ['workflow-job','knowledge-paste'].includes(b.workload)
+  : b.serviceId===AGENT && b.workload==='agent-work';
+const validBinding = b => record(b) && validScope(b.scope) &&
+  ['operationId','intentId','workId','actorId','tenantId'].every(k=>uuid(b[k])) &&
+  sha(b.intentDigest) && allowedWorkload(b);
+const utc = x => {
+  if(typeof x!=='string' || x.length!==24) return NaN;
+  const t=Date.parse(x);
+  return Number.isFinite(t) && new Date(t).toISOString()===x ? t : NaN;
+};
+const unavailable = () => ({state:'unavailable'});
+const reconcile = () => ({state:'reconciliation-required'});
+const meterKeys = id => Object.keys(limits[id]);
+const completedKey = id => id===AUTOMATION?'completedJobs':'completedWorkItems';
+const executionKey = id => id===AUTOMATION?'computeGbMs':'executionMs';
+const validAmounts = (id,a) => record(a) && Object.keys(a).length===meterKeys(id).length &&
+  meterKeys(id).every(k=>Object.hasOwn(a,k) && count(a[k]));
+const sameAmounts = (id,a,b) => validAmounts(id,a) && validAmounts(id,b) &&
+  meterKeys(id).every(k=>a[k]===b[k]);
+const freezeBinding = b => Object.freeze({...Object.fromEntries(keys.map(k=>[k,b[k]])),
+  scope:Object.freeze(Object.fromEntries(fields.map(k=>[k,b.scope[k]])))});
+const freezeAmounts = (id,a) => Object.freeze(Object.fromEntries(meterKeys(id).map(k=>[k,a[k]])));
+
+// Normalize already-effective original Accounts offer coverage, not a purchase
+// or grant. Studio/Complete's original bundle projection contributes the same
+// combined label; overlapping individual coverage never multiplies allowance.
+// Closed candidate labels/decimal meter units require producer confirmation.
+export function executionCoverage(catalog, scope, effectiveOffers) {
+  if(catalog?.schema!=='paige.cloud.environment-service-catalog.v1' || catalog.catalogVersion!==1 ||
+      !validScope(scope) || !sameScope(catalog.scope,scope) || !Array.isArray(catalog.services) ||
+      !catalog.services.every(x=>record(x) && typeof x.id==='string') ||
+      new Set(catalog.services.map(x=>x.id)).size!==catalog.services.length ||
+      ![AUTOMATION,AGENT].every(id=>catalog.services.some(s=>s.id===id && s.family==='intelligence-automation')) ||
+      !Array.isArray(effectiveOffers) || effectiveOffers.some(x=>!offers.has(x))) return null;
+  const active=new Set(effectiveOffers.flatMap(x=>offers.get(x)));
+  return Object.fromEntries([AUTOMATION,AGENT].map(id=>[id,active.has(id)?limits[id]:null]));
+}
+
+const sameHold = (a,b,id) => record(a) && record(b) && sameBinding(a.binding,b.binding) &&
+  a.billingAccount===b.billingAccount && a.planRevision===b.planRevision &&
+  a.periodId===b.periodId && a.validUntil===b.validUntil &&
+  uuid(a.reservationId) && uuid(b.reservationId) && a.reservationId===b.reservationId &&
+  sameAmounts(id,a.amounts,b.amounts) &&
+  a.agentSlots===b.agentSlots && a.vcpuMilli===b.vcpuMilli && a.memoryBytes===b.memoryBytes;
+const validHold = (h,b,a,id) => record(h) && sameBinding(h.binding,b) &&
+  h.billingAccount===a.billingAccount && h.planRevision===a.planRevision &&
+  h.periodId===a.periodId && uuid(h.reservationId) && Number.isFinite(utc(h.validUntil)) &&
+  validAmounts(id,h.amounts) && h.amounts[completedKey(id)]===1 &&
+  positive(h.amounts[executionKey(id)]) &&
+  meterKeys(id).every(k=>h.amounts[k]<=limits[id][k]) &&
+  (id===AGENT ? h.agentSlots===1 && positive(h.vcpuMilli) && h.vcpuMilli<=1000 &&
+    positive(h.memoryBytes) && h.memoryBytes<=2000000000 :
+    h.agentSlots===0 && h.vcpuMilli===null && h.memoryBytes===null);
+const settled = s => Object.freeze({state:'settled',reservationId:s.reservationId,
+  receiptId:s.settlement.receiptId,usageReceiptId:s.settlement.usageReceiptId});
+const validSettlement = (id,s,h) => record(s) && uuid(s.receiptId) && uuid(s.usageReceiptId) &&
+  mark(s.workVersion) && positive(s.attempt) && s.attempt<=25 && sha(s.resultSha256) &&
+  validAmounts(id,s.amounts) && s.amounts[completedKey(id)]===1 &&
+  positive(s.amounts[executionKey(id)]) &&
+  meterKeys(id).every(k=>s.amounts[k]<=h.amounts[k]);
+const sameSettlement = (id,a,b) => record(a) && record(b) &&
+  ['receiptId','usageReceiptId','workVersion','attempt','resultSha256'].every(k=>a[k]===b[k]) &&
+  sameAmounts(id,a.amounts,b.amounts);
+
+// The settlement input is a joined, original Work/Rail + operation-wide meter
+// projection, under the original trusted settlement role (not customer read
+// authority). For Journey 01 consume the exact pinned historical receipt
+// receiver as well. A fabricated or legacy unlinked receipt cannot settle.
+async function readSettlement(id,b,h,observation,isCurrent) {
+  const w=observation?.work, m=observation?.measurement;
+  if(!record(w)||!record(m)||!sameBinding(w.binding,b)||!sameBinding(m.binding,b)||
+      w.outcome!=='succeeded'||w.receiptState!=='verified'||!uuid(w.receiptId)||
+      !mark(w.workVersion)||!positive(w.attempt)||w.attempt>25||!sha(w.resultSha256)||
+      m.reservationId!==h.reservationId||m.billingAccount!==h.billingAccount||
+      m.planRevision!==h.planRevision||m.periodId!==h.periodId||
+      m.terminalReceiptId!==w.receiptId||m.workVersion!==w.workVersion||m.attempt!==w.attempt||
+      m.state!=='measured'||m.basis!=='original-operation-total'||!uuid(m.usageReceiptId)) return null;
+  if(b.workload==='knowledge-paste'){
+    const p=observation.pasteBinding;
+    if(!p||!sameScope(p.scope,b.scope)||!['operationId','workId','actorId','tenantId'].every(k=>p[k]===b[k])||
+      p.workVersion!==w.workVersion||p.attempt!==w.attempt||p.sourceKind!=='paste') return null;
+    // Snapshot response is from the SAME original authorized joined read, not
+    // a second RPC or caller-supplied historical data. Do not return content.
+    const saved=await readSavedPasteResult(p,async ()=>observation.pasteJointResult,isCurrent);
+    if(saved.status!=='succeeded'||saved.receipt.state!=='verified'||saved.receipt.receiptId!==w.receiptId||
+      !count(m.amounts?.resultBytes)||m.amounts.resultBytes<new TextEncoder().encode(saved.result.content).length||
+      observation.pasteJointResult?.terminal_outcome?.result_sha256!==w.resultSha256) return null;
+  }
+  const s={receiptId:w.receiptId,usageReceiptId:m.usageReceiptId,workVersion:w.workVersion,
+    attempt:w.attempt,resultSha256:w.resultSha256,amounts:m.amounts};
+  return validSettlement(id,s,h)?Object.freeze({...s,amounts:freezeAmounts(id,s.amounts)}):null;
+}
+
+// withLockedOriginal must acquire the original account-wide fence plus original
+// Work/intent/receipt locks and return only after the joint transaction commits.
+// Find existing by billing account AND original intent/operation (including a
+// conflicting changed operation); never reserve a replacement on lost ack.
+// persist accepts one reserve or settle transition on that same transaction.
+// At cutoff a committed hold remains attributable; no automatic release/retry.
+export function createExecutionAllowance(withLockedOriginal,clock=Date.now){
+  return async (command,selection)=>{
+    // Ordinary hosting, Preview, inference and unknown routes never enter this
+    // allowance path. Scope/classification is additionally checked by original authority.
+    if(![AUTOMATION,AGENT].includes(selection?.serviceId)) return {state:'not-applicable'};
+    if(!['reserve','settle'].includes(command)||!validBinding(selection)) return unavailable();
+    if(typeof withLockedOriginal!=='function') return unavailable();
+    const b=freezeBinding(selection),id=b.serviceId;
+    let verified=null, deadline=NaN;
+    try{
+      const result=await withLockedOriginal({command,binding:b},async snap=>{
+        const a=snap?.authority;
+        if(a?.state==='denied') return {state:'denied'};
+        if(a?.state!==(command==='reserve'?'eligible':'settlement-authorized')||
+          !sameBinding(a.binding,b)||![a.billingAccount,a.planRevision,a.periodId].every(uuid)||
+          typeof snap.isCurrent!=='function'||snap.isCurrent()!==true) return unavailable();
+        deadline=utc(a.cutoffAt);
+        if(!(deadline>clock())) return unavailable();
+        const existing=snap.existing;
+        if(existing!==null && !validHold(existing,b,a,id)) return {state:'conflict'};
+        if(command==='settle'){
+          if(existing===null||!['held','settled'].includes(existing.state)) return reconcile();
+          const s=await readSettlement(id,b,existing,snap.observation,snap.isCurrent);
+          if(!s||snap.isCurrent()!==true||!(deadline>clock())) return reconcile();
+          if(existing.state==='settled'){
+            if(!validSettlement(id,existing.settlement,existing)||!sameSettlement(id,existing.settlement,s)) return reconcile();
+            return verified=settled(existing);
+          }
+          if(typeof snap.persist!=='function') return unavailable();
+          const committed=await snap.persist(Object.freeze({kind:'settle',reservationId:existing.reservationId,
+            binding:b,record:Object.freeze({...existing,state:'settled',settlement:s})}));
+          if(snap.isCurrent()!==true||committed?.state!=='settled'||!sameHold(committed,existing,id)||
+              !sameSettlement(id,committed.settlement,s)) return reconcile();
+          return verified=settled(committed);
+        }
+
+        const coverage=executionCoverage(snap.catalog,b.scope,a.effectiveOffers);
+        if(!coverage) return unavailable();
+        if(!coverage[id]) return {state:'not-entitled'};
+        const ledger=snap.ledger;
+        if(ledger?.billingAccount!==a.billingAccount||ledger.periodId!==a.periodId||
+            ![AUTOMATION,AGENT].every(service=>validAmounts(service,ledger.encumbered?.[service]))||
+            !count(ledger.agentActiveSlots)) return unavailable();
+        const start=utc(ledger.periodStartsAt),end=utc(ledger.periodEndsAt);
+        deadline=Math.min(deadline,end);
+        if(!(start<=clock()&&deadline>clock())) return unavailable();
+        if(existing!==null){
+          if(existing.state==='settled') return {state:'already-settled'};
+          if(existing.state!=='held'||!(utc(existing.validUntil)>clock())) return reconcile();
+          deadline=Math.min(deadline,utc(existing.validUntil));
+          return verified=Object.freeze({state:'held',reservationId:existing.reservationId,validUntil:new Date(deadline).toISOString()});
+        }
+        const estimate=snap.estimate;
+        if(!validAmounts(id,estimate?.amounts)||estimate.amounts[completedKey(id)]!==1||
+           !positive(estimate.amounts[executionKey(id)])||
+           typeof snap.persist!=='function') return unavailable();
+        const exceeded=meterKeys(id).find(k=>estimate.amounts[k]>coverage[id][k]-ledger.encumbered[id][k]);
+        if(exceeded) return {state:'exhausted',meter:exceeded};
+        const agent=id===AGENT;
+        if(agent&&ledger.agentActiveSlots>=1) return {state:'exhausted',meter:'concurrentExecution'};
+        if(agent&&(!positive(estimate.vcpuMilli)||estimate.vcpuMilli>1000||
+          !positive(estimate.memoryBytes)||estimate.memoryBytes>2000000000)) return {state:'exhausted',meter:'resourceProfile'};
+        if(snap.isCurrent()!==true||!(deadline>clock())) return unavailable();
+        const hold=Object.freeze({binding:b,billingAccount:a.billingAccount,planRevision:a.planRevision,
+          periodId:a.periodId,validUntil:new Date(deadline).toISOString(),amounts:freezeAmounts(id,estimate.amounts),
+          agentSlots:agent?1:0,vcpuMilli:agent?estimate.vcpuMilli:null,memoryBytes:agent?estimate.memoryBytes:null});
+        const committed=await snap.persist(Object.freeze({kind:'reserve',binding:b,record:hold}));
+        if(snap.isCurrent()!==true||committed?.state!=='held'||!uuid(committed.reservationId)||
+           !sameHold(committed,{...hold,reservationId:committed.reservationId},id)) return unavailable();
+        return verified=Object.freeze({state:'held',reservationId:committed.reservationId,validUntil:hold.validUntil});
+      });
+      if(!verified) return ['denied','conflict','not-entitled','exhausted','reconciliation-required','already-settled','unavailable'].includes(result?.state)?result:unavailable();
+      // No positive authority after delayed acknowledgment or if outer result
+      // is not exactly the verified original receipt. Do not repeat write.
+      if(!(deadline>clock())||!record(result)||Object.keys(result).length!==Object.keys(verified).length||
+         Object.keys(verified).some(k=>result[k]!==verified[k])) return unavailable();
+      return verified;
+    }catch{return unavailable();}
+  };
+}
+
