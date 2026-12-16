@@ -117,7 +117,8 @@ export function createCommercialExecutionDispatch({ readCommittedAdmission, take
       if (!sameAdmission(claim, admitted)) return unconfirmed();
       if (claim.state === 'observe-only') return await observe(admitted);
       const cutoff = timestamp(claim.cutoffAt);
-      if (claim.state !== 'fresh' || !matches(claim.dispatchReceiptId, uuid) || !(cutoff > clock() && cutoff <= deadline)) {
+      if (claim.state !== 'fresh' || claim.hold.state !== 'held' || !matches(claim.dispatchReceiptId, uuid) ||
+          !(cutoff > clock() && cutoff <= deadline)) {
         return await observe(admitted);
       }
 

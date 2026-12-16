@@ -85,6 +85,17 @@ test('a fresh claimant cannot substitute the Work mark, paste revision, intent, 
   }
 });
 
+test('a fresh response that carries a settled or absent hold never reaches Action Bus', async () => {
+  for (const state of ['settled', undefined]) {
+    const f = fixture({ claimDrift: { hold: { ...hold, state } } });
+    assert.equal((await f.dispatch(binding)).state, 'outcome-unknown');
+    assert.deepEqual(f.calls, { lookups: 1, claims: 1, wakes: 0, observations: 1 });
+  }
+  const retained = fixture({ row: { ...committed, hold: { ...hold, state: 'settled' } } });
+  assert.equal((await retained.dispatch(binding)).state, 'outcome-unknown');
+  assert.deepEqual(retained.calls, { lookups: 1, claims: 0, wakes: 0, observations: 1 });
+});
+
 test('a claim acknowledged at the exclusive account snapshot cutoff produces no Action Bus send', async () => {
   const f = fixture({ lateClaim: true });
   assert.equal((await f.dispatch(binding)).state, 'outcome-unknown');
@@ -137,17 +148,19 @@ test('exact #159 allowance commits one hold before the original Work gate consum
       const b = await readFile(path);
       return createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex');
     };
-    assert.equal(await gitHash(allowanceSource), 'c1fc79c6e3b6840ddabb4969b918bbe03a4d93dd');
+    assert.equal(await gitHash(allowanceSource), 'f0bb96ed68db2dc9cf02b5ecd424876eb7da88c4');
     assert.equal(await gitHash(join(dirname(allowanceSource), 'knowledge-paste-history.mjs')),
       '2bf012b393abc45e2d8560135e0512d005b1468e');
     const { createExecutionAllowance } = await import(pathToFileURL(allowanceSource).href);
 
     const meterNames = ['completedJobs', 'workflowActions', 'computeGbMs', 'logBytes', 'resultBytes'];
     const exact = Object.fromEntries(meterNames.map(key => [key, 0]));
-    const meterLimits = { 'automation.completedJobs': 5000, 'automation.workflowActions': 50000,
-      'automation.gbSeconds': 5000, 'automation.logBytes': 500000000, 'automation.resultBytes': 1000000000 };
+    const meterLimits = { 'automation.completedJobs': [5000, 'count'], 'automation.workflowActions': [50000, 'count'],
+      'automation.gbSeconds': [5000, 'gb-seconds'], 'automation.logBytes': [500000000, 'bytes'],
+      'automation.resultBytes': [1000000000, 'bytes'] };
     const originalAccount = { ...account, includedOfferIds: ['automation'],
-      balances: Object.entries(meterLimits).map(([meter, limit]) => ({ meter, limit, used: 0, held: 0, remaining: limit })) };
+      balances: Object.entries(meterLimits).map(([meter, [limit, unit]]) => ({ meter, limit, unit, timing: 'month',
+        used: 0, held: 0, remaining: limit })) };
     const catalog = { schema: 'paige.cloud.environment-service-catalog.v1', catalogVersion: 1, scope,
       services: ['cloud.event-job', 'cloud.agent-execution'].map(id => ({ id, family: 'intelligence-automation' })) };
     const estimate = { amounts: { ...exact, completedJobs: 1, computeGbMs: 100 } };
