@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createVaultConnectionsMetadataReader } from "./vault-connections-metadata.mjs";
+
+const id = n => `aaaaaaaa-bbbb-cccc-dddd-${String(n).padStart(12, "0")}`;
+const scope = { organization: id(1), project: "studio", application: "site", environment: "production" };
+const request = { kind: "customer", actor: id(2), sessionRef: id(3), scope };
+const billingAccountId = id(4);
+const time = Date.parse("2026-12-16T20:00:00.000Z");
+const observedAt = "2026-12-16T19:59:00.000Z";
+const validUntil = "2026-12-16T20:05:00.000Z";
+const operation = "vault.connections.metadata.read";
+const reference = { reference: id(5), generation: 3 };
+const connection = { ...reference, generation: "3", enabled: true, status: "connected", credentialExpiresAt: validUntil };
+const evidence = { id: id(6), observedAt };
+const capacity = { meter: "security.additionalSecrets", timing: "capacity", unit: "count", limit: 5, used: 2, held: 1, remaining: 2 };
+const commercialAccount = { schema: "paige.cloud.commercial-account.v1", state: "authorized", billingAccountId, scope, balances: [capacity] };
+
+function current(changes) {
+  return { ...request, operation, state: "authorized", validUntil, bindingValidUntil: validUntil, billingAccountId,
+    receipt: evidence, references: [reference], connections: [connection], commercialAccount, ...changes };
+}
+
+const read = (changes, input = request, clock = () => time) =>
+  createVaultConnectionsMetadataReader(async () => current(changes), clock)(input);
+
+test("exact original scope yields safe reference, recorded expiry, capacity and read evidence", async () => {
+  const seen = [];
+  const handle = createVaultConnectionsMetadataReader(async value => {
+    seen.push(value);
+    return current({
+      connections: [{ ...connection, endpoint: "private", secret: "synthetic", nativeTenantId: id(30) }],
+      receipt: { ...evidence, internalContext: "private" },
+    });
+  }, () => time);
+  const value = await handle({ ...request, nativeTenantId: id(30), billingAccountId: id(31) });
+  assert.deepEqual(seen, [{ ...request, operation }]);
+  assert.deepEqual(value, {
+    schema: "paige.cloud.vault-connections.metadata.v1", state: "authorized", scope, validUntil,
+    connections: [{ reference: reference.reference, state: "connected", availability: "unverified",
+      credentialExpiration: { state: "recorded", expiresAt: validUntil } }],
+    managedSecretCapacity: { state: "observed", allowance: "additional", limit: 5, used: 2, held: 1, remaining: 2 },
+    evidence: { readReceiptId: evidence.id, observedAt },
+  });
+});
+
+test("delegated Agent disclosure requires its own admitted subject and exact binding", async () => {
+  const agent = { ...request, kind: "agent", actor: id(7), sessionRef: id(8) };
+  assert.equal((await read({}, agent)).state, "unavailable");
+  assert.equal((await read(agent, agent)).state, "authorized");
+  assert.equal((await read({ ...agent, state: "revoked" }, agent)).state, "revoked");
+});
+
+test("invalid requests do not reach the protected source", async () => {
+  let calls = 0;
+  const handle = createVaultConnectionsMetadataReader(async () => { calls++; });
+  for (const value of [{ ...request, sessionRef: "bad" }, { ...request, kind: "worker" },
+    { ...request, scope: { ...scope, project: "studio\n" } }]) {
+    assert.equal((await handle(value)).state, "denied");
+  }
+  assert.equal(calls, 0);
+});
+
+test("foreign organization, project, application, environment or receipt cannot disclose rows", async () => {
+  for (const other of [{ organization: id(9) }, { project: "other" }, { application: "other" }, { environment: "development" }]) {
+    assert.equal((await read({ scope: { ...scope, ...other } })).state, "unavailable");
+  }
+  for (const receipt of [null, { ...evidence, id: "unknown" }, { ...evidence, observedAt: validUntil }]) {
+    assert.equal((await read({ receipt })).state, "unavailable");
+  }
+});
+
+test("original denial, withdrawal and expired decisions disclose neither evidence nor capacity", async () => {
+  for (const state of ["denied", "revoked", "expired"]) {
+    assert.deepEqual(await read({ state }), { schema: "paige.cloud.vault-connections.metadata.v1", state });
+  }
+  const atCutoff = "2026-12-16T20:00:00.000Z";
+  assert.equal((await read({ bindingValidUntil: atCutoff })).state, "expired");
+  assert.equal((await read({ validUntil: "2026-02-30T20:05:00.000Z" })).state, "unavailable");
+  let checks = 0;
+  const crossing = await read({}, request, () => checks++ ? Date.parse(validUntil) : time);
+  assert.equal(crossing.state, "expired");
+});
+
+test("unknown and mismatched generations, foreign references and partial rows are withheld", async () => {
+  for (const changes of [
+    { connections: [{ ...connection, generation: 2 }] },
+    { connections: [{ ...connection, generation: "03" }] },
+    { connections: [{ ...connection, reference: id(10) }] },
+    { connections: [] },
+    { connections: [connection, connection], references: [reference, reference] },
+    { connections: [{ ...connection, credentialExpiresAt: "2026-02-30T20:05:00.000Z" }] },
+  ]) {
+    assert.deepEqual(await read(changes), { schema: "paige.cloud.vault-connections.metadata.v1", state: "unavailable" });
+  }
+  assert.deepEqual((await read({ references: [], connections: [] })).connections, []);
+  const originalBigint = "9007199254740993";
+  assert.equal((await read({
+    references: [{ ...reference, generation: originalBigint }],
+    connections: [{ ...connection, generation: originalBigint }],
+  })).state, "authorized");
+});
+
+test("expired, disabled, error and unknown expiry remain distinct", async () => {
+  const cases = [
+    [{ credentialExpiresAt: "2026-12-16T20:00:00.000Z" }, "expired", "unavailable", "expired"],
+    [{ enabled: false, credentialExpiresAt: null }, "disabled", "unavailable", "unverified"],
+    [{ status: "error" }, "error", "unavailable", "recorded"],
+    [{ status: "arbitrary internal message", credentialExpiresAt: null }, "unverified", "unverified", "unverified"],
+  ];
+  for (const [fields, state, availability, expiration] of cases) {
+    const { connections: [value] } = await read({ connections: [{ ...connection, ...fields }] });
+    assert.deepEqual([value.state, value.availability, value.credentialExpiration.state], [state, availability, expiration]);
+  }
+});
+
+test("capacity stays unknown for Free or unqualified commercial evidence without disabling authorized metadata", async () => {
+  for (const snapshot of [
+    null,
+    { ...commercialAccount, billingAccountId: id(11) },
+    { ...commercialAccount, balances: [] },
+    { ...commercialAccount, scope: { ...scope, environment: "development" } },
+    { ...commercialAccount, balances: [{ ...capacity, remaining: 5 }] },
+    { ...commercialAccount, balances: [capacity, capacity] },
+  ]) {
+    const value = await read({ commercialAccount: snapshot });
+    assert.equal(value.state, "authorized");
+    assert.deepEqual(value.managedSecretCapacity, { state: "unavailable" });
+    assert.equal(value.connections.length, 1);
+  }
+});
+
+test("a source error returns only unavailable and never retries the read", async () => {
+  let calls = 0;
+  const handle = createVaultConnectionsMetadataReader(async () => {
+    calls++;
+    throw new Error("internal provider details");
+  }, () => time);
+  assert.deepEqual(await handle(request), { schema: "paige.cloud.vault-connections.metadata.v1", state: "unavailable" });
+  assert.equal(calls, 1);
+});
