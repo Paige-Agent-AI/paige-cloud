@@ -5629,6 +5629,14 @@ function productionRepositoryPanel(app, applicationsPath, scope, isCurrent) {
   panel.innerHTML = `
     <summary>Production repository</summary>
     <p role="status">Checking GitHub connectionâ€¦</p>
+    <p data-repository-target hidden></p>
+    <details data-github-access hidden>
+      <summary>GitHub access and permissions</summary>
+      <p>The PAIGE Cloud GitHub App reads repository metadata and contents to verify the repository and branch. Review the full permissions and repository access on GitHub before approving.</p>
+      <p>If GitHub asks you to install the app, choose Only select repositories and select the repository shown here. If you cancel or return from GitHub, refresh status to check the connection.</p>
+      <p>Change repository access under Installed GitHub Apps in GitHub settings. Revoke your personal authorization under Authorized GitHub Apps.</p>
+      <p><a href="https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps">Manage GitHub App repository access</a></p>
+    </details>
     <button type="button" class="plain-button" data-authorize hidden>Connect GitHub</button>
     <label data-branch hidden>Branch <input type="text" spellcheck="false" autocomplete="off" maxlength="120"></label>
     <button type="button" class="plain-button" data-connect hidden>Connect repository</button>
@@ -5640,6 +5648,8 @@ function productionRepositoryPanel(app, applicationsPath, scope, isCurrent) {
     </details>`;
   const message = panel.querySelector("[role=status]");
   const authorize = panel.querySelector("[data-authorize]");
+  const repositoryTarget = panel.querySelector("[data-repository-target]");
+  const githubAccess = panel.querySelector("[data-github-access]");
   const branch = panel.querySelector("[data-branch]");
   const input = branch.querySelector("input");
   const connect = panel.querySelector("[data-connect]");
@@ -5660,23 +5670,42 @@ function productionRepositoryPanel(app, applicationsPath, scope, isCurrent) {
   function render(result) {
     if (!["authorization_required", "review_required", "connected"].includes(result.phase) ||
         !repositoryName.test(result.repository?.name ?? "")) throw new Error("Unexpected repository state.");
+    const connectedRef = result.connection?.ref;
+    if (result.phase === "connected" &&
+        (typeof connectedRef !== "string" || !connectedRef.startsWith("refs/heads/") ||
+         connectedRef.length <= "refs/heads/".length)) throw new Error("Unexpected repository branch.");
     setup = result;
     const needsAuthorization = result.phase === "authorization_required";
     const needsBranch = result.phase === "review_required";
+    repositoryTarget.textContent = `Production source for ${app.name || app.id}: ${result.repository.name}.`;
+    repositoryTarget.hidden = githubAccess.hidden = false;
     authorize.hidden = !needsAuthorization;
     branch.hidden = connect.hidden = !needsBranch;
     sourcePicker.hidden = !needsAuthorization && !needsBranch;
     if (result.phase === "connected") pending = undefined;
     message.textContent = result.phase === "connected"
-      ? `${result.repository.name} is connected to ${result.connection.ref.slice("refs/heads/".length)}.`
-      : needsBranch ? `Choose the production branch for ${result.repository.name}.`
-        : `Connect GitHub to use ${result.repository.name} for production.`;
+      ? `${result.repository.name} is connected to ${connectedRef.slice("refs/heads/".length)}. Hosting and publication require separate eligibility for this environment.`
+      : needsBranch ? `GitHub access is available for ${result.repository.name}. Choose the branch to save its connection.`
+        : `Authorize the PAIGE Cloud GitHub App to connect ${result.repository.name}.`;
+  }
+
+  function hideRepositorySetup() {
+    setup = undefined;
+    repositoryTarget.textContent = "";
+    for (const element of [repositoryTarget, githubAccess, authorize, branch, connect, sourcePicker]) {
+      element.hidden = true;
+    }
   }
 
   async function read() {
-    const result = await requestJson(delivery + "/setup", "GET");
-    if (!sameScope(result)) throw new Error("Production target changed.");
-    if (current()) render(result);
+    try {
+      const result = await requestJson(delivery + "/setup", "GET");
+      if (!sameScope(result)) throw new Error("Production target changed.");
+      if (current()) render(result);
+    } catch (error) {
+      if (current()) hideRepositorySetup();
+      throw error;
+    }
   }
 
   async function perform(task, failure) {
@@ -5688,9 +5717,7 @@ function productionRepositoryPanel(app, applicationsPath, scope, isCurrent) {
     try { focus = await task(); }
     catch (error) {
       if (current()) {
-        if ([401, 403, 404].includes(error.status)) {
-          for (const element of [authorize, branch, connect, sourcePicker]) element.hidden = true;
-        }
+        if ([401, 403, 404].includes(error.status)) hideRepositorySetup();
         if (error.code === "connection_review_changed") {
           pending = undefined;
           connect.textContent = "Connect repository";
@@ -5737,6 +5764,7 @@ function productionRepositoryPanel(app, applicationsPath, scope, isCurrent) {
     }
   }, "The production repository could not be changed. Refresh its status and try again."));
   authorize.addEventListener("click", () => perform(async () => {
+    if (setup?.phase !== "authorization_required") return;
     const response = await requestJson(delivery + "/setup", "POST", { action: "authorize" });
     if (!sameScope(response)) throw new Error("Production target changed.");
     const next = new URL(response.authorizationUrl);
