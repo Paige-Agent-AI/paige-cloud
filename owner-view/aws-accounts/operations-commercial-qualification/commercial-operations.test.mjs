@@ -6,26 +6,30 @@ import { renderCommercialDeployment } from "./commercial-operations-view.mjs";
 const id = n => `c0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const scope = { organization: id(1), project: "site", application: "website", environment: "production" };
 const selection = { actor: id(2), billingAccount: id(3), operationId: id(4), scope, commit: "ab".repeat(20) };
+const accountScope = { scope, billingAccount: selection.billingAccount };
 const now = Date.parse("2026-12-16T19:35:00.000Z");
 const period = { periodStartsAt: "2026-12-01T00:00:00.000Z", periodEndsAt: "2027-01-01T00:00:00.000Z" };
 const completedAt = "2026-12-16T19:30:00.000Z";
 const observedAt = "2026-12-16T19:32:00.000Z";
 const current = { ...selection, state: "verified", validUntil: "2026-12-16T19:40:00.000Z" };
 const capacity = {
-  ...period, observedAt, validUntil: current.validUntil,
+  ...accountScope, ...period, observedAt, validUntil: current.validUntil,
   meters: Object.fromEntries(Object.keys(freeLimits).map(m => [m, { complete: true, measured: 1, encumbered: 1 }])),
   viewerRequests: { complete: true, measured: 21 },
 };
 capacity.meters.transferBytes = { complete: false, measured: 51, encumbered: 200 };
-const attempt = { operationId: selection.operationId, commit: selection.commit, workId: id(5), workVersion: "2",
+const attempt = { ...accountScope, operationId: selection.operationId, commit: selection.commit, workId: id(5), workVersion: "2",
   attempt: 1, buildId: "50111", buildAttempt: 2 };
 const work = { ...attempt, scope, releaseId: id(6), action: "publish", registeredHostname: "site.example.com" };
-const build = { ...attempt, state: "succeeded", completedAt, measuredSeconds: 20, providerBillingVerified: false };
+const signedArtifact = { ...attempt, state: "verified", id: "71234", sha256: "c1".repeat(32), inventorySha256: "d8".repeat(32) };
+const build = { ...attempt, state: "succeeded", completedAt, measuredSeconds: 20, providerBillingVerified: false,
+  signedArtifact };
 const serving = { ...attempt, state: "verified-serving", releaseId: work.releaseId, receiptId: id(7),
-  observedAt, liveUrl: "https://site.example.com/" };
+  observedAt, liveUrl: "https://site.example.com/", artifactId: signedArtifact.id, artifactSha256: signedArtifact.sha256,
+  servingRevision: signedArtifact.inventorySha256, observedInventorySha256: signedArtifact.inventorySha256 };
 const settlement = { ...attempt, state: "settled", releaseId: work.releaseId,
   observationReceiptId: serving.receiptId, settlementId: id(8), quantity: 1 };
-const recovery = { state: "available", scope, expectedReleaseId: work.releaseId,
+const recovery = { ...accountScope, state: "available", expectedReleaseId: work.releaseId,
   targetReleaseId: id(9), commit: "cd".repeat(20) };
 const money = { operationId: selection.operationId, billingAccount: selection.billingAccount, scope, currency: "USD" };
 const customer = { ...money, amountUsd: "0.00", receiptId: id(10), state: "settled" };
@@ -37,7 +41,8 @@ const datum = (view, meter) => view.capacity.meters.find(row => row.meter === me
 test("before publishing shows current remaining Free capacity and quote from Accounts", () => {
   const result = read({ ...current, capacity,
     customer: { ...customer, state: "quote" },
-    reservation: { state: "covered", operationId: selection.operationId, reservationId: id(11), validUntil: current.validUntil } });
+    reservation: { ...accountScope, state: "covered", operationId: selection.operationId, reservationId: id(11),
+      validUntil: current.validUntil } });
   assert.equal(result.coverage.state, "reserved");
   assert.equal(datum(result, "buildSeconds").remaining, 2999);
   assert.equal(datum(result, "transferBytes").remaining, null);
@@ -48,7 +53,8 @@ test("before publishing shows current remaining Free capacity and quote from Acc
 });
 
 test("only a current original decision can report exhaustion", () => {
-  const exhausted = { state: "exhausted", operationId: selection.operationId, limit: "sites", validUntil: current.validUntil };
+  const exhausted = { ...accountScope, state: "exhausted", operationId: selection.operationId, limit: "sites",
+    validUntil: current.validUntil };
   assert.deepEqual(read({ ...current, capacity, reservation: exhausted }).coverage, { state: "exhausted", limit: "sites" });
   assert.equal(read({ ...current, capacity, reservation: { ...exhausted, operationId: id(90) } }).coverage.state,
     "unverified");
@@ -62,7 +68,7 @@ test("joins the same commit, build attempt, Work attempt, serving URL and origin
   assert.deepEqual(result.work, { id: work.workId, attempt: 1 });
   assert.deepEqual(result.build, { id: build.buildId, attempt: 2, state: "succeeded", completedAt,
     measuredSeconds: 20, billedSeconds: null });
-  assert.deepEqual(result.serving, { deploymentId: work.releaseId, url: serving.liveUrl,
+  assert.deepEqual(result.serving, { deploymentId: work.releaseId, revision: serving.servingRevision, url: serving.liveUrl,
     status: "serving-when-observed", observedAt });
   assert.deepEqual(result.deploymentUsage, { state: "measured", deployments: 1 });
   assert.equal(datum(result, "releases").remaining, 8);
@@ -74,6 +80,39 @@ test("withholds foreign or withdrawn scope before showing usage or receipts", ()
   for (const overrides of [{ scope: { ...scope, project: "foreign" } }, { actor: id(20) },
     { billingAccount: id(20) }, { validUntil: "2026-12-16T19:35:00.000Z" }, { commit: "de".repeat(20) }]) {
     assert.deepEqual(read({ ...evidence, ...overrides }), { state: "unavailable" });
+  }
+});
+
+test("holds each foreign or unbound producer result independently of a correct envelope", () => {
+  for (const foreign of [{ billingAccount: id(91) }, { scope: { ...scope, application: "foreign" } },
+    { scope: undefined }, { billingAccount: undefined }]) {
+    assert.equal(read({ ...evidence, work: { ...work, ...foreign } }).work, undefined);
+    assert.equal(read({ ...evidence, build: { ...build, ...foreign } }).build, null);
+    assert.equal(read({ ...evidence, serving: { ...serving, ...foreign } }).serving, null);
+    assert.equal(read({ ...evidence, deploymentSettlements: [{ ...settlement, ...foreign }] }).deploymentUsage.state,
+      "unverified");
+    const reservation = { ...accountScope, state: "covered", operationId: selection.operationId,
+      reservationId: id(11), validUntil: current.validUntil, ...foreign };
+    assert.equal(read({ ...evidence, reservation }).coverage.state, "unverified");
+    assert.equal(read({ ...evidence, capacity: { ...capacity, ...foreign } }).capacity.state, "unavailable");
+    assert.equal(read({ ...evidence, recovery: { ...recovery, ...foreign } }).recovery.state, "unavailable");
+  }
+});
+
+test("a serving receipt must prove independently observed inventory of the same signed artifact", () => {
+  for (const changes of [{ artifactId: "1234" }, { artifactSha256: "aa".repeat(32) },
+    { observedInventorySha256: undefined }, { observedInventorySha256: "ff".repeat(32) },
+    { servingRevision: "cd".repeat(32) }]) {
+    const result = read({ ...evidence, serving: { ...serving, ...changes } });
+    assert.equal(result.build.state, "succeeded");
+    assert.equal(result.serving, null);
+    assert.equal(result.deploymentUsage.state, "unverified");
+  }
+  for (const artifact of [undefined, { ...signedArtifact, buildAttempt: 1 },
+    { ...signedArtifact, billingAccount: id(98) }, { ...signedArtifact, inventorySha256: undefined }]) {
+    const result = read({ ...evidence, build: { ...build, signedArtifact: artifact } });
+    assert.equal(result.serving, null);
+    assert.equal(result.deploymentUsage.state, "unverified");
   }
 });
 
@@ -97,7 +136,8 @@ test("withholds duplicate settlements, an unresolved reservation, and rollback q
   const conflict = read({ ...evidence, deploymentSettlements: [settlement, { ...settlement, settlementId: id(22) }] });
   assert.equal(conflict.deploymentUsage.state, "unverified");
   const missing = read({ ...evidence, deploymentSettlements: [], customer: undefined, reservation: {
-    state: "covered", operationId: selection.operationId, reservationId: id(11), validUntil: "2026-12-16T19:35:00.000Z",
+    ...accountScope, state: "covered", operationId: selection.operationId, reservationId: id(11),
+    validUntil: "2026-12-16T19:35:00.000Z",
   } });
   assert.equal(missing.coverage.state, "unverified");
   assert.equal(missing.customerCharge.state, "unverified");
@@ -127,9 +167,9 @@ test("provider settlement is separate from an actual customer zero charge", () =
   assert.equal(read({ ...evidence, provider: { ...provider, state: "estimated" } }).providerCost.state, "unverified");
 });
 
-const log = { meter: "logIngestBytes", coverage: "included", unit: "bytes", quantity: 800,
+const log = { ...accountScope, ...period, meter: "logIngestBytes", coverage: "included", unit: "bytes", quantity: 800,
   receiptId: id(14), measurementId: id(15), state: "verified" };
-const restore = { meter: "isolatedRestoreValidations", coverage: "plus", unit: "verified-restores", quantity: 1,
+const restore = { ...accountScope, ...period, meter: "isolatedRestoreValidations", coverage: "plus", unit: "verified-restores", quantity: 1,
   receiptId: id(16), measurementId: id(17), state: "verified", cleanupAndIntegrityVerified: true };
 
 test("projects included and additional protection quantities exactly once without adding prices", () => {
@@ -146,6 +186,7 @@ test("refuses duplicate protection classification or unverified isolated restora
     [log, { ...log, coverage: "plus" }], [log, { ...log, receiptId: id(50), coverage: "plus" }],
     [restore, { ...restore, quantity: 2 }], [{ ...restore, cleanupAndIntegrityVerified: false }],
     [{ ...log, meter: "toString" }], [{ ...log, quantity: -5 }],
+    [{ ...log, billingAccount: id(100) }], [{ ...log, periodEndsAt: "2027-02-01T00:00:00.000Z" }],
   ]) {
     assert.deepEqual(projectProtectionUsage(selection, { ...current, ...period, observedAt, meters }, now),
       { state: "unavailable" });
