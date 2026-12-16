@@ -6947,15 +6947,49 @@ async function showWorkspace() {
   status.textContent = "";
 }
 
-find('[data-account-form="organization"]')?.addEventListener("submit", event => {
+const firstOrganizationForm = find('[data-account-form="organization"]');
+let creatingFirstOrganization = false;
+
+firstOrganizationForm?.addEventListener("submit", event => {
   event.preventDefault();
-  const name = event.currentTarget.elements.name.value;
-  run(event.submitter, async () => {
-    const organization = await request("/organizations", "POST", { name });
-    renderOrganizations([organization]);
-    status.textContent = "Organization created.";
-    find("#organizations-heading").tabIndex = -1;
-    find("#organizations-heading").focus();
+  if (creatingFirstOrganization || workspaceClosed || organizations.length) return;
+  const submit = event.submitter ?? firstOrganizationForm.querySelector('button[type="submit"]');
+  const name = firstOrganizationForm.elements.name.value;
+  const accountNumber = find("[data-account-number]").textContent;
+  creatingFirstOrganization = true;
+  void run(submit, async () => {
+    try {
+      let records;
+      let confirmation = "Organization created.";
+      try {
+        records = [await request("/organizations", "POST", { name })];
+      } catch (error) {
+        const alreadyExists = error.status === 409 && error.code === "organization_exists";
+        const uncertain = !Number.isInteger(error.status) || error.status >= 500;
+        if (!alreadyExists && !uncertain) throw error;
+        if (workspaceClosed) return;
+        const account = await request("/account");
+        if (workspaceClosed) return;
+        if (!accountNumber || account?.number !== accountNumber || !Array.isArray(account.organizations)) {
+          throw new Error("Could not confirm your account. Reload Mission Control to continue.");
+        }
+        if (!account.organizations.length) {
+          throw new Error("Could not confirm an organization. Reload Mission Control before trying again.");
+        }
+        records = account.organizations;
+        confirmation = records.length === 1 ? "Your existing organization is ready." : "Your existing organizations are ready.";
+      }
+      if (workspaceClosed) return;
+      const selected = organizationControl?.value;
+      renderOrganizations(records, records.some(organization => organization.id === selected) ? selected : undefined);
+      if (projectWorkspaceRoute()) renderMissionRoute();
+      status.textContent = confirmation;
+      const heading = find("#organizations-heading");
+      heading.tabIndex = -1;
+      heading.focus();
+    } finally {
+      creatingFirstOrganization = false;
+    }
   });
 });
 
