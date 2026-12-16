@@ -36,14 +36,21 @@ function nativeGeneration(value) {
   return value;
 }
 
-function capacity(snapshot, billingAccountId, scope, now, bindingCutoff) {
+function capacity(facts, scope, now, bindingCutoff) {
   const unknown = { state: "unavailable" };
+  const { commercialAccount: snapshot, capacityAuthority: authority, billingAccountId } = facts;
   if (!matches(uuid, billingAccountId) || snapshot?.schema !== "paige.cloud.commercial-account.v1" ||
       snapshot.state !== "authorized" || snapshot.billingAccountId !== billingAccountId ||
       !sameScope(snapshot.scope, scope) || !Array.isArray(snapshot.balances)) return unknown;
   const period = snapshot.period;
+  if (authority?.state !== "authorized" || authority.kind !== facts.kind ||
+      authority.actor !== facts.actor || authority.sessionRef !== facts.sessionRef ||
+      authority.billingAccountId !== billingAccountId || !sameScope(authority.scope, scope) ||
+      authority.readReceiptId !== facts.receipt.id || authority.periodId !== period?.id ||
+      !matches(periodKey, snapshot.catalogRevision) || authority.catalogRevision !== snapshot.catalogRevision) return unknown;
   const verifiedUntil = utc(period?.verifiedUntil);
-  const cutoff = Math.min(verifiedUntil, bindingCutoff);
+  const cutoff = Math.min(utc(authority.accountValidUntil), utc(authority.entitlementsValidUntil),
+    verifiedUntil, bindingCutoff);
   if (!matches(periodKey, period?.id) || !(utc(period.startsAt) <= now) ||
       !(verifiedUntil <= utc(period.endsAt)) || !(now < cutoff)) return unknown;
   const capacityRows = snapshot.balances.filter(row => row?.meter === "security.additionalSecrets");
@@ -87,7 +94,8 @@ function connectionMetadata(references, rows, now) {
 // The original Accounts/Trust carrier derives the subject from the session or
 // Agent admission. Its single protected snapshot joins the current four-scope
 // binding, authoritative reference generations, explicit native columns and
-// optional commercial usage. Its cutoff covers every supplied decision.
+// optional commercial usage. Capacity also carries the original Accounts and
+// entitlement cutoffs bound to that receipt, scope, catalog and usage period.
 // This component has no separate lookup by native tenant or connection ID.
 export function createVaultConnectionsMetadataReader(readCurrent, clock = Date.now) {
   return async ({ kind, actor, sessionRef, scope } = {}) => {
@@ -114,7 +122,7 @@ export function createVaultConnectionsMetadataReader(readCurrent, clock = Date.n
       if (!(disclosureTime < validUntil)) return response("expired");
       const connections = connectionMetadata(facts.references, facts.connections, disclosureTime);
       if (connections === null) return response("unavailable");
-      const managedSecretCapacity = capacity(facts.commercialAccount, facts.billingAccountId, target, disclosureTime, validUntil);
+      const managedSecretCapacity = capacity(facts, target, disclosureTime, validUntil);
       return {
         ...response("authorized"), scope: target, validUntil: new Date(validUntil).toISOString(), connections,
         managedSecretCapacity, evidence: { readReceiptId: facts.receipt.id, observedAt: facts.receipt.observedAt },

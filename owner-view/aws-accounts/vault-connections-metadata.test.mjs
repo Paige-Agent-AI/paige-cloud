@@ -17,11 +17,15 @@ const capacity = { meter: "security.additionalSecrets", timing: "capacity", unit
 const capacityCutoff = "2026-12-16T20:01:00.000Z";
 const period = { id: "test-december", startsAt: "2026-12-01T00:00:00.000Z",
   endsAt: "2027-01-01T00:00:00.000Z", verifiedUntil: capacityCutoff };
-const commercialAccount = { schema: "paige.cloud.commercial-account.v1", state: "authorized", billingAccountId, scope, period, balances: [capacity] };
+const catalogRevision = "2026-12-16.3";
+const commercialAccount = { schema: "paige.cloud.commercial-account.v1", state: "authorized", billingAccountId,
+  scope, catalogRevision, period, balances: [capacity] };
+const capacityAuthority = { ...request, state: "authorized", billingAccountId, catalogRevision, periodId: period.id,
+  readReceiptId: evidence.id, accountValidUntil: validUntil, entitlementsValidUntil: validUntil };
 
 function current(changes) {
   return { ...request, operation, state: "authorized", validUntil, bindingValidUntil: validUntil, billingAccountId,
-    receipt: evidence, references: [reference], connections: [connection], commercialAccount, ...changes };
+    receipt: evidence, references: [reference], connections: [connection], commercialAccount, capacityAuthority, ...changes };
 }
 
 const read = (changes, input = request, clock = () => time) =>
@@ -155,6 +159,41 @@ test("capacity requires a current Accounts period and uses the earliest disclosu
   const bindingEnds = "2026-12-16T20:00:30.000Z";
   const earlierBinding = await read({ bindingValidUntil: bindingEnds });
   assert.equal(earlierBinding.managedSecretCapacity.validUntil, bindingEnds);
+});
+
+test("a shorter original account or entitlement grant withholds capacity at disclosure while metadata remains authorized", async () => {
+  const expiresAt = "2026-12-16T20:00:30.000Z";
+  for (const key of ["accountValidUntil", "entitlementsValidUntil"]) {
+    const changes = { capacityAuthority: { ...capacityAuthority, [key]: expiresAt } };
+    const currentView = await read(changes, request, () => Date.parse(expiresAt) - 1);
+    assert.equal(currentView.managedSecretCapacity.validUntil, expiresAt);
+    let calls = 0;
+    const atDisclosure = await read(changes, request, () => calls++ ? Date.parse(expiresAt) : time);
+    assert.equal(atDisclosure.state, "authorized");
+    assert.equal(atDisclosure.connections.length, 1);
+    assert.deepEqual(atDisclosure.managedSecretCapacity, { state: "unavailable" });
+  }
+});
+
+test("capacity must carry authority from this subject, scope, billing period and read receipt", async () => {
+  const changes = [
+    null,
+    { state: "revoked" },
+    { actor: id(11) },
+    { sessionRef: id(12) },
+    { scope: { ...scope, environment: "staging" } },
+    { billingAccountId: id(13) },
+    { readReceiptId: id(14) },
+    { periodId: "different-period" },
+    { catalogRevision: "other-catalog" },
+    { accountValidUntil: "2026-02-30T20:05:00.000Z" },
+    { entitlementsValidUntil: null },
+  ];
+  for (const change of changes) {
+    const value = await read({ capacityAuthority: change && { ...capacityAuthority, ...change } });
+    assert.equal(value.state, "authorized");
+    assert.deepEqual(value.managedSecretCapacity, { state: "unavailable" });
+  }
 });
 
 test("a source error returns only unavailable and never retries the read", async () => {
