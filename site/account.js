@@ -9,7 +9,7 @@ const links = find("[data-account-links]");
 const publicReturn = new URLSearchParams(location.search).get("from");
 const publicEntryControls = new Set(["get-started", "header-sign-in", "footer-sign-in", "integrations"]);
 const entrySource = publicEntryControls.has(publicReturn) ? publicReturn : "";
-const accountRoute = path => entrySource ? path + "?from=" + entrySource : path;
+const accountRoute = path => path + (entrySource ? "?from=" + entrySource : "") + missionControlReturnHash();
 const homeLink = find("[data-account-home]");
 if (homeLink && location.pathname !== "/account") {
   if (entrySource) homeLink.href = "/#" + entrySource;
@@ -96,9 +96,9 @@ async function run(button, operation, isCurrent = () => true) {
     if (isCurrent() && status.textContent === "Working…") status.textContent = "";
   } catch (error) {
     if (isCurrent()) {
-      if (error.status === 401 && (workspace || (profile && !profile.hidden))) {
+      if (error.status === 401 && error.code === "sign_in_required" && (workspace || (profile && !profile.hidden))) {
         clearWorkspace();
-        location.replace("/sign-in");
+        location.replace(accountRoute("/sign-in"));
       }
       else {
         if (failure !== status) status.textContent = "";
@@ -222,7 +222,7 @@ credentials?.addEventListener("submit", event => {
         advance("/sign-in", values.email, "Password reset. Sign in with your new password.");
         break;
       case "/sign-in":
-        location.replace(entrySource === "integrations" ? "/mission-control#developer" : "/mission-control");
+        location.replace("/mission-control" + (missionControlReturnHash() || (entrySource === "integrations" ? "#developer" : "")));
         break;
     }
   }, isCurrent);
@@ -243,7 +243,7 @@ async function readAccount() {
   try {
     return await request("/account");
   } catch (error) {
-    if (error.status === 401) location.replace("/sign-in");
+    if (error.status === 401 && error.code === "sign_in_required") location.replace(accountRoute("/sign-in"));
     else showError(error);
     return null;
   }
@@ -1572,6 +1572,17 @@ function companyReturn(hash, allowDeveloper = false) {
       [...query].some(([key, value]) => !["application", "environment"].includes(key) ||
         !/^[a-z0-9][a-z0-9-]{0,47}$/.test(value) || query.getAll(key).length !== 1))) return null;
   return scope;
+}
+
+function missionControlReturnHash() {
+  const hash = location.hash;
+  const route = companyReturn(hash, true);
+  if (!route || route.section === "preview-setup" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(route.organization)) return "";
+  const target = route.registeredTarget;
+  if (["secrets", "backups", "usage"].includes(route.section) && target &&
+      (!target.has("application") || !target.has("environment"))) return "";
+  return hash;
 }
 
 function projectWorkspaceRoute() {
