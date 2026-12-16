@@ -6,7 +6,7 @@ import { readSavedPasteResult } from './knowledge-paste-history.mjs';
 // module is not a ledger, public route, billing action, or execution authority.
 const AUTOMATION = 'cloud.event-job';
 const AGENT = 'cloud.agent-execution';
-const CATALOG_REVISION = '2026-12-16.1';
+const CATALOG_REVISION = '2026-12-16.3';
 const limits = Object.freeze({
   [AUTOMATION]: Object.freeze({ completedJobs:5000, workflowActions:50000,
     computeGbMs:5000000, logBytes:500000000, resultBytes:1000000000 }),
@@ -21,6 +21,8 @@ const meterMap = {[AUTOMATION]:{completedJobs:['automation.completedJobs',1],wor
 const fields = ['organization','project','application','environment'];
 const keys = ['operationId','intentId','intentDigest','workId','actorId','tenantId','serviceId','workload'];
 const uuid = x => typeof x === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
+const periodKey = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const validPeriodId = x => typeof x === 'string' && periodKey.exec(x)?.[0] === x;
 const sha = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
 const mark = x => typeof x === 'string' && /^[1-9][0-9]{0,18}$/.test(x) && BigInt(x)<=9223372036854775807n;
 const count = x => Number.isSafeInteger(x) && x>=0;
@@ -55,7 +57,7 @@ const freezeBinding = b => Object.freeze({...Object.fromEntries(keys.map(k=>[k,b
 const freezeAmounts = (id,a) => Object.freeze(Object.fromEntries(meterKeys(id).map(k=>[k,a[k]])));
 
 // Consume the original scoped commercial account reader's includedOfferIds
-// and exact catalog limits (draft #158 revision 2026-12-16.1). Its expanded
+// and exact catalog limits (Accounts #161 revision 2026-12-16.3). Its expanded
 // baseline/overlap semantics are authoritative, not names or purchase input.
 // The same-primary authority must supply this result; it is NOT a public DTO
 // that can be replayed as an execution grant.
@@ -185,7 +187,7 @@ export function createExecutionAllowance(withLockedOriginal,clock=Date.now){
         const a=snap?.authority;
         if(a?.state==='denied') return {state:'denied'};
         if(a?.state!==(command==='reserve'?'eligible':'settlement-authorized')||
-          !sameBinding(a.binding,b)||![a.billingAccount,a.planRevision,a.periodId].every(uuid)||
+          !sameBinding(a.binding,b)||![a.billingAccount,a.planRevision].every(uuid)||!validPeriodId(a.periodId)||
           a.catalogRevision!==CATALOG_REVISION||
           typeof snap.isCurrent!=='function'||snap.isCurrent()!==true) return unavailable();
         deadline=utc(a.cutoffAt);
@@ -212,14 +214,15 @@ export function createExecutionAllowance(withLockedOriginal,clock=Date.now){
         const coverage=executionCoverage(snap.catalog,b.scope,account);
         if(!coverage) return unavailable();
         if(!coverage[id]) return {state:'not-entitled'};
-        const ledger=snap.ledger;
+        const ledger=snap.ledger, period=account.period;
         if(ledger?.billingAccount!==a.billingAccount||ledger.periodId!==a.periodId||
-            account.billingAccountId!==a.billingAccount||account.period?.startsAt!==ledger.periodStartsAt||
-            account.period?.endsAt!==ledger.periodEndsAt||
+            account.billingAccountId!==a.billingAccount||period?.id!==a.periodId||
+            period.startsAt!==ledger.periodStartsAt||period.endsAt!==ledger.periodEndsAt||
             ![AUTOMATION,AGENT].every(service=>validAmounts(service,ledger.encumbered?.[service]))||
             !count(ledger.agentActiveSlots)) return unavailable();
-        const start=utc(ledger.periodStartsAt),end=utc(ledger.periodEndsAt);
-        deadline=Math.min(deadline,end);
+        const start=utc(period.startsAt), end=utc(period.endsAt), verifiedUntil=utc(period.verifiedUntil);
+        if(!(verifiedUntil<=end)) return unavailable();
+        deadline=Math.min(deadline,verifiedUntil);
         if(!(start<=clock()&&deadline>clock())) return unavailable();
         if(existing!==null){
           if(existing.state==='settled') return {state:'already-settled'};

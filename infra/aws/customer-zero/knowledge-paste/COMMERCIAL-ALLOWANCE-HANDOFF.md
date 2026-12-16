@@ -11,7 +11,7 @@ addition does not modify or repackage that original runtime.
 and [independent ordinary-account acceptance](https://linear.app/paigeagentai/issue/ANT-183#comment-1f37f59a-fc37-4b22-b5da-d672b96fb6b9)
 control. The two existing catalog service IDs are `cloud.event-job` and
 `cloud.agent-execution`; the current catalog is discovery only, with unknown
-entitlement, not an authorization grant. Accounts #158 now supplies the full
+entitlement, not an authorization grant. Accounts #161 supplies the public-safe
 original commercial catalog and scoped account reader; these remain draft
 source, not actual paid activation or managed original producer.
 
@@ -21,11 +21,10 @@ source, not actual paid activation or managed original producer.
   `1a88f631ed333866d198ef506c4826f782d44e86`. No modification or new service ID.
 - Exact Accounts #157 `8ab8944535a21aaf029ddc0ea6e9775c8109a400` Free reservation
   blob `a2fb4c1e077f71d52d77dea0e6e026ac08ae90ee` (RIA independent PASS).
-- Exact draft Accounts #158 `98e4f6a47a69261bfd19dd1ba532637a041cb217` catalog
-  `2026-12-16.1`, commercial-catalog-v1 `c8e8112ab0cbe66796aa432af15dbc5f704226f0`,
-  commercial-account `ea893dd9433b80ee6bb004a5bbfce3fa0dca6376`, bundle preview
-  `4ff1944f98ce23b8feb2d1b12a91bf3ccc535796` (RIA review requested). Successor
-  of initial bundle-only `0ba3452c`; do not reuse its superseded label ABI.
+- Accounts #161 `471b0089b4d756f67047590f4d6ea081d960e5fe`, catalog
+  `2026-12-16.3`, is the clean public-source successor. The pairing script
+  verifies the original catalog, account reader and bundle-preview blobs.
+  Accounts retains pricing inputs and catalog qualification.
 - Original Journey 01 history blob `2bf012b393abc45e2d8560135e0512d005b1468e`
   (retained UTF-8 bytes, original Work terminal outcome and immutable Rail).
 - New `commercial-execution-allowance.mjs` maps only the two existing service
@@ -62,8 +61,9 @@ The candidate exports `createExecutionAllowance(withLockedOriginal,clock)`:
 internal `reserve` and `settle` receiver invoked in original joint Accounts/Work
 custody, never with client-supplied identity/plan/usage. `not-applicable` cannot
 authorize another route. Original account schema/offer IDs/meter keys come from
-exact #158; period ID, work classification, native subunit ledger and receipt
-projection are proposed receiving ABI awaiting
+exact #161. Admission matches the opaque Accounts period ID and dates with the
+locked authority and ledger, and stops at its verified cutoff. Work
+classification, native subunit ledger and receipt projection are receiving ABI awaiting
 original producer concurrence; not claimed installed canonical native fields.
 
 - **ANT-191 + Work:** resolve current actor/native tenant + registered scope,
@@ -108,13 +108,14 @@ original producer concurrence; not claimed installed canonical native fields.
 ## Controlled verification and release distinction
 
 Run `node --test infra/aws/customer-zero/knowledge-paste/commercial-execution-allowance.test.mjs`.
-Twelve controlled groups pass on Node 24.18.0: original 17-item catalog and
+Fourteen controlled groups pass on Node 24.18.0: original 17-item catalog and
 coverage, Free/inference exclusion, separate exact meters, account-wide
 last-slot race across projects, all caps/resource profiles, duplicate/changed
 intent and lost acknowledgment, uncertain/unrecorded completion and original
 recovery with one settlement, foreign receipt/account/attempt/digest/units,
 A/B/reopen, Agent settlement and slot release, Agent uncertain recovery/duplicate
-and contradictory re-settlement, cutoff/malformed/late receipt. Generic Agent
+and contradictory re-settlement, period identity, cutoff/malformed/late receipt.
+Generic Agent
 historical reopen is still an original managed reader dependency, not a second
 history implementation or a proven native read.
 Tests use a disconnected serialized original-port double, not a managed lock.
@@ -124,7 +125,7 @@ Agent hold 1 Work / 3000 ms / 40 / 200, settle 1 / 2000 / 17 / 30. These are
 synthetic values, not measured customer units or billed costs.
 
 For optional cross-source check, retrieve the exact #157 module and the three
-exact #158 original catalog/account/bundle modules into their original locations in an isolated checkout (do not modify
+exact #161 original catalog/account/bundle modules into their original locations in an isolated checkout (do not modify
 either branch), then `node infra/aws/customer-zero/knowledge-paste/commercial-execution-accounts-pair.mjs`.
 The script checks exact Git blobs before import, uses the incumbent catalog,
 four bundle-coverage cases and seven exact original scoped account-reader

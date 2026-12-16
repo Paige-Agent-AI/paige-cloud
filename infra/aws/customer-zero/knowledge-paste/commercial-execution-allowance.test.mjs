@@ -19,7 +19,7 @@ const aEstimate={completedJobs:1,workflowActions:2,computeGbMs:2000,logBytes:30,
 const gEstimate={completedWorkItems:1,executionMs:3000,logBytes:40,resultBytes:200};
 const aActual={completedJobs:1,workflowActions:1,computeGbMs:1200,logBytes:12,resultBytes:23};
 const gActual={completedWorkItems:1,executionMs:2000,logBytes:17,resultBytes:30};
-const ledger={billingAccount:uuid(10),periodId:uuid(11),periodStartsAt:'2026-12-01T00:00:00.000Z',periodEndsAt:'2027-01-01T00:00:00.000Z',
+const ledger={billingAccount:uuid(10),periodId:'cycle:2026-12.beta',periodStartsAt:'2026-12-01T00:00:00.000Z',periodEndsAt:'2027-01-01T00:00:00.000Z',
   encumbered:{[A]:az,[G]:gz},agentActiveSlots:0};
 // Exact commercial-account.v1 response shape; the detached cross-source
 // script exercises the actual original Accounts reader, not this double.
@@ -35,8 +35,8 @@ function account(s,offers,l=ledger){
     add('automation.gbSeconds',5000,Math.ceil(x.computeGbMs/1000));add('automation.logBytes',500000000,x.logBytes);add('automation.resultBytes',1000000000,x.resultBytes);}
   if(ids.has('agent-execution')){const x=l.encumbered[G];add('agents.completedWork',500,x.completedWorkItems);add('agents.aggregateHours',10,Math.ceil(x.executionMs/3600000));
     add('agents.concurrent',1,l.agentActiveSlots);add('agents.logBytes',500000000,x.logBytes);add('agents.resultBytes',1000000000,x.resultBytes);}
-  return {schema:'paige.cloud.commercial-account.v1',catalogRevision:'2026-12-16.1',state:'authorized',scope:s,billingAccountId:l.billingAccount,
-    period:{startsAt:l.periodStartsAt,endsAt:l.periodEndsAt},includedOfferIds:[...ids],balances};
+  return {schema:'paige.cloud.commercial-account.v1',catalogRevision:'2026-12-16.3',state:'authorized',scope:s,billingAccountId:l.billingAccount,
+    period:{id:l.periodId,startsAt:l.periodStartsAt,endsAt:l.periodEndsAt,verifiedUntil:cutoff},includedOfferIds:[...ids],balances};
 }
 const plan=uuid(12), content='Deterministic café', digest=hash(content);
 const selectedPaste=(b,attempt=1)=>({...b,workVersion:'9007199254740993',attempt,documentId:uuid(333),revision:2,sourceKind:'paste'});
@@ -70,7 +70,7 @@ function harness(effectiveOffers=['Automation + Agents']){
       const k=b.intentId,existing=h.records.get(k)??null;
       const snap={
         authority:{state:command==='reserve'?'eligible':'settlement-authorized',binding:b,
-          billingAccount:h.ledger.billingAccount,periodId:h.ledger.periodId,planRevision:plan,catalogRevision:'2026-12-16.1',cutoffAt:cutoff},
+          billingAccount:h.ledger.billingAccount,periodId:h.ledger.periodId,planRevision:plan,catalogRevision:'2026-12-16.3',cutoffAt:cutoff},
         ledger:h.ledger,catalog:catalog(b.scope),commercialAccount:account(b.scope,h.effectiveOffers,h.ledger),existing,isCurrent:h.isCurrent,
         estimate:{amounts:structuredClone(b.serviceId===A?aEstimate:gEstimate),vcpuMilli:1000,memoryBytes:2000000000},
         observation:h.observations.get(k),
@@ -237,6 +237,48 @@ test('Agent uncertainty/recovery keeps one original intent, one slot and one set
   assert.deepEqual(h.ledger.encumbered[A],az);assert.deepEqual(h.ledger.encumbered[G],gActual);
   h.setEvidence(g,3);assert.equal((await h.apply('settle',g)).state,'reconciliation-required');
   assert.equal(h.ledger.agentActiveSlots,0);assert.deepEqual(h.writes,['reserve','settle']);
+});
+test('same dates do not make distinct Accounts periods interchangeable',async()=>{
+  const b=selected(), h=harness();
+  h.adjust=s=>{s.commercialAccount.period.id='cycle:2026-12.foreign';};
+  assert.equal((await h.apply('reserve',b)).state,'unavailable');
+  assert.deepEqual(h.writes,[]);
+
+  h.adjust=undefined;
+  const held=await h.apply('reserve',b);
+  assert.equal(held.state,'held');
+  h.adjust=s=>{s.commercialAccount.period.id='cycle:2026-12.foreign';};
+  assert.equal((await h.apply('reserve',b)).state,'unavailable');
+  assert.deepEqual(h.writes,['reserve']);
+});
+test('the Accounts observation bounds hold authority and late acknowledgments',async()=>{
+  const b=selected(), h=harness(), short='2026-12-16T18:01:00.000Z';
+  const cases=['2026-12-16T18:00:00.000Z','2027-01-01T00:00:00.001Z','malformed'];
+  for (const verifiedUntil of cases) {
+    h.adjust=s=>{s.commercialAccount.period.verifiedUntil=verifiedUntil;};
+    assert.equal((await h.apply('reserve',b)).state,'unavailable');
+  }
+  assert.deepEqual(h.writes,[]);
+  h.adjust=s=>{s.commercialAccount.period.verifiedUntil=short;};
+  const held=await h.apply('reserve',b);
+  assert.equal(held.validUntil,short);
+  assert.deepEqual(await h.apply('reserve',b),held);
+  h.now=Date.parse(short);
+  assert.equal((await h.apply('reserve',b)).state,'unavailable');
+  assert.deepEqual(h.writes,['reserve']);
+
+  const delayed=harness();
+  delayed.adjust=s=>{
+    s.commercialAccount.period.verifiedUntil=short;
+    const persist=s.persist;
+    s.persist=async request=>{
+      const held=await persist(request);
+      delayed.now=Date.parse(short);
+      return held;
+    };
+  };
+  assert.equal((await delayed.apply('reserve',b)).state,'unavailable');
+  assert.deepEqual(delayed.writes,['reserve']);
 });
 test('period/cutoff/ack/fence guards: no positive late coverage or second hold',async()=>{
   for(const field of ['outerLate','late']){
