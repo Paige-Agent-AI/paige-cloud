@@ -119,10 +119,14 @@ export function createVaultConnectionsMetadataReader(readCurrent, clock = Date.n
       }
       if (validUntil <= now) return response("expired");
       const disclosureTime = clock();
-      if (!(disclosureTime < validUntil)) return response("expired");
+      if (!(now <= disclosureTime && disclosureTime < validUntil)) return response("expired");
       const connections = connectionMetadata(facts.references, facts.connections, disclosureTime);
       if (connections === null) return response("unavailable");
-      const managedSecretCapacity = capacity(facts, target, disclosureTime, validUntil);
+      const observedCapacity = capacity(facts, target, disclosureTime, validUntil);
+      const responseTime = clock();
+      if (!(disclosureTime <= responseTime && responseTime < validUntil)) return response("expired");
+      const managedSecretCapacity = observedCapacity.state === "observed" &&
+        utc(observedCapacity.validUntil) <= responseTime ? { state: "unavailable" } : observedCapacity;
       return {
         ...response("authorized"), scope: target, validUntil: new Date(validUntil).toISOString(), connections,
         managedSecretCapacity, evidence: { readReceiptId: facts.receipt.id, observedAt: facts.receipt.observedAt },

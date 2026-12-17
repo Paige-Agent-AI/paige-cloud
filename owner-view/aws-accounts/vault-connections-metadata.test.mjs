@@ -196,6 +196,20 @@ test("capacity must carry authority from this subject, scope, billing period and
   }
 });
 
+test("metadata and capacity each honor the final response cutoff", async () => {
+  const clockAtReturn = cutoff => {
+    const times = [time, time, Date.parse(cutoff)];
+    return () => times.shift();
+  };
+  assert.deepEqual(await read({}, request, clockAtReturn(validUntil)), {
+    schema: "paige.cloud.vault-connections.metadata.v1", state: "expired",
+  });
+  const result = await read({}, request, clockAtReturn(capacityCutoff));
+  assert.equal(result.state, "authorized");
+  assert.equal(result.connections.length, 1);
+  assert.deepEqual(result.managedSecretCapacity, { state: "unavailable" });
+});
+
 test("a source error returns only unavailable and never retries the read", async () => {
   let calls = 0;
   const handle = createVaultConnectionsMetadataReader(async () => {
