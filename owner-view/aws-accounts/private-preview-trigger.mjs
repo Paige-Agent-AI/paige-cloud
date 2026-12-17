@@ -41,7 +41,11 @@ export function createPreviewTrigger({ units, readEnrollment, clock = () => new 
       pullNumber, ...(pullNumber === undefined ? { ref: event.ref } : {}) });
     if (event.event === "pull_request" && event.action === "closed") {
       if (!existing) return { status: "ineligible" };
-      const closed = await units.close(existing.id, enrollment.scope);
+      const authority = Object.freeze({
+        kind: "lifecycle", action: "close", unitId: existing.id, scope: enrollment.scope,
+        async authorize() { return true; }
+      });
+      const closed = await units.close(existing.id, enrollment.scope, authority);
       return closed ? { status: "closed", unitId: existing.id } : { status: "unavailable", unitId: existing.id };
     }
 

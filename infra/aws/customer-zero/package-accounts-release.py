@@ -31,6 +31,9 @@ def closure_roots(accounts):
             continue
         seen.add(path)
         text = path.read_text(encoding="utf-8")
+        # Type-only imports are erased by Node and do not load a runtime module.
+        text = re.sub(r"""\b(?:import|export)\s+type\b[^;]*?\bfrom\s*["'][^"']+["']\s*;?""",
+                      "", text, flags=re.DOTALL)
         for pattern in patterns:
             for spec in pattern.findall(text):
                 if not spec.startswith("."):

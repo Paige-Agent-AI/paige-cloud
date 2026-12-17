@@ -20,11 +20,12 @@ const approved = ["Business room", "Files home"].map(title => {
   return { body, digest: createHash("sha256").update(body).digest("hex"), bytes: body.length };
 });
 
-function setup({ intake = false } = {}) {
+function setup({ intake = false, managementAuthority = true } = {}) {
   const blobs = new Map();
   const readCounts = { state: 0, artifact: 0 };
   let artifactHook;
   const active = new Set([publisher, reviewer, ungranted]);
+  const withdrawnSessions = new Set();
   let tag = 0;
   let state;
   let now = new Date("2026-12-01T06:00:00Z");
@@ -54,18 +55,39 @@ function setup({ intake = false } = {}) {
     }
   };
   const units = createPreviewUnits({ store: storage, registry: memoryPreviewUnitRegistry(), clock: () => now });
+  const records = {
+    async reserveAccountEmail() { return true; },
+    async findIdentity(user) { return user.account; },
+    async registryApplications(account) {
+      return active.has(account) ? [{ id: "design", environments: ["preview"],
+        privatePreview: { blueprint: "hosted-private-preview-v1", environment: "preview" } }] : null;
+    },
+    ...(managementAuthority && {
+      async lockPrivatePreviewManagementAuthority({ actor, sessionId, scope: lockedScope, unitId, unitRevision,
+        action, recipient, operationId }) {
+        if (!active.has(actor) || !/^[a-f0-9]{64}$/.test(sessionId ?? "") ||
+            !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(operationId ?? "") ||
+            !["share", "revoke", "close"].includes(action) ||
+            lockedScope?.organization !== organization || lockedScope?.project !== "example" ||
+            lockedScope?.application !== "design" || lockedScope?.environment !== "preview") return false;
+        if (action === "share" && !active.has(recipient)) return false;
+        if (action === "close" ? recipient !== null : typeof recipient !== "string") return false;
+        const unit = await units.snapshot(unitId, lockedScope);
+        if (!unit || unit.revision !== unitRevision || unit.revokedAt ||
+            Date.parse(unit.expiresAt) <= now.getTime()) return false;
+        return unit.grants.some(grant => grant.account === actor && (grant.kind ?? "account") === "account" &&
+          grant.actions?.includes("metadata") && Date.parse(grant.expiresAt) > now.getTime());
+      }
+    })
+  };
   const handler = createAccountHandler({ origin, edgeKey, enrollmentMode: "members", privatePreviewAgent,
     privatePreviewRelease: createPrivatePreviewRelease({ grants, store: storage, clock: () => now }),
     privatePreviewUnits: units,
-    identity: { async verify(token) { return { email: "user@example.test", account: token.split(".")[1] }; } },
-    records: {
-      async reserveAccountEmail() { return true; },
-      async findIdentity(user) { return user.account; },
-      async registryApplications(account) {
-        return active.has(account) ? [{ id: "design", environments: ["preview"],
-          privatePreview: { blueprint: "hosted-private-preview-v1", environment: "preview" } }] : null;
-      }
-    }
+    identity: { async verify(token) {
+      const account = token.split(".")[1];
+      return withdrawnSessions.has(account) ? null : { email: "user@example.test", account };
+    } },
+    records
   });
   async function request(method, account, path = route, body, callerOrigin = origin, assertion) {
     return handler({ rawPath: path, requestContext: { http: { method } },
@@ -77,7 +99,8 @@ function setup({ intake = false } = {}) {
   const signRequest = (method, body, overrides) => signPreviewAgentRequest(privateKey,
     { agent, origin, method, path: route, body: body && JSON.stringify(body), seconds: now.getTime() / 1000, ...overrides });
   return { request, units, blobs, readCounts, onArtifactRead: callback => { artifactHook = callback; }, state: () => state, signRequest,
-    revoke: account => active.delete(account), expire: () => { now = new Date(expiresAt); } };
+    revoke: account => active.delete(account), withdrawSession: account => withdrawnSessions.add(account),
+    expire: () => { now = new Date(expiresAt); } };
 }
 
 function publish(release, id, expectedOperation) {
@@ -293,4 +316,58 @@ test("a durable preview unit is listed, shared, revoked and closed through the o
   assert.deepEqual(JSON.parse(revoke.body).sharedWith, [publisher]);
   assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`, { action: "close" })).statusCode, 200);
   assert.equal((await f.request("GET", publisher, `${unitRoute}/${unit.id}/content`)).statusCode, 404);
+});
+
+test("Preview management binds the current requester, operation, unit and recipient", async () => {
+  const unitRoute = `/api/cloud/v1/organizations/${organization}/projects/example/applications/design/environments/preview/private-preview-units`;
+  const expiresAt = "2026-12-01T07:00:00Z";
+  const scope = { organization, project: "example", application: "design", environment: "preview" };
+  const openUnit = async f => {
+    const unit = await f.units.open({ scope, repositoryId: "1474828190", pullNumber: 7, commit: "a".repeat(40),
+      grants: [{ account: publisher, actions: ["metadata"], expiresAt }] });
+    assert.ok(unit);
+    return unit;
+  };
+
+  const unmanaged = setup({ managementAuthority: false });
+  const noAuthorityUnit = await openUnit(unmanaged);
+  const before = await unmanaged.units.snapshot(noAuthorityUnit.id, scope);
+  assert.equal((await unmanaged.request("POST", publisher, `${unitRoute}/${noAuthorityUnit.id}`,
+    { action: "share", account: reviewer, grantActions: ["metadata"], expiresAt })).statusCode, 409);
+  assert.equal((await unmanaged.request("POST", publisher, `${unitRoute}/${noAuthorityUnit.id}`,
+    { action: "close" })).statusCode, 409);
+  const unchanged = await unmanaged.units.snapshot(noAuthorityUnit.id, scope);
+  assert.deepEqual(unchanged.grants, before.grants);
+  assert.equal(unchanged.revokedAt, null);
+  assert.equal(unchanged.revision, before.revision);
+
+  const f = setup();
+  const outsider = "00000000-0000-4000-8000-000000000006";
+  const unit = await openUnit(f);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "share", account: outsider, grantActions: ["metadata"], expiresAt })).statusCode, 409);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "share", account: reviewer, grantActions: ["unknown"], expiresAt })).statusCode, 400);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "share", account: reviewer, grantActions: ["metadata"], expiresAt, operationId: "not-a-uuid" })).statusCode, 400);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "close", expectedOperation: operationId(1) })).statusCode, 400);
+  assert.equal((await f.request("POST", ungranted, `${unitRoute}/${unit.id}`,
+    { action: "share", account: reviewer, grantActions: ["metadata"], expiresAt })).statusCode, 409);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${reviewer}`,
+    { action: "close" })).statusCode, 404);
+
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "share", account: reviewer, grantActions: ["metadata"], expiresAt })).statusCode, 200);
+  // A fresh share needs the recipient's current scope; withdrawal denies it.
+  f.revoke(reviewer);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "share", account: reviewer, grantActions: ["metadata"], expiresAt })).statusCode, 409);
+  // The owner can still revoke or close after the recipient lost membership.
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "revoke", account: reviewer })).statusCode, 200);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`,
+    { action: "share", account: outsider, grantActions: ["metadata"], expiresAt })).statusCode, 409);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`, { action: "close" })).statusCode, 200);
+  assert.equal((await f.request("POST", publisher, `${unitRoute}/${unit.id}`, { action: "close" })).statusCode, 409);
 });

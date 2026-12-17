@@ -23,6 +23,7 @@ import { ChangeResourceRecordSetsCommand, GetHostedZoneCommand, ListResourceReco
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { FetchError, JwksValidationError, JwtBaseError } from "aws-jwt-verify/error";
 import { createAccountHandler } from "./handler.mjs";
+import { loadCatalogSponsorHandlerOptions } from "./catalog-sponsor-mount.mjs";
 import { createPasswordSignIn } from "./cognito-sign-in.mjs";
 import { createWorkloadObservation, parseInspectionScope, parseInspectionRecoveryPoint } from "./workload-observation.mjs";
 import { createPrivatePreviewRelease, parsePrivatePreviewGrants } from "./private-preview-release.mjs";
@@ -294,11 +295,20 @@ const records = createAccountRecords({
 let workloadObservation;
 let engineeringAgentAccess;
 const engineeringAgentConnectionsEnabled = process.env.CLOUD_ENGINEERING_AGENT_CONNECTIONS_ENABLED === "true";
-const renewableEnabled = engineeringAgentConnectionsEnabled && process.env.CLOUD_ENGINEERING_AGENT_RENEWAL_ENABLED === "true";
+const renewableGlobally = process.env.CLOUD_ENGINEERING_AGENT_RENEWAL_ENABLED === "true";
+const productionScopeSet = value => new Set((value ?? "").split(",").filter(scope => scope.endsWith("/production")));
+const enrollmentScopes = productionScopeSet(process.env.CLOUD_ENGINEERING_AGENT_PRODUCTION_REGISTRATION_SCOPES);
+const renewalScopes = productionScopeSet(process.env.CLOUD_ENGINEERING_AGENT_PRODUCTION_RENEWAL_SCOPES);
+const scopeKey = ({ organization, project, application, environment }) => [organization, project, application, environment].join("/");
+const renewableEnabled = engineeringAgentConnectionsEnabled && (renewableGlobally || renewalScopes.size > 0);
+const canStartEnrollment = scope => process.env.CLOUD_ENGINEERING_AGENT_REGISTRATION_SCOPE === scopeKey(scope) ||
+  (scope.environment === "production" && enrollmentScopes.has(scopeKey(scope)));
+const canRenewInScope = scope => renewableEnabled &&
+  (renewableGlobally || (scope.environment === "production" && renewalScopes.has(scopeKey(scope))));
 if (process.env.CLOUD_ENGINEERING_AGENTS_ENABLED === "true") {
   const { decideGovernedExecution } = await import("./canonical-spine/governedExecution.mjs");
   engineeringAgentAccess = createEngineeringAgentAccess({
-    records, decide: decideGovernedExecution, signingSecret: CLOUD_EDGE_KEY, renewableEnabled
+    records, decide: decideGovernedExecution, signingSecret: CLOUD_EDGE_KEY, renewableEnabled, renewableScopeAllowed: canRenewInScope
   });
 }
 const engineeringAgentRenewal = engineeringAgentAccess && renewableEnabled
@@ -419,6 +429,21 @@ if (process.env.CLOUD_HTTPS_STATUS_ENABLED === "true") {
   }
 }
 
+const productionSponsorScope = process.env.CLOUD_ENGINEERING_AGENT_PRODUCTION_CATALOG_SPONSOR_SCOPE;
+const catalogSponsorOptions = await loadCatalogSponsorHandlerOptions({
+  enabled: engineeringAgentConnectionsEnabled && enrollmentScopes.has(productionSponsorScope) ? "true" : "false",
+  registrationScope: productionSponsorScope,
+  loadOriginalHost: async () => {
+    // The original custodian supplies this reviewed protected host separately.
+    const hostModule = "./catalog-sponsor-protected-host.mjs";
+    const { protectedCatalogHost } = await import(hostModule);
+    return protectedCatalogHost;
+  }
+}).catch(() => {
+  console.error("Catalog sponsor unavailable: the original protected host could not be mounted.");
+  return {};
+});
+
 let productionGitHub = {};
 if (process.env.CLOUD_PRODUCTION_GITHUB_CONNECTION_ENABLED === "true") {
   try {
@@ -522,6 +547,7 @@ export const handler = createAccountHandler({
   }),
   records,
   workloadObservation,
+  ...catalogSponsorOptions,
   ...productionGitHub,
   productionGitHubWorkflowReceiver,
   productionDeployments,
@@ -533,6 +559,9 @@ export const handler = createAccountHandler({
   privatePreviewAgent,
   engineeringAgentAccess,
   engineeringAgentConnectionsEnabled,
+  engineeringAgentRegistrationAllowed: canStartEnrollment,
   engineeringAgentRenewal,
+  engineeringAgentRenewalAllowed: canRenewInScope,
+  advertiseEngineeringAgentRenewal: Boolean(engineeringAgentRenewal) && renewableGlobally,
   sourceAdmissionPreparation
 });

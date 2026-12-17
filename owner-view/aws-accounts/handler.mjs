@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { developerCapabilities, developerCapabilitiesPath } from "./developer-capabilities.mjs";
@@ -8,6 +8,8 @@ import { maxPreviewRequestBytes } from "./private-preview-release.mjs";
 import { previewAgentHeader } from "./private-preview-agent.mjs";
 import { engineeringAgentHeader, engineeringAgentId } from "./engineering-agent.mjs";
 import { isEngineeringAgentPublicKey } from "./engineering-agent-renewal.mjs";
+import { catalogProposalRequestRef } from "./catalog-proposal-preparation.mjs";
+import { createAccountsSessionResolver } from "./original-accounts/hosted-app-accounts.mjs";
 import { githubDeliverySetupPath, githubDeliveryCallbackPath, githubDeliveryReturnEnvironment } from "./github-delivery-authorization.mjs";
 import { githubDeploymentWebhookPath } from "./github-deployment-events.mjs";
 import { projectProductionDeliveries, projectProductionLifecycle, projectProductionReviews, validProductionCommit } from "./production-deployments.mjs";
@@ -18,6 +20,7 @@ const prefix = "/api/cloud/auth";
 const registryPath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects(?:\/([a-z0-9][a-z0-9-]{0,47})\/applications)?$/;
 const workloadPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/(inspection|configuration|published-releases|repository-binding|source-admission\/prepare|services|engineering-agents|dns-records|dns-provider|https-status)(?:\/revisions\/([1-9][0-9]{0,9})|\/([a-f0-9-]{36}))?$/;
 const engineeringAgentConnectionPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/engineering-agent-connections(?:\/([a-f0-9-]{36})(\/token)?)?$/;
+const catalogProposalPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/([a-z0-9][a-z0-9-]{0,47})\/engineering-agent-connections\/([a-f0-9-]{36})\/catalog-proposal(?:\/(presentation|choice))?$/;
 const previewReleasePath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview(?:\/(content|check)|\/review\/([a-f0-9-]{36}))?$/;
 const previewUnitPath = /^\/api\/cloud\/v1\/organizations\/([a-f0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/environments\/(preview)\/private-preview-units(?:\/([a-f0-9-]{36}))?(?:\/(content|check))?$/;
 const registrySourcePath = /^\/api\/cloud\/v1\/organizations\/([a-fA-F0-9-]{36})\/projects\/([a-z0-9][a-z0-9-]{0,47})\/applications\/([a-z0-9][a-z0-9-]{0,47})\/source-repository$/;
@@ -148,6 +151,11 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
   productionGitHubWorkflowReceiver, dnsRecords, readHttpsStatus,
   productionDeployments, productionGitHubDeliveryAuthorization, productionRepositoryConnect, detectDnsProvider,
   engineeringAgentAccess, engineeringAgentConnectionsEnabled = false, engineeringAgentRenewal,
+  engineeringAgentRegistrationScope = "", catalogSponsor,
+  engineeringAgentRegistrationAllowed = ({ organization, project, application, environment }) =>
+    engineeringAgentRegistrationScope === [organization, project, application, environment].join("/"),
+  engineeringAgentRenewalAllowed = () => true,
+  advertiseEngineeringAgentRenewal = Boolean(engineeringAgentRenewal),
   sourceAdmissionPreparation,
   enrollmentMode = "evaluator-only", hostedAccountOrigins = [], readHostedApplication, productionConversation, hostedEnrollment }) {
   const site = new URL(origin);
@@ -194,6 +202,12 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     const account = await records.findIdentity(user);
     if (!account) throw new RequestError(401, "sign_in_required");
     return account;
+  }
+
+  function previewSessionId(event) {
+    const token = sessionToken(event);
+    return token ? createHmac("sha256", expectedKey)
+      .update("private-preview-management-session.v1\0" + token).digest("hex") : null;
   }
 
   let authorizeProduction;
@@ -399,17 +413,62 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     return reply(200, environmentServiceCatalog(scope, configuration, repository));
   }
 
+  const resolveCatalogSponsor = catalogSponsor && typeof records.registryApplications === "function"
+    ? createAccountsSessionResolver({
+      verify: token => identity.verify(token),
+      findIdentity: user => records.findIdentity(user),
+      isEligible: allowsAccount,
+      listApplications: (actor, organization, project) => records.registryApplications(actor, organization, project),
+      sessionFingerprintKey: edgeKey
+    }) : null;
+  const sponsorEntryAvailable = scope => !!(
+    resolveCatalogSponsor && typeof catalogSponsor?.run === "function" &&
+    Object.entries(scope).every(([field, value]) => catalogSponsor.scope?.[field] === value) &&
+    scope.environment === "production" && engineeringAgentRegistrationAllowed(scope)
+  );
+
+  async function withCatalogSponsor(event, scope, actor, connectionId, run) {
+    const abort = new AbortController();
+    const token = sessionToken(event);
+    if (!token) throw new RequestError(401, "sign_in_required");
+    const request = new Request(origin, {
+      headers: { cookie: cookieName + "=" + token },
+      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)])
+    });
+    try {
+      const session = await resolveCatalogSponsor(request, scope);
+      if (session?.actorId !== actor) throw new RequestError(404, "not_found");
+      const currentSponsor = async () => {
+        if (request.signal.aborted) return null;
+        const current = await resolveCatalogSponsor(request, scope);
+        return current?.actorId === actor && current.sessionId === session.sessionId ? actor : null;
+      };
+      const context = Object.freeze({
+        scope, actorId: actor, connectionId, sessionId: session.sessionId, signal: request.signal, currentSponsor
+      });
+      const response = await catalogSponsor.run(context, bound => run(bound, currentSponsor));
+      if (await currentSponsor() !== actor) throw new RequestError(401, "sign_in_required");
+      if (!response) throw new RequestError(503, "catalog_proposal_unavailable");
+      return response;
+    } finally {
+      abort.abort();
+    }
+  }
+
   async function handleEngineeringAgentConnection(event, method, [, organization, project, application, environment, id, tokenPath]) {
     const list = method === "GET" && !id;
     const expectedMethod = id && !tokenPath ? "DELETE" : "POST";
-    const requiresRenewal = Boolean(tokenPath) || (!id && method === "POST");
-    if (!engineeringAgentAccess || !engineeringAgentConnectionsEnabled || (requiresRenewal && !engineeringAgentRenewal) ||
+    const scope = Object.freeze({ organization, project, application, environment });
+    const renewalAvailable = Boolean(engineeringAgentRenewal) && engineeringAgentRenewalAllowed(scope) === true;
+    const registrationOnly = !renewalAvailable && engineeringAgentRegistrationAllowed(scope) === true;
+    const approvalsAvailable = renewalAvailable || registrationOnly;
+    if (!engineeringAgentAccess || !engineeringAgentConnectionsEnabled || (tokenPath && !renewalAvailable) ||
+        (!id && method === "POST" && !approvalsAvailable) ||
         (!list && method !== expectedMethod) || !uuid.test(organization) ||
         (id && !engineeringAgentId.test(id))) throw new RequestError(404, "not_found");
     if (event.headers?.[engineeringAgentHeader] !== undefined || event.headers?.[previewAgentHeader] !== undefined) {
       throw new RequestError(401, "sign_in_required");
     }
-    const scope = Object.freeze({ organization, project, application, environment });
     if (tokenPath) {
       if (event.cookies?.length || event.headers?.origin !== undefined) throw new RequestError(401, "agent_credential_required");
       const { assertion } = readJson(event, ["assertion"], 3072);
@@ -427,7 +486,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       }
       const page = await records.listEngineeringAgentConnections(actor, scope, after);
       if (page === null) throw new RequestError(404, "not_found");
-      return reply(200, { ...page, approvalsAvailable: Boolean(engineeringAgentRenewal) });
+      return reply(200, { ...page, approvalsAvailable, ...(registrationOnly ? { renewalAvailable: false } : {}),
+        ...(sponsorEntryAvailable(scope) ? { catalogQualificationAvailable: true } : {}) });
     }
     if (id) {
       if (!await records.revokeEngineeringAgentConnection(actor, scope, id)) throw new RequestError(404, "not_found");
@@ -440,6 +500,124 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       throw new RequestError(404, "not_found");
     }
     return reply(201, { id: connectionId });
+  }
+
+  function catalogChoiceReply(requestRef, { workId, workVersion, attempt }) {
+    return reply(200, {
+      state: "catalog_choice_closed", requestRef, workId, workVersion, attempt, execution: "unavailable"
+    });
+  }
+
+  async function confirmCatalogChoice(catalogSponsorEntry, currentSponsor, key, requestRef, presentationRef, choice) {
+    let receipt;
+    try {
+      receipt = await catalogSponsorEntry.submitSponsorChoice(Object.freeze({ key, presentationRef, choice }),
+        currentSponsor);
+    } catch {
+      throw new RequestError(503, "catalog_choice_outcome_unknown");
+    }
+    if (await currentSponsor() !== key.sponsorId) throw new RequestError(401, "sign_in_required");
+    if (receipt === null) throw new RequestError(404, "catalog_choice_confirmation_unavailable");
+    if (receipt?.workId !== key.workId || receipt.attempt !== key.attempt || receipt.state !== "closed" ||
+        receipt.workVersion !== String(BigInt(key.workVersion) + 1n)) {
+      throw new RequestError(503, "catalog_choice_outcome_unknown");
+    }
+    return catalogChoiceReply(requestRef, receipt);
+  }
+
+  async function handleCatalogProposal(event, method, [, organization, project, application, environment, connectionId, stage]) {
+    const choicePath = stage === "choice";
+    const scope = Object.freeze({ organization, project, application, environment });
+    if (!engineeringAgentConnectionsEnabled || !sponsorEntryAvailable(scope) || method !== "POST" ||
+        !uuid.test(organization) || !uuid.test(connectionId)) throw new RequestError(404, "not_found");
+    if (event.headers?.origin !== origin) throw new RequestError(403, "origin_denied");
+    if (event.headers?.[engineeringAgentHeader] !== undefined || event.headers?.[previewAgentHeader] !== undefined) {
+      throw new RequestError(401, "sign_in_required");
+    }
+    const actor = await requireAccount(event);
+    const { requestRef, presentationRef, choice } = readJson(event,
+      choicePath ? ["requestRef", "presentationRef", "choice"] : ["requestRef"], 256);
+    if (typeof requestRef !== "string" || !catalogProposalRequestRef.test(requestRef)) {
+      throw new RequestError(400, "invalid_catalog_proposal_request");
+    }
+    if (choicePath && (typeof presentationRef !== "string" || !uuid.test(presentationRef) ||
+        (choice !== "approve" && choice !== "decline"))) {
+      throw new RequestError(400, "invalid_catalog_choice");
+    }
+    return withCatalogSponsor(event, scope, actor, connectionId, async ({ catalogProposalPreparation, catalogSponsorEntry }, currentSponsor) => {
+      const unavailable = choicePath ? "catalog_choice_confirmation_unavailable" : "catalog_presentation_unavailable";
+      const request = {
+        actor, scope, connectionId, requestRef
+      };
+      const outcome = await (stage
+        ? catalogProposalPreparation.readExisting(request)
+        : catalogProposalPreparation.prepare(request));
+      if (await currentSponsor() !== actor) throw new RequestError(401, "sign_in_required");
+      if (outcome?.status === 404) {
+        if (!choicePath) throw new RequestError(404, stage ? unavailable : "not_found");
+        const closed = await catalogProposalPreparation.readChoiceReceipt({ ...request, presentationRef, choice });
+        if (await currentSponsor() !== actor) throw new RequestError(401, "sign_in_required");
+        if (closed?.status === 404) throw new RequestError(404, unavailable);
+        if (closed?.status !== 200 || closed.result?.state !== "closed") {
+          throw new RequestError(503, "catalog_choice_outcome_unknown");
+        }
+        return catalogChoiceReply(requestRef, closed.result);
+      }
+      const prepared = outcome?.result;
+      if (outcome?.status !== 200 || prepared?.state !== "catalog_proposal_prepared" || prepared.requestRef !== requestRef ||
+          (stage && prepared.replayed !== true)) {
+        if (stage) throw new RequestError(503, unavailable);
+        throw new RequestError(503, outcome?.error === "catalog_proposal_outcome_unknown"
+          ? "catalog_proposal_outcome_unknown" : "catalog_proposal_unavailable");
+      }
+      const { workId, workVersion, attempt, threadId, proposalId, proposalDigest, expiresAt, replayed } = prepared;
+      const response = {
+        state: prepared.state, execution: "unavailable", requestRef,
+        workId, workVersion, attempt, proposalId, proposalDigest, expiresAt, replayed
+      };
+      const key = Object.freeze({
+        organization, project, application, environment, sponsorId: actor, connectionId,
+        workId, workVersion, attempt, threadId, proposalId, proposalDigest
+      });
+      if (!stage) {
+        try {
+          await catalogSponsorEntry.startPresentation(key, currentSponsor);
+        } catch {
+          throw new RequestError(503, "catalog_presentation_outcome_unknown");
+        }
+        if (await currentSponsor() !== actor) throw new RequestError(401, "sign_in_required");
+        return reply(200, response);
+      }
+      if (choicePath) return confirmCatalogChoice(catalogSponsorEntry, currentSponsor, key, requestRef, presentationRef, choice);
+
+      let receipt;
+      try {
+        receipt = await catalogSponsorEntry.readPresentation(key);
+      } catch {
+        // Re-read the original protected checkpoint with the same request reference.
+        throw new RequestError(503, "catalog_presentation_outcome_unknown");
+      }
+      if (await currentSponsor() !== actor) throw new RequestError(401, "sign_in_required");
+      if (receipt === null) throw new RequestError(404, "catalog_presentation_unavailable");
+      if (!receipt || receipt.workId !== workId || receipt.attempt !== attempt ||
+          typeof receipt.workVersion !== "string" || !/^[1-9][0-9]{0,18}$/.test(receipt.workVersion) ||
+          (receipt.workVersion !== workVersion && BigInt(receipt.workVersion) !== BigInt(workVersion) + 1n) ||
+          typeof receipt.presentationRef !== "string" || !uuid.test(receipt.presentationRef)) {
+        throw new RequestError(503, "catalog_presentation_outcome_unknown");
+      }
+
+      return reply(200, {
+        ...response,
+        state: "catalog_proposal_presented",
+        workVersion: receipt.workVersion,
+        presentation: {
+          operation: "services.catalog.read",
+          method: "GET",
+          path: `/api/cloud/v1/organizations/${organization}/projects/${project}/applications/${application}/environments/${environment}/services`,
+          receiptRef: receipt.presentationRef
+        }
+      });
+    });
   }
 
   async function handleEngineeringAgents(event, method, [, organization, project, application, environment, , , grantId]) {
@@ -858,10 +1036,14 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       throw new RequestError(404, "not_found");
     }
     const actor = await requireAccount(event);
-    const scope = { organization, project, application, environment };
+    const scope = Object.freeze({ organization, project, application, environment });
     const sameScope = value => ["organization", "project", "application", "environment"]
       .every(field => value?.[field] === scope[field]);
     const applications = () => records.registryApplications(actor, organization, project);
+    const previewScopeRegistered = apps => Array.isArray(apps) && apps.some(app =>
+      app?.id === application && app.environments?.includes(environment) &&
+      app.privatePreview?.blueprint === "hosted-private-preview-v1" &&
+      app.privatePreview?.environment === environment);
     if (method === "GET" && !unitId) {
       const units = [];
       for (const unit of (await privatePreviewUnits.list()).filter(unit => sameScope(unit.scope))) {
@@ -872,14 +1054,16 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       return reply(200, { units });
     }
     if (!unitId) throw new RequestError(404, "not_found");
-    const status = await privatePreviewUnits.status(unitId, scope);
-    if (!status || !sameScope(status.scope)) throw new RequestError(404, "not_found");
     if (method === "GET") {
       const action = content === "content" ? "content" : "metadata";
       const result = await privatePreviewUnits.execute(unitId, { actor, scope, kind: "account",
         action, registeredApplications: applications });
       if (!result) throw new RequestError(404, "not_found");
       if (result.status !== 200) throw new RequestError(result.status, result.error);
+      if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
+      // Read unit metadata only after the scoped grant has admitted the request.
+      const status = await privatePreviewUnits.status(unitId, scope);
+      if (!status || !sameScope(status.scope)) throw new RequestError(404, "not_found");
       if (!content) return reply(200, status);
       return result.document ?? reply(200, result.result);
     }
@@ -889,12 +1073,69 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       throw new RequestError(400, "invalid_preview_operation");
     }
     if (["share", "revoke", "close"].includes(intent.action)) {
-      const unit = intent.action === "share"
+      const action = intent.action;
+      const managementFields = { share: ["account", "grantActions", "expiresAt", "operationId"],
+        revoke: ["account", "operationId"], close: ["operationId"] }[action];
+      if (Object.keys(intent).some(key => key !== "action" && !managementFields.includes(key))) {
+        throw new RequestError(400, "invalid_preview_operation");
+      }
+      if (intent.operationId !== undefined && !uuid.test(intent.operationId ?? "")) {
+        throw new RequestError(400, "invalid_preview_operation");
+      }
+      if (action === "share") {
+        const actions = new Set(["metadata", "content", "publish", "rollback", "submit", "review", "publish-reviewed"]);
+        if (!uuid.test(intent.account ?? "") || !Array.isArray(intent.grantActions) || !intent.grantActions.length ||
+            intent.grantActions.some(value => typeof value !== "string" || !actions.has(value)) ||
+            typeof intent.expiresAt !== "string" || !Number.isFinite(Date.parse(intent.expiresAt))) {
+          throw new RequestError(400, "invalid_preview_operation");
+        }
+      } else if (action === "revoke" && !uuid.test(intent.account ?? "")) {
+        throw new RequestError(400, "invalid_preview_operation");
+      }
+      const sessionId = previewSessionId(event);
+      if (!sessionId) throw new RequestError(401, "sign_in_required");
+      const operationId = intent.operationId ?? randomUUID();
+      const recipient = action === "close" ? null : intent.account;
+      if (!previewScopeRegistered(await records.registryApplications(actor, organization, project))) {
+        throw new RequestError(409, "preview_unit_denied");
+      }
+      if (action === "share" &&
+          !previewScopeRegistered(await records.registryApplications(recipient, organization, project))) {
+        throw new RequestError(409, "preview_unit_denied");
+      }
+      const revision = await privatePreviewUnits.revision(unitId, scope);
+      if (revision === null || revision === undefined) throw new RequestError(404, "not_found");
+      const authority = Object.freeze({
+        kind: "management", action, unitId, unitRevision: revision, scope,
+        actor, sessionId, operationId, recipient,
+        async authorize(context) {
+          try {
+            if (context?.phase !== "before" || context.action !== action || context.unitId !== unitId ||
+                context.unitRevision !== revision || !sameScope(context.scope) ||
+                context.actor !== actor || context.sessionId !== sessionId ||
+                context.operationId !== operationId || context.recipient !== recipient) return false;
+            if (await requireAccount(event) !== actor || previewSessionId(event) !== sessionId) return false;
+            if (!previewScopeRegistered(await records.registryApplications(actor, organization, project))) return false;
+            if (action === "share" &&
+                !previewScopeRegistered(await records.registryApplications(recipient, organization, project))) return false;
+            if (typeof records.lockPrivatePreviewManagementAuthority !== "function") return false;
+            const locked = await records.lockPrivatePreviewManagementAuthority(Object.freeze({
+              actor, sessionId, scope, unitId, unitRevision: context.unitRevision, action,
+              recipient, operationId
+            }));
+            return locked === true;
+          } catch {
+            return false;
+          }
+        }
+      });
+      const unit = action === "share"
         ? await privatePreviewUnits.share(unitId, { account: intent.account, actions: intent.grantActions,
-          expiresAt: intent.expiresAt }, scope)
-        : intent.action === "revoke" ? await privatePreviewUnits.revoke(unitId, intent.account, scope)
-          : await privatePreviewUnits.close(unitId, scope);
+          expiresAt: intent.expiresAt }, scope, authority)
+        : action === "revoke" ? await privatePreviewUnits.revoke(unitId, intent.account, scope, authority)
+          : await privatePreviewUnits.close(unitId, scope, authority);
       if (!unit) throw new RequestError(409, "preview_unit_denied");
+      if (await requireAccount(event) !== actor) throw new RequestError(401, "sign_in_required");
       return reply(200, { id: unit.id, sharedWith: unit.grants.map(grant => grant.account).sort(),
         ...(unit.revokedAt && { revokedAt: unit.revokedAt }) });
     }
@@ -946,7 +1187,7 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
       return reply(200, developerCapabilities(workloadObservation, productionDeployments, detectDnsProvider,
         Boolean(privatePreviewRelease), Boolean(engineeringAgentAccess),
         Boolean(engineeringAgentAccess) && !publicAccounts,
-        engineeringAgentConnectionsEnabled && Boolean(engineeringAgentAccess), Boolean(engineeringAgentRenewal),
+        engineeringAgentConnectionsEnabled && Boolean(engineeringAgentAccess), advertiseEngineeringAgentRenewal,
         Boolean(sourceAdmissionPreparation)));
     }
     if (method === "GET" && path === "/mission-control" && consoleHtml) {
@@ -962,6 +1203,8 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
         body: consoleHtml
       };
     }
+    const catalogProposal = typeof path === "string" && path.match(catalogProposalPath);
+    if (catalogProposal) return handleCatalogProposal(event, method, catalogProposal);
     const agentConnection = typeof path === "string" && path.match(engineeringAgentConnectionPath);
     if (agentConnection) return handleEngineeringAgentConnection(event, method, agentConnection);
     const workload = typeof path === "string" && path.match(workloadPath);

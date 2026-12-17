@@ -6,6 +6,7 @@ const positiveId = /^[1-9][0-9]{0,15}$/;
 const slug = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const refPattern = /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/;
 const maxUnitLifetimeMs = 14 * 24 * 60 * 60 * 1000;
+const previewGrantActions = ["metadata", "content", "publish", "rollback", "submit", "review", "publish-reviewed"];
 
 // The unit is stable across commits of one pull request or branch and is
 // scoped to one customer binding, so the same repository and PR in two
@@ -92,7 +93,8 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
 
   function normalizeGrant(scope, grant) {
     if (!uuid.test(grant?.account ?? "") || !Array.isArray(grant?.actions) || !grant.actions.length ||
-        grant.actions.some(action => typeof action !== "string") || !Number.isFinite(Date.parse(grant?.expiresAt))) return null;
+        grant.actions.some(action => typeof action !== "string" || !previewGrantActions.includes(action)) ||
+        !Number.isFinite(Date.parse(grant?.expiresAt))) return null;
     return { ...grant, scope: { ...scope }, kind: grant.kind ?? "account" };
   }
 
@@ -106,9 +108,34 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
     return registry.write(entry.id, value, tag);
   }
 
-  async function cleanupEntries() {
+  function validAuthority(authority, action, id, scope, revision, recipient) {
+    if (!authority || authority.action !== action || authority.unitId !== id ||
+        !sameScope(authority.scope, scope) || typeof authority.authorize !== "function") return false;
+    if (authority.kind === "lifecycle") return action === "close";
+    if (authority.kind !== "management" || authority.unitRevision !== revision ||
+        typeof authority.actor !== "string" || !uuid.test(authority.actor) ||
+        typeof authority.sessionId !== "string" || !/^[a-f0-9]{64}$/.test(authority.sessionId) ||
+        typeof authority.operationId !== "string" || !uuid.test(authority.operationId)) return false;
+    return authority.recipient === recipient;
+  }
+
+  async function authorized(authority, context) {
+    try {
+      return await authority.authorize(Object.freeze({ ...context, scope: Object.freeze({ ...context.scope }) })) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function syncEngine(entry, grants) {
+    const engine = engines.get(entry.id);
+    if (engine) engine.grants.splice(0, engine.grants.length, ...grants);
+  }
+
+  async function cleanupEntries(scope) {
     const removed = [];
     for (const { entry, tag } of await registry.list()) {
+      if (scope && !sameScope(entry.scope, scope)) continue;
       if (Date.parse(entry.expiresAt) <= Date.parse(clock())) {
         if (await registry.remove(entry.id, tag)) {
           removed.push(entry.id);
@@ -122,7 +149,7 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
   return Object.freeze({
     async open({ scope, repositoryId, pullNumber, ref, commit, grants = [], expiresAt }) {
       if (!validScope(scope) || !Array.isArray(grants) || !/^[a-f0-9]{40}$/.test(commit ?? "")) return null;
-      await cleanupEntries();
+      await cleanupEntries(scope);
       const normalized = grants.map(grant => normalizeGrant(scope, grant));
       if (normalized.some(grant => grant === null)) return null;
       const id = previewUnitId({ organization: scope.organization, project: scope.project,
@@ -157,37 +184,80 @@ export function createPreviewUnits({ store, registry = memoryPreviewUnitRegistry
       }
       return null;
     },
-    async share(id, grant, scope) {
+    async snapshot(id, scope) {
+      if (!validScope(scope)) return null;
+      const entry = await current(id);
+      if (!entry || !sameScope(entry.scope, scope) || entry.id !== id) return null;
+      return { ...structuredClone(entry), revision: entry.tag };
+    },
+    async revision(id, scope) {
+      if (!validScope(scope)) return null;
+      const entry = await current(id);
+      return entry && sameScope(entry.scope, scope) && entry.id === id ? entry.tag : null;
+    },
+    async share(id, grant, scope, authority) {
       const entry = await current(id);
       if (!entry || !sameScope(entry.scope, scope) || entry.revokedAt ||
           Date.parse(entry.expiresAt) <= Date.parse(clock())) return null;
       const normalized = normalizeGrant(entry.scope, grant);
-      if (!normalized || Date.parse(normalized.expiresAt) > Date.parse(entry.expiresAt)) return null;
+      if (!normalized || Date.parse(normalized.expiresAt) > Date.parse(entry.expiresAt) ||
+          Date.parse(normalized.expiresAt) <= Date.parse(clock())) return null;
+      if (!validAuthority(authority, "share", id, scope, entry.tag, normalized.account)) return null;
+      const context = {
+        phase: "before", action: "share", unitId: id, unitRevision: entry.tag, scope: entry.scope,
+        actor: authority.actor, sessionId: authority.sessionId, operationId: authority.operationId,
+        recipient: normalized.account
+      };
+      if (!await authorized(authority, context)) return null;
+      if (Date.parse(normalized.expiresAt) <= Date.parse(clock())) return null;
       const grants = [...entry.grants.filter(item => item.account !== normalized.account), normalized];
-      engines.get(id)?.grants.splice(0, engines.get(id).grants.length, ...grants);
       const updated = { ...entry, grants };
-      return await persist(updated, entry.tag) ? updated : null;
+      if (!await persist(updated, entry.tag)) return null;
+      syncEngine(entry, grants);
+      return updated;
     },
-    async revoke(id, account, scope) {
+    async revoke(id, account, scope, authority) {
       const entry = await current(id);
-      if (!entry || !sameScope(entry.scope, scope) || !uuid.test(account ?? "")) return null;
+      if (!entry || !sameScope(entry.scope, scope) || entry.revokedAt ||
+          Date.parse(entry.expiresAt) <= Date.parse(clock()) || !uuid.test(account ?? "")) return null;
+      if (!entry.grants.some(item => item.account === account)) return null;
+      if (!validAuthority(authority, "revoke", id, scope, entry.tag, account)) return null;
+      const context = {
+        phase: "before", action: "revoke", unitId: id, unitRevision: entry.tag, scope: entry.scope,
+        actor: authority.actor, sessionId: authority.sessionId, operationId: authority.operationId,
+        recipient: account
+      };
+      if (!await authorized(authority, context)) return null;
+      if (Date.parse(entry.expiresAt) <= Date.parse(clock())) return null;
       const grants = entry.grants.filter(item => item.account !== account);
-      engines.get(id)?.grants.splice(0, engines.get(id).grants.length, ...grants);
       const updated = { ...entry, grants };
-      return await persist(updated, entry.tag) ? updated : null;
+      if (!await persist(updated, entry.tag)) return null;
+      syncEngine(entry, grants);
+      return updated;
     },
-    async close(id, scope) {
+    async close(id, scope, authority) {
       const entry = await current(id);
-      if (!entry || !sameScope(entry.scope, scope)) return null;
-      engines.get(id)?.grants.splice(0);
+      if (!entry || !sameScope(entry.scope, scope) || entry.revokedAt ||
+          Date.parse(entry.expiresAt) <= Date.parse(clock())) return null;
+      if (!validAuthority(authority, "close", id, scope, entry.tag, null)) return null;
+      const context = {
+        phase: "before", action: "close", unitId: id, unitRevision: entry.tag, scope: entry.scope,
+        ...(authority.kind === "management" ? { actor: authority.actor, sessionId: authority.sessionId,
+          operationId: authority.operationId, recipient: null } : { lifecycle: true })
+      };
+      if (!await authorized(authority, context)) return null;
+      if (Date.parse(entry.expiresAt) <= Date.parse(clock())) return null;
       const updated = { ...entry, revokedAt: new Date(clock()).toISOString(), grants: [] };
-      return await persist(updated, entry.tag) ? updated : null;
+      if (!await persist(updated, entry.tag)) return null;
+      syncEngine(entry, []);
+      return updated;
     },
     async cleanup() {
       return cleanupEntries();
     },
     async list() {
-      await cleanupEntries();
+      // Listing is read-only. Expired units are removed only by an authorized
+      // lifecycle transition (open) or the explicit cleanup operation.
       const entries = await registry.list();
       return entries.map(({ entry }) => ({ id: entry.id, scope: entry.scope, repositoryId: entry.repositoryId,
         pullNumber: entry.pullNumber, ref: entry.ref, commit: entry.commit, url: entry.url ?? urlFor(entry.id),

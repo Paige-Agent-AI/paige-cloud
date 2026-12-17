@@ -45,7 +45,8 @@ jobs:
             node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 \
             sh -eu -c '
               mkdir /tmp/accounts && cd /tmp/accounts
-              cp /candidate/*.mjs /candidate/package*.json /candidate/mission-control.html .
+              cp /candidate/*.mjs /candidate/package*.json /candidate/mission-control.html . 
+              cp -R /candidate/original /candidate/original-accounts .
               npm ci --omit=dev --ignore-scripts --no-audit --no-fund
               node --test *.test.mjs
               node --check bootstrap.mjs
