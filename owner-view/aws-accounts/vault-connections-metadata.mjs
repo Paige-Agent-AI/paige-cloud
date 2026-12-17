@@ -62,7 +62,7 @@ function capacity(facts, scope, now, bindingCutoff) {
     remaining: row.remaining, validUntil: new Date(cutoff).toISOString() };
 }
 
-function connectionMetadata(references, rows, now) {
+function prepareConnectionMetadata(references, rows) {
   if (!Array.isArray(references) || !Array.isArray(rows) || references.length !== rows.length) return null;
   const expected = new Map();
   for (const item of references) {
@@ -75,18 +75,11 @@ function connectionMetadata(references, rows, now) {
     if (!expected.has(row?.reference) || expected.get(row.reference) !== nativeGeneration(row.generation) ||
         typeof row.enabled !== "boolean") return null;
     expected.delete(row.reference);
-    const expires = utc(row.credentialExpiresAt);
-    if (row.credentialExpiresAt !== null && !Number.isFinite(expires)) return null;
+    const expiresAt = row.credentialExpiresAt;
+    const expiryTime = utc(expiresAt);
+    if (expiresAt !== null && !Number.isFinite(expiryTime)) return null;
     const recordedStatus = !row.enabled ? "disabled" : recordedStatuses.has(row.status) ? row.status : "unverified";
-    const expired = expires <= now;
-    output.push({
-      reference: row.reference,
-      state: expired && row.enabled ? "expired" : recordedStatus,
-      availability: expired || ["disabled", "error", "unconfigured"].includes(recordedStatus)
-        ? "unavailable" : "unverified",
-      credentialExpiration: row.credentialExpiresAt === null ? { state: "unverified" }
-        : { state: expired ? "expired" : "recorded", expiresAt: row.credentialExpiresAt },
-    });
+    output.push({ reference: row.reference, recordedStatus, expiresAt, expiryTime });
   }
   return output;
 }
@@ -120,13 +113,24 @@ export function createVaultConnectionsMetadataReader(readCurrent, clock = Date.n
       if (validUntil <= now) return response("expired");
       const disclosureTime = clock();
       if (!(now <= disclosureTime && disclosureTime < validUntil)) return response("expired");
-      const connections = connectionMetadata(facts.references, facts.connections, disclosureTime);
-      if (connections === null) return response("unavailable");
+      const preparedConnections = prepareConnectionMetadata(facts.references, facts.connections);
+      if (preparedConnections === null) return response("unavailable");
       const observedCapacity = capacity(facts, target, disclosureTime, validUntil);
       const responseTime = clock();
       if (!(disclosureTime <= responseTime && responseTime < validUntil)) return response("expired");
       const managedSecretCapacity = observedCapacity.state === "observed" &&
         utc(observedCapacity.validUntil) <= responseTime ? { state: "unavailable" } : observedCapacity;
+      const connections = preparedConnections.map(({ reference, recordedStatus, expiresAt, expiryTime }) => {
+        const expired = expiryTime <= responseTime;
+        return {
+          reference,
+          state: expired && recordedStatus !== "disabled" ? "expired" : recordedStatus,
+          availability: expired || ["disabled", "error", "unconfigured"].includes(recordedStatus)
+            ? "unavailable" : "unverified",
+          credentialExpiration: expiresAt === null ? { state: "unverified" }
+            : { state: expired ? "expired" : "recorded", expiresAt },
+        };
+      });
       return {
         ...response("authorized"), scope: target, validUntil: new Date(validUntil).toISOString(), connections,
         managedSecretCapacity, evidence: { readReceiptId: facts.receipt.id, observedAt: facts.receipt.observedAt },

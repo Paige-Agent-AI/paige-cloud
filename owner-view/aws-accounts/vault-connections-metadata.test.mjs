@@ -210,6 +210,19 @@ test("metadata and capacity each honor the final response cutoff", async () => {
   assert.deepEqual(result.managedSecretCapacity, { state: "unavailable" });
 });
 
+test("credential state uses the same final response time as metadata authority", async () => {
+  const expiresAt = "2026-12-16T20:00:30.000Z";
+  const finalizeAt = Date.parse(expiresAt);
+  const times = [time, time, finalizeAt];
+  const { state, connections, managedSecretCapacity } = await read({
+    connections: [{ ...connection, credentialExpiresAt: expiresAt }],
+  }, request, () => times.shift());
+  assert.equal(state, "authorized");
+  assert.deepEqual(connections, [{ reference: reference.reference, state: "expired", availability: "unavailable",
+    credentialExpiration: { state: "expired", expiresAt } }]);
+  assert.equal(managedSecretCapacity.state, "observed");
+});
+
 test("a source error returns only unavailable and never retries the read", async () => {
   let calls = 0;
   const handle = createVaultConnectionsMetadataReader(async () => {
