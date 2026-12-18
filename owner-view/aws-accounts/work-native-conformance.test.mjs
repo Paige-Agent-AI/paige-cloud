@@ -65,8 +65,9 @@ test("a substituted mark or reply settles nothing", async () => {
 
 test("a foreign scope or malformed attempt key reaches no native start", async () => {
   const f = setup();
-  for (const foreign of [key({ organization: id(98) }), key({ project: "other" }), key({ attempt: 2 }),
-    key({ proposalDigest: "short" }), { ...key(), extra: true }]) {
+  for (const foreign of [key({ organization: id(98) }), key({ project: "other" }), key({ application: "other" }),
+    key({ environment: "preview" }), key({ attempt: 2 }), key({ proposalDigest: "short" }),
+    { ...key(), extra: true }]) {
     assert.equal((await f.native.start({ key: foreign, cutoff, intent: intent(operation) })).status, "withheld");
   }
   assert.ok(canonicalWorkKey(key()));
