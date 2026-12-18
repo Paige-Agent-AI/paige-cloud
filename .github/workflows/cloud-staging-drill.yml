@@ -6,6 +6,10 @@ name: Ephemeral staging drill
 
 on:
   workflow_dispatch:
+  # The dispatch endpoint only resolves workflows present on the default
+  # branch, so an explicitly marked push can start the drill from this branch.
+  push:
+    branches: [engineering/opencode-plan-a-2026-12-18]
 
 permissions:
   contents: read
@@ -16,6 +20,7 @@ concurrency:
 
 jobs:
   staging:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[staging-drill]')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: cloud-staging
