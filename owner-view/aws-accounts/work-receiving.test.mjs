@@ -53,6 +53,58 @@ test("a lost acknowledgment is reconciled once without a second mark", async () 
   assert.deepEqual(f.native.counters(), { marks: 1, completions: 1, settlements: 1 });
 });
 
+function memoryStore() {
+  const entries = new Map();
+  return { entries,
+    async read(id) { return entries.get(id) ?? null; },
+    async write(id, value) {
+      const prior = entries.get(id);
+      if (prior) return JSON.stringify(prior) === JSON.stringify(value);
+      entries.set(id, value);
+      return true;
+    } };
+}
+
+test("a durable operation identity survives a process restart", async () => {
+  const f = setup();
+  const store = memoryStore();
+  const first = createWorkReceiving({ native: f.native, store, clock: () => new Date("2026-12-01T00:19:00Z") });
+  const completed = await first.receive({ key, cutoff, operationId, validUntil });
+  assert.equal(completed.status, "completed");
+  assert.ok(store.entries.has(operationId));
+  const counters = f.native.counters();
+  // A new process with the same durable store replays without touching Work.
+  const restarted = createWorkReceiving({ native: f.native, store, clock: () => new Date("2026-12-01T00:19:30Z") });
+  const replay = await restarted.receive({ key, cutoff, operationId, validUntil });
+  assert.equal(replay.status, "replayed");
+  assert.deepEqual(replay.readback, completed.readback);
+  assert.deepEqual(f.native.counters(), counters);
+});
+
+test("an unpersisted outcome stays unknown and is reconciled once on retry", async () => {
+  const f = setup();
+  let failWrite = true;
+  const entries = new Map();
+  const store = {
+    async read(id) { return entries.get(id) ?? null; },
+    async write(id, value) {
+      if (failWrite) return false;
+      entries.set(id, value);
+      return true;
+    }
+  };
+  const receiving = createWorkReceiving({ native: f.native, store,
+    clock: () => new Date("2026-12-01T00:19:00Z") });
+  const uncertain = await receiving.receive({ key, cutoff, operationId, validUntil });
+  assert.equal(uncertain.status, "unknown");
+  assert.equal(f.native.counters().marks, 1);
+  failWrite = false;
+  const recovered = await receiving.receive({ key, cutoff, operationId, validUntil });
+  assert.equal(recovered.status, "replayed");
+  assert.ok(entries.has(operationId));
+  assert.equal(f.native.counters().marks, 1);
+});
+
 test("expired authority, foreign scope and a passed cutoff never start native work", async () => {
   const expired = setup();
   expired.at("2026-12-01T00:20:00Z");
