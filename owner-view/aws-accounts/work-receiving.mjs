@@ -1,0 +1,58 @@
+// Cloud-side receiving adapter for one Work operation.
+//
+// It composes the versioned envelope and reply ledger with a native Work port
+// (the reconstructed conformance model locally, the managed same-primary port
+// in production once separately authorized). A lost acknowledgment is
+// reconciled by re-reading the same operation, never by starting a new one.
+// This adapter is implemented source; the managed production transaction it
+// would call is not available here.
+
+import { acceptWorkReadback, createWorkReplyLedger, createWorkRequest } from "./work-contract.mjs";
+
+export function createWorkReceiving({ native, clock = () => new Date() }) {
+  if (typeof native?.start !== "function" || typeof native?.settle !== "function") {
+    throw new TypeError("A native Work port with start and settle is required");
+  }
+  const ledger = createWorkReplyLedger();
+
+  async function reconcile(key, cutoff, operationId) {
+    try {
+      return await native.start({ key, cutoff, intent: { action: "start", operationId } });
+    } catch {
+      // The effect may have committed before its reply was lost. Re-read the
+      // exact same operation once; a replay returns the durable receipt.
+      try {
+        return await native.start({ key, cutoff, intent: { action: "start", operationId } });
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  return Object.freeze({
+    async receive({ key, cutoff, operationId, validUntil }) {
+      const request = createWorkRequest({ organization: key?.organization, project: key?.project,
+        application: key?.application, environment: key?.environment, operationId,
+        attempt: key?.attempt, action: "read", validUntil }, clock);
+      if (!request) return Object.freeze({ status: "denied" });
+      const prior = ledger.read(operationId);
+      if (prior.status !== "unknown") return Object.freeze({ status: "replayed", readback: prior });
+
+      const reply = await reconcile(key, cutoff, operationId);
+      if (reply === null) return Object.freeze({ status: "unknown", operationId });
+      if (reply.status === "withheld") return Object.freeze({ status: "withheld" });
+      if (reply.status === "conflict") return Object.freeze({ status: "conflict" });
+
+      // The carrier acknowledgment is allowed only against the staged mark.
+      const settled = native.settle({ key, mark: reply.receipt?.mark, operationId });
+      if (settled?.status !== "acknowledged") return Object.freeze({ status: "unknown", operationId });
+      const readback = acceptWorkReadback(request, { version: request.version, operationId,
+        workId: key?.workId, workVersion: reply.receipt?.workVersion, attempt: key?.attempt, status: "found" });
+      if (!readback) return Object.freeze({ status: "unknown", operationId });
+      const recorded = ledger.record(request, readback);
+      return recorded
+        ? Object.freeze({ status: reply.status === "replayed" ? "replayed" : "completed", readback: recorded })
+        : Object.freeze({ status: "conflict" });
+    }
+  });
+}
