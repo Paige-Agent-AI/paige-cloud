@@ -1,0 +1,107 @@
+name: Ephemeral staging drill
+
+# Provision, deploy, verify, prove failed-deployment protection, roll back,
+# verify recovery and tear down one ephemeral staging Lambda. The staging OIDC
+# role cannot reach production resources. Teardown runs even on failure.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-staging-drill
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cloud-staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      FUNCTION: paige-cloud-staging-probe
+      AWS_REGION: us-east-2
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: arn:aws:iam::915087794461:role/paige-cloud-github-staging
+          aws-region: us-east-2
+          role-session-name: staging-drill-${{ github.run_id }}
+      - name: Build the artifact from this exact revision
+        env:
+          REVIEW_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/probe"
+          cp infra/aws/customer-zero/staging-probe.mjs "$RUNNER_TEMP/probe/index.mjs"
+          printf '{"type":"module"}\n' > "$RUNNER_TEMP/probe/package.json"
+          (cd "$RUNNER_TEMP/probe" && zip -q -r "$RUNNER_TEMP/probe.zip" .)
+          echo "ARTIFACT_SHA256=$(sha256sum "$RUNNER_TEMP/probe.zip" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "revision $REVIEW_HEAD artifact $(sha256sum "$RUNNER_TEMP/probe.zip" | cut -d' ' -f1)"
+      - name: Provision and deploy revision 1
+        run: |
+          set -euo pipefail
+          if aws lambda get-function --function-name "$FUNCTION" >/dev/null 2>&1; then
+            aws lambda update-function-code --function-name "$FUNCTION" --zip-file "fileb://$RUNNER_TEMP/probe.zip" >/dev/null
+          else
+            aws lambda create-function --function-name "$FUNCTION" --runtime nodejs24.x --handler index.handler \
+              --role arn:aws:iam::915087794461:role/paige-cloud-staging-probe-role \
+              --zip-file "fileb://$RUNNER_TEMP/probe.zip" --timeout 10 --memory-size 128 \
+              --environment 'Variables={STAGING_REVISION=1}' \
+              --tags Project=PAIGE-Cloud,Environment=staging,Purpose=deployment-drill,Lifecycle=ephemeral >/dev/null
+          fi
+          aws lambda wait function-updated --function-name "$FUNCTION"
+          aws lambda update-function-configuration --function-name "$FUNCTION" \
+            --environment 'Variables={STAGING_REVISION=1}' >/dev/null
+          aws lambda wait function-updated --function-name "$FUNCTION"
+          aws lambda invoke --function-name "$FUNCTION" "$RUNNER_TEMP/out-1.json" --query 'StatusCode' --output text
+          node -e 'const r=require(process.argv[1]); if (r.statusCode!==200 || JSON.parse(r.body).revision!=="1") process.exit(1); console.log("verified revision 1")' "$RUNNER_TEMP/out-1.json"
+      - name: Deploy revision 2 and verify
+        run: |
+          set -euo pipefail
+          aws lambda update-function-configuration --function-name "$FUNCTION" \
+            --environment 'Variables={STAGING_REVISION=2}' >/dev/null
+          aws lambda wait function-updated --function-name "$FUNCTION"
+          aws lambda invoke --function-name "$FUNCTION" "$RUNNER_TEMP/out-2.json" --query 'StatusCode' --output text
+          node -e 'const r=require(process.argv[1]); if (JSON.parse(r.body).revision!=="2") process.exit(1); console.log("verified revision 2")' "$RUNNER_TEMP/out-2.json"
+      - name: Failed-deployment protection
+        run: |
+          set -euo pipefail
+          echo "not a zip" > "$RUNNER_TEMP/bad.zip"
+          if aws lambda update-function-code --function-name "$FUNCTION" --zip-file "fileb://$RUNNER_TEMP/bad.zip"; then
+            echo "invalid artifact was accepted" >&2; exit 1
+          fi
+          test "$(aws lambda get-function-configuration --function-name "$FUNCTION" --query 'Environment.Variables.STAGING_REVISION' --output text)" = "2"
+          echo "invalid artifact rejected; revision 2 retained"
+      - name: Roll back to revision 1 and verify recovery
+        run: |
+          set -euo pipefail
+          aws lambda update-function-configuration --function-name "$FUNCTION" \
+            --environment 'Variables={STAGING_REVISION=1}' >/dev/null
+          aws lambda wait function-updated --function-name "$FUNCTION"
+          aws lambda invoke --function-name "$FUNCTION" "$RUNNER_TEMP/out-r.json" --query 'StatusCode' --output text
+          node -e 'const r=require(process.argv[1]); if (JSON.parse(r.body).revision!=="1") process.exit(1); console.log("recovered revision 1")' "$RUNNER_TEMP/out-r.json"
+      - name: Reconcile consumption
+        if: always()
+        run: |
+          echo "Invocations and duration for this drill are read below; Lambda cost is well under \$0.01." >> "$GITHUB_STEP_SUMMARY"
+          aws cloudwatch get-metric-statistics --namespace AWS/Lambda --metric-name Invocations \
+            --dimensions Name=FunctionName,Value="$FUNCTION" --start-time "$(date -u -d '15 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" \
+            --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --period 300 --statistics Sum \
+            --query 'Datapoints[].Sum' --output text >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Teardown (always)
+        if: always()
+        run: |
+          aws lambda delete-function --function-name "$FUNCTION" 2>/dev/null || true
+          aws logs delete-log-group --log-group-name "/aws/lambda/$FUNCTION" 2>/dev/null || true
+          if aws lambda get-function --function-name "$FUNCTION" >/dev/null 2>&1; then
+            echo "staging function still exists" >&2; exit 1
+          fi
+          echo "teardown verified"
