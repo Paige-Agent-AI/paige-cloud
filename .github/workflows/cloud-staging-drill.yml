@@ -6,6 +6,12 @@ name: Ephemeral staging drill
 
 on:
   workflow_dispatch:
+    inputs:
+      action:
+        description: Staging action to run
+        type: choice
+        options: [deploy, migrate]
+        default: deploy
   # Ordinary eligible engineering changes deploy to staging automatically.
   # Documentation-only and unrelated commits do not match these paths.
   push:
@@ -23,7 +29,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  migrate:
+    # The dispatch endpoint only resolves workflows on the default branch, so a
+    # marked push starts a one-off migration of the isolated staging database.
+    if: contains(github.event.head_commit.message, '[staging-migrate]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: cloud-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: arn:aws:iam::915087794461:role/paige-cloud-github-staging
+          aws-region: us-east-2
+          role-session-name: staging-migrate-${{ github.run_id }}
+      - name: Apply the original Accounts migrations to the isolated staging database
+        working-directory: owner-view/aws-accounts
+        env:
+          CLOUD_DB_CLUSTER_ARN: arn:aws:rds:us-east-2:915087794461:cluster:paige-cloud-staging-accounts
+          CLOUD_DB_ADMIN_SECRET_ARN: arn:aws:secretsmanager:us-east-2:915087794461:secret:rds!cluster-b2e3b61a-c94b-4df0-87e4-9ffa30370fab-csk5lk
+          CLOUD_DB_RUNTIME_SECRET_ARN: arn:aws:secretsmanager:us-east-2:915087794461:secret:paige-cloud/staging-runtime-login-KGRSZC
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          node bootstrap.mjs
+
   staging:
+    if: ${{ !contains(github.event.head_commit.message || '', '[staging-migrate]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: cloud-staging
