@@ -57,6 +57,15 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
+          node --input-type=module -e '
+            import { RDSDataClient, ExecuteStatementCommand } from "@aws-sdk/client-rds-data";
+            const client = new RDSDataClient({});
+            const out = await client.send(new ExecuteStatementCommand({
+              resourceArn: process.env.CLOUD_DB_CLUSTER_ARN, secretArn: process.env.CLOUD_DB_ADMIN_SECRET_ARN,
+              database: "paige_cloud", sql: "select current_user"
+            }));
+            console.log("staging admin identity:", out.records?.[0]?.[0]?.stringValue);
+          '
           node bootstrap.mjs
 
   staging:
