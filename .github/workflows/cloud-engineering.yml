@@ -1,0 +1,61 @@
+name: PAIGE Cloud engineering pipeline
+
+# Continuous validation for engineering branches. Production release
+# preparation stays manual until the protected parameter packet is available
+# through approved artifact custody; this workflow never executes a change set.
+
+on:
+  push:
+    branches: [engineering/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-engineering-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Test the Accounts runtime
+        working-directory: owner-view/aws-accounts
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test *.test.mjs | tee "$RUNNER_TEMP/accounts-tests.txt"
+      - name: Test the developer platform
+        run: |
+          set -euo pipefail
+          npm --prefix developer-platform test
+          npm --prefix developer-platform/mcp ci --ignore-scripts --no-audit --no-fund
+          npm --prefix developer-platform/mcp test
+      - name: Record the identifiable build manifest
+        env:
+          REVIEW_HEAD: ${{ github.sha }}
+          REVIEW_REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const tests = fs.readFileSync(process.env.RUNNER_TEMP + "/accounts-tests.txt", "utf8");
+            const summary = tests.split(/\r?\n/).filter(line => /^ℹ (tests|pass|fail)/.test(line));
+            fs.writeFileSync("build-manifest.json", JSON.stringify({
+              product: "PAIGE Cloud", repository: process.env.GITHUB_REPOSITORY,
+              branch: process.env.REVIEW_REF, commit: process.env.REVIEW_HEAD,
+              node: process.version, accountsTests: summary, generatedAt: new Date().toISOString()
+            }, null, 2) + "\n");
+          '
+          cat build-manifest.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cloud-build-manifest-${{ github.sha }}-${{ github.run_attempt }}
+          path: build-manifest.json
+          if-no-files-found: error
+          retention-days: 90
