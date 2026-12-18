@@ -30,22 +30,47 @@ jobs:
           set -euo pipefail
           [[ "$REVIEW_HEAD" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$REVIEW_HEAD"
+          # Docker Hub rate-limits anonymous pulls (HTTP 429). Retry only a
+          # transient pull/network failure, keeping the exact pinned image.
+          retry_docker() {
+            local attempt=1 output
+            until output="$("$@" 2>&1)"; do
+              if [ "$attempt" -ge 5 ] || ! grep -Eiq \
+                  '429|too many requests|toomanyrequests|failed to resolve|i/o timeout|connection reset|temporary failure|pull access denied' \
+                  <<<"$output"; then
+                printf '%s\n' "$output"
+                return 1
+              fi
+              printf 'Docker attempt %s failed transiently; retrying in %ss.\n' "$attempt" "$((attempt * 20))"
+              sleep "$((attempt * 20))"
+              attempt="$((attempt + 1))"
+            done
+            printf '%s\n' "$output"
+          }
           node --test scripts/prepare-pages-preview.test.mjs
           npm --prefix developer-platform test
           npm --prefix developer-platform/mcp ci --ignore-scripts --no-audit --no-fund
           npm --prefix developer-platform/mcp test
-          docker build --target verify ./owner-view
-          docker build --tag "paige-cloud-owner-view-check:$REVIEW_HEAD" ./owner-view
+          retry_docker docker build --target verify ./owner-view
+          retry_docker docker build --tag "paige-cloud-owner-view-check:$REVIEW_HEAD" ./owner-view
           bash owner-view/sql/cloud-accounts/verify-postgres.sh
           printf 'Verified owner-view PR head `%s` (tests and image build; not published).\n' "$REVIEW_HEAD" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify the AWS accounts runtime package
         run: |
           set -euo pipefail
+          image=node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+          attempt=1
+          until docker pull "$image"; do
+            if [ "$attempt" -ge 5 ]; then exit 1; fi
+            printf 'Image pull attempt %s failed transiently; retrying in %ss.\n' "$attempt" "$((attempt * 20))"
+            sleep "$((attempt * 20))"
+            attempt="$((attempt + 1))"
+          done
           docker run --rm --mount "type=bind,src=$PWD/owner-view/aws-accounts,dst=/candidate,readonly" \
-            node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 \
+            "$image" \
             sh -eu -c '
               mkdir /tmp/accounts && cd /tmp/accounts
-              cp /candidate/*.mjs /candidate/package*.json /candidate/mission-control.html . 
+              cp /candidate/*.mjs /candidate/package*.json /candidate/mission-control.html .
               cp -R /candidate/original /candidate/original-accounts .
               npm ci --omit=dev --ignore-scripts --no-audit --no-fund
               node --test *.test.mjs
@@ -99,10 +124,27 @@ jobs:
           BUILD_CONTEXT: ${{ matrix.context }}
         run: |
           set -euo pipefail
+          # Docker Hub rate-limits anonymous pulls (HTTP 429). Retry only a
+          # transient pull/network failure, keeping the exact pinned image.
+          retry_docker() {
+            local attempt=1 output
+            until output="$("$@" 2>&1)"; do
+              if [ "$attempt" -ge 5 ] || ! grep -Eiq \
+                  '429|too many requests|toomanyrequests|failed to resolve|i/o timeout|connection reset|temporary failure|pull access denied' \
+                  <<<"$output"; then
+                printf '%s\n' "$output"
+                return 1
+              fi
+              printf 'Docker attempt %s failed transiently; retrying in %ss.\n' "$attempt" "$((attempt * 20))"
+              sleep "$((attempt * 20))"
+              attempt="$((attempt + 1))"
+            done
+            printf '%s\n' "$output"
+          }
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          if [[ "$BUILD_CONTEXT" == owner-view ]]; then docker build --target verify ./owner-view; fi
+          if [[ "$BUILD_CONTEXT" == owner-view ]]; then retry_docker docker build --target verify ./owner-view; fi
           image="$IMAGE_REPO:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" "./$BUILD_CONTEXT"
+          retry_docker docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" "./$BUILD_CONTEXT"
           if [[ "$BUILD_CONTEXT" == media-pilot ]]; then bash media-pilot/smoke.sh "$image"; fi
           echo "CANDIDATE=$image" >> "$GITHUB_ENV"
       - name: Publish image and record immutable identity
