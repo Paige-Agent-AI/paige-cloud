@@ -14,6 +14,7 @@ export function createWorkReceiving({ native, clock = () => new Date() }) {
     throw new TypeError("A native Work port with start and settle is required");
   }
   const ledger = createWorkReplyLedger();
+  const inflight = new Map();
 
   async function reconcile(key, cutoff, operationId) {
     try {
@@ -29,6 +30,25 @@ export function createWorkReceiving({ native, clock = () => new Date() }) {
     }
   }
 
+  async function run({ key, cutoff, request }) {
+    const operationId = request.operationId;
+    const reply = await reconcile(key, cutoff, operationId);
+    if (reply === null) return Object.freeze({ status: "unknown", operationId });
+    if (reply.status === "withheld") return Object.freeze({ status: "withheld" });
+    if (reply.status === "conflict") return Object.freeze({ status: "conflict" });
+
+    // The carrier acknowledgment is allowed only against the staged mark.
+    const settled = native.settle({ key, mark: reply.receipt?.mark, operationId });
+    if (settled?.status !== "acknowledged") return Object.freeze({ status: "unknown", operationId });
+    const readback = acceptWorkReadback(request, { version: request.version, operationId,
+      workId: key?.workId, workVersion: reply.receipt?.workVersion, attempt: key?.attempt, status: "found" });
+    if (!readback) return Object.freeze({ status: "unknown", operationId });
+    const recorded = ledger.record(request, readback);
+    return recorded
+      ? Object.freeze({ status: reply.status === "replayed" ? "replayed" : "completed", readback: recorded })
+      : Object.freeze({ status: "conflict" });
+  }
+
   return Object.freeze({
     async receive({ key, cutoff, operationId, validUntil }) {
       const request = createWorkRequest({ organization: key?.organization, project: key?.project,
@@ -37,22 +57,12 @@ export function createWorkReceiving({ native, clock = () => new Date() }) {
       if (!request) return Object.freeze({ status: "denied" });
       const prior = ledger.read(operationId);
       if (prior.status !== "unknown") return Object.freeze({ status: "replayed", readback: prior });
-
-      const reply = await reconcile(key, cutoff, operationId);
-      if (reply === null) return Object.freeze({ status: "unknown", operationId });
-      if (reply.status === "withheld") return Object.freeze({ status: "withheld" });
-      if (reply.status === "conflict") return Object.freeze({ status: "conflict" });
-
-      // The carrier acknowledgment is allowed only against the staged mark.
-      const settled = native.settle({ key, mark: reply.receipt?.mark, operationId });
-      if (settled?.status !== "acknowledged") return Object.freeze({ status: "unknown", operationId });
-      const readback = acceptWorkReadback(request, { version: request.version, operationId,
-        workId: key?.workId, workVersion: reply.receipt?.workVersion, attempt: key?.attempt, status: "found" });
-      if (!readback) return Object.freeze({ status: "unknown", operationId });
-      const recorded = ledger.record(request, readback);
-      return recorded
-        ? Object.freeze({ status: reply.status === "replayed" ? "replayed" : "completed", readback: recorded })
-        : Object.freeze({ status: "conflict" });
+      // Concurrent duplicates join one operation; the mark and settlement stay single.
+      if (!inflight.has(operationId)) {
+        inflight.set(operationId, run({ key, cutoff, request })
+          .finally(() => inflight.delete(operationId)));
+      }
+      return await inflight.get(operationId);
     }
   });
 }

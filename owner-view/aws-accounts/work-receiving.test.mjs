@@ -33,6 +33,17 @@ test("one receive completes, settles and replays the same readback", async () =>
   assert.deepEqual(f.native.counters(), { marks: 1, completions: 1, settlements: 1 });
 });
 
+test("concurrent duplicates join one operation and settle one mark once", async () => {
+  const f = setup();
+  const [first, second] = await Promise.all([
+    f.receiving.receive({ key, cutoff, operationId, validUntil }),
+    f.receiving.receive({ key, cutoff, operationId, validUntil })
+  ]);
+  assert.deepEqual(first, second);
+  assert.equal(first.readback.workVersion, "3");
+  assert.deepEqual(f.native.counters(), { marks: 1, completions: 1, settlements: 1 });
+});
+
 test("a lost acknowledgment is reconciled once without a second mark", async () => {
   const f = setup();
   f.native.loseNextReply();
