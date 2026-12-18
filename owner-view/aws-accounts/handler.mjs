@@ -1423,6 +1423,10 @@ export function createAccountHandler({ origin, evaluatorEmails, identity, record
     } catch (error) {
       const [status, code] = error instanceof RequestError ? [error.status, error.code]
         : providerErrors.get(error?.name) ?? [503, "account_service_unavailable"];
+      if (!(error instanceof RequestError) && !providerErrors.has(error?.name)) {
+        // Name only: never log messages, tokens, codes or customer values.
+        console.error("accounts request failed", error?.name ?? "UnknownError");
+      }
       return reply(status, { error: code });
     }
   };
