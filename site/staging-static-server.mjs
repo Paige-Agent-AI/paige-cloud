@@ -9,11 +9,17 @@ const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=
   ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2",
   ".json": "application/json; charset=utf-8" };
 const allowed = /^\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
+// Staging equivalent of the production edge rewrite (CloudFront function
+// paige-cloud-customer-zero-edge-access): every account route serves the same
+// hosted account-entry page; the bundled account application routes on
+// location.pathname exactly as it does behind the production edge.
+const accountPages = new Set(["/sign-in", "/signup", "/verify-email", "/recover",
+  "/reset-password", "/account"]);
 
 export const handler = async event => {
   const raw = event?.rawPath ?? "/";
   const path = raw === "/" || raw === "" ? "/index.html" : raw;
-  const clean = normalize(path);
+  const clean = accountPages.has(path) ? "/account-entry.html" : normalize(path);
   if (!allowed.test(clean) || clean.includes("..")) {
     return { statusCode: 404, headers: { "cache-control": "no-store" }, body: "Not found" };
   }
