@@ -78,6 +78,15 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '(arn:[a-z0-9-]+:secretsmanager:us-east-2:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+)?'
+  ConversationEventsUrlDomain:
+    Type: String
+    Default: ''
+    AllowedPattern: '([a-z0-9]{20,40}\.lambda-url\.us-east-2\.on\.aws)?'
+    Description: >-
+      Response-streaming Lambda function URL domain for the Ask Conversation events route.
+      API Gateway HTTP API proxy integrations buffer responses and cannot deliver incremental
+      SSE, so a blank value leaves events on the buffered Conversation origin (legacy read
+      only); a supplied domain routes /api/ask/v1/events to the streaming function URL origin.
 
 Rules:
   HostedLinkEnrollmentRequiresAccounts:
@@ -141,6 +150,13 @@ Rules:
           - !Not [!Equals [!Ref ConversationApiHostname, !Ref AccountsApiHostname]]
           - !Not [!Equals [!Ref ConversationEdgeSecretArn, !Ref AccountsEdgeSecretArn]]
         AssertDescription: Use a distinct authorized production Conversation origin and its own edge credential.
+  EventsStreamRequiresConversationOrigin:
+    RuleCondition: !Not [!Equals [!Ref ConversationEventsUrlDomain, '']]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref ConversationApiHostname, '']]
+          - !Not [!Equals [!Ref ConversationEdgeSecretArn, '']]
+        AssertDescription: The streaming events function URL requires the Conversation origin and its edge credential.
   EnrollmentVerificationIsAccountsOnly:
     RuleCondition: !Not [!Equals [!Ref VerificationEnrollmentReleaseRevision, '']]
     Assertions:
@@ -154,6 +170,7 @@ Conditions:
   HasCustomerHostname: !Not [!Equals [!Ref CustomerHostname, '']]
   HasAccountsOrigin: !And [!Condition HasCustomerHostname, !Not [!Equals [!Ref AccountsApiHostname, '']]]
   HasConversationOrigin: !And [!Condition HasAccountsOrigin, !Not [!Equals [!Ref ConversationApiHostname, '']]]
+  HasEventsStream: !And [!Condition HasConversationOrigin, !Not [!Equals [!Ref ConversationEventsUrlDomain, '']]]
   HasVerificationEnrollmentRelease: !Not [!Equals [!Ref VerificationEnrollmentReleaseRevision, '']]
   HasLinkEnrollment: !Equals [!Ref HostedLinkEnrollment, 'true']
 
@@ -352,10 +369,26 @@ Resources:
         Name: !Sub 'paige-https-${SiteKey}-conversation'
         CookiesConfig:
           CookieBehavior: whitelist
-          Cookies: [__Host-paige_cloud_session]
+          Cookies: [__Host-paige_cloud_session, __Host-ask-owner-session]
         HeadersConfig:
           HeaderBehavior: whitelist
           Headers: [Origin, Content-Type, Idempotency-Key, Last-Event-ID, Accept, X-Paige-Conversation-Scope]
+        QueryStringsConfig:
+          QueryStringBehavior: whitelist
+          QueryStrings: [chat_id, intent_id]
+
+  HostedConversationEventsPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Condition: HasEventsStream
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub 'paige-https-${SiteKey}-conversation-events'
+        CookiesConfig:
+          CookieBehavior: whitelist
+          Cookies: [__Host-ask-owner-session]
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers: [Origin, Accept, Last-Event-ID]
         QueryStringsConfig:
           QueryStringBehavior: whitelist
           QueryStrings: [chat_id, intent_id]
@@ -415,6 +448,21 @@ Resources:
               CustomOriginConfig:
                 OriginProtocolPolicy: https-only
                 OriginSSLProtocols: [TLSv1.2]
+              OriginCustomHeaders:
+                - HeaderName: X-Paige-Cloud-Hosted-Origin
+                  HeaderValue: !Sub 'https://${CustomerHostname}'
+                - HeaderName: X-Paige-Cloud-Conversation-Edge
+                  HeaderValue: !Sub '{{resolve:secretsmanager:${ConversationEdgeSecretArn}:SecretString}}'
+            - !Ref AWS::NoValue
+          - !If
+            - HasEventsStream
+            - Id: ask-events-stream
+              DomainName: !Ref ConversationEventsUrlDomain
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                OriginSSLProtocols: [TLSv1.2]
+                OriginReadTimeout: 60
+                OriginKeepaliveTimeout: 5
               OriginCustomHeaders:
                 - HeaderName: X-Paige-Cloud-Hosted-Origin
                   HeaderValue: !Sub 'https://${CustomerHostname}'
@@ -529,11 +577,13 @@ Resources:
             - !If
               - HasConversationOrigin
               - PathPattern: /api/ask/v1/events
-                TargetOriginId: hosted-conversation
+                TargetOriginId: !If [HasEventsStream, ask-events-stream, hosted-conversation]
                 ViewerProtocolPolicy: https-only
                 AllowedMethods: [GET, HEAD]
+                # Streaming must never be cached: UseOriginCacheControlHeaders forwards the
+                # function's no-store and lets CloudFront pass SSE chunks through incrementally.
                 CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
-                OriginRequestPolicyId: !Ref HostedConversationRequestPolicy
+                OriginRequestPolicyId: !If [HasEventsStream, !Ref HostedConversationEventsPolicy, !Ref HostedConversationRequestPolicy]
                 FunctionAssociations:
                   - EventType: viewer-request
                     FunctionARN: !GetAtt HostedAccess.FunctionARN

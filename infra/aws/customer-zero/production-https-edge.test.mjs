@@ -223,13 +223,20 @@ test("Conversation transport requires its own origin and preserves the durable e
   assert.equal(request("/api/ask/v1/other", "GET").statusCode, 404);
   assert.match(template, /Headers: \[Origin, Content-Type, Idempotency-Key, Last-Event-ID, Accept, X-Paige-Conversation-Scope\]/);
   assert.match(template, /QueryStrings: \[chat_id, intent_id\]/);
-  for (const path of [command, events]) {
-    const behavior = template.split("PathPattern: " + path)[1].split("- !Ref AWS::NoValue")[0];
-    assert.match(behavior, /TargetOriginId: hosted-conversation/);
-    assert.match(behavior, /OriginRequestPolicyId: !Ref HostedConversationRequestPolicy/);
-    assert.match(behavior, /FunctionARN: !GetAtt HostedAccess.FunctionARN/);
-    assert.match(behavior, /CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad/);
-  }
+  // Commands stay on the buffered Conversation origin but must forward the Ask owner cookie.
+  const commandsBehavior = template.split("PathPattern: " + command)[1].split("- !Ref AWS::NoValue")[0];
+  assert.match(commandsBehavior, /TargetOriginId: hosted-conversation/);
+  assert.match(commandsBehavior, /OriginRequestPolicyId: !Ref HostedConversationRequestPolicy/);
+  assert.match(commandsBehavior, /FunctionARN: !GetAtt HostedAccess.FunctionARN/);
+  assert.match(template, /Cookies: \[__Host-paige_cloud_session, __Host-ask-owner-session\]/);
+  // Events route to the RESPONSE_STREAM function URL origin when one is supplied.
+  const eventsBehavior = template.split("PathPattern: " + events)[1].split("- !Ref AWS::NoValue")[0];
+  assert.match(eventsBehavior, /TargetOriginId: !If \[HasEventsStream, ask-events-stream, hosted-conversation\]/);
+  assert.match(eventsBehavior, /OriginRequestPolicyId: !If \[HasEventsStream, !Ref HostedConversationEventsPolicy, !Ref HostedConversationRequestPolicy\]/);
+  assert.match(eventsBehavior, /CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad/);
+  assert.match(template, /Id: ask-events-stream/);
+  assert.match(template, /Name: !Sub 'paige-https-\$\{SiteKey\}-conversation-events'/);
+  assert.match(template, /HasEventsStream: !And \[!Condition HasConversationOrigin, !Not \[!Equals \[!Ref ConversationEventsUrlDomain, ''\]\]\]/);
 });
 
 test("staging serves no traffic and rollback only switches the immutable origin prefix", () => {

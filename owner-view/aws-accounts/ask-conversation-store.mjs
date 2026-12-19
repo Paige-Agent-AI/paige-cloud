@@ -2,12 +2,14 @@
 //
 // Implements the shared-service conversation contract consumed by the hosted
 // Ask inference handler (website/inference/{handler,store}.mjs):
-//   claimOperation, readHistory, recordTurn, holdReply,
-//   listConversations, readConversation
-// Every operation is identity-scoped and executes through the owner-only
-// SECURITY DEFINER functions in migration 022; the application role has no
-// direct table access. Idempotency is keyed by operation id, so a retried
-// claim or a reconciled held reply can never duplicate a stored turn.
+//   claimOperation, acceptTurn, claimGeneration, readHistory, recordTurn,
+//   holdReply, appendEvent, readEvents, listConversations, readConversation
+// plus the wire read (readAskConversation). Every operation is identity-scoped
+// and executes through the owner-only SECURITY DEFINER functions in migrations
+// 022 + 061-064; the application role has no direct table access. Idempotency is
+// keyed by operation id and generation is claimed atomically per accepted turn,
+// so a retried claim, a worker redelivery or a reconciled held reply can never
+// duplicate a stored turn or re-run inference.
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function validUuid(value) {
@@ -44,10 +46,41 @@ export function createAskConversationStore({ execute }) {
         "SELECT cloud_ask.claim_operation_v1(CAST(:key AS uuid), CAST(:actor AS uuid), CAST(:chat AS uuid))::text",
         { key: idempotencyKey, actor, chat: chatId ?? null }));
       if (typeof raw === "string") return raw;
+      if (raw && typeof raw === "object" && raw.generating === true &&
+          validUuid(raw.turnId) && validUuid(raw.chatId)) {
+        // The turn is durably accepted while the worker generates. Replay the
+        // ORIGINAL receipt, never saved:true, so the retry keeps its key, turn
+        // and chat id and the browser keeps its EventSource cursor.
+        return { state: "prior", saved: false, generating: true, turnId: raw.turnId,
+          chatId: raw.chatId, user: typeof raw.user === "string" ? raw.user : "" };
+      }
       if (raw && typeof raw === "object" && (raw.state === "prior" || raw.state === "saved")) {
         return { state: "prior", saved: raw.saved === true, turn: raw.turn ?? null, response: raw.response ?? null };
       }
       return "unavailable";
+    },
+
+    /** Atomic accepted -> generating claim: exactly-once worker dispatch. */
+    claimGeneration: async ({ turnId, actor } = {}) => {
+      if (!validUuid(turnId) || !validUuid(actor)) return "unavailable";
+      const result = await execute(
+        "SELECT cloud_ask.claim_generation_v1(CAST(:turn AS uuid), CAST(:actor AS uuid))::text",
+        { turn: turnId, actor });
+      const state = typeof result === "string" ? result : result;
+      return ["fresh", "already", "uncertain", "conflict", "unavailable"].includes(state)
+        ? state : "unavailable";
+    },
+
+    /** Durably accept the user turn before the 202 receipt (streaming contract). */
+    acceptTurn: async (turn) => {
+      if (!validUuid(turn?.turnId) || !validUuid(turn?.actor) || !validUuid(turn?.idempotencyKey) ||
+          !validUuid(turn?.chatId)) return false;
+      const result = await execute(
+        `SELECT cloud_ask.accept_turn_v1(CAST(:turn AS uuid), CAST(:key AS uuid), CAST(:actor AS uuid),
+           CAST(:chat AS uuid), :user)::text`,
+        { turn: turn.turnId, key: turn.idempotencyKey, actor: turn.actor, chat: turn.chatId,
+          user: typeof turn.user === "string" ? turn.user : "" });
+      return result === "true" || result === true;
     },
 
     /** Durable history for the actor's chat; never crosses identities. */
@@ -70,14 +103,19 @@ export function createAskConversationStore({ execute }) {
     recordTurn: async (turn) => {
       if (!validUuid(turn?.turnId) || !validUuid(turn?.actor) || !validUuid(turn?.idempotencyKey) ||
           !validUuid(turn?.chatId)) return false;
+      const streamRow = validUuid(turn?.rowId);
       const result = await execute(
-        `SELECT cloud_ask.record_turn_v1(CAST(:turn AS uuid), CAST(:key AS uuid), CAST(:actor AS uuid),
-           CAST(:chat AS uuid), :user, :assistant, :served, CAST(:usage AS jsonb))::text`,
+        streamRow
+          ? `SELECT cloud_ask.record_turn_stream_v1(CAST(:turn AS uuid), CAST(:key AS uuid), CAST(:actor AS uuid),
+               CAST(:chat AS uuid), :user, :assistant, :served, CAST(:usage AS jsonb), CAST(:row AS uuid))::text`
+          : `SELECT cloud_ask.record_turn_v1(CAST(:turn AS uuid), CAST(:key AS uuid), CAST(:actor AS uuid),
+               CAST(:chat AS uuid), :user, :assistant, :served, CAST(:usage AS jsonb))::text`,
         { turn: turn.turnId, key: turn.idempotencyKey, actor: turn.actor, chat: turn.chatId,
           user: typeof turn.user === "string" ? turn.user : "",
           assistant: typeof turn.assistant === "string" ? turn.assistant : "",
           served: typeof turn.served === "string" ? turn.served : null,
-          usage: turn.usage ?? null });
+          usage: turn.usage ?? null,
+          ...(streamRow ? { row: turn.rowId } : {}) });
       return result === "true" || result === true;
     },
 
@@ -96,6 +134,46 @@ export function createAskConversationStore({ execute }) {
         { key: turn.idempotencyKey, actor: turn.actor, chat: turn.chatId,
           turn: held, response: serializedTurn(turn) });
       return result === "true" || result === true;
+    },
+
+    /** Append one ordered event to an owned conversation's accepted turn. */
+    appendEvent: async ({ name, data, chatId, turnId } = {}) => {
+      if (typeof name !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(name) ||
+          !data || typeof data !== "object" || Array.isArray(data) ||
+          !validUuid(chatId) || !validUuid(turnId)) return false;
+      const raw = await execute(
+        `SELECT cloud_ask.append_event_v1(:name, CAST(:data AS jsonb), CAST(:chat AS uuid),
+           CAST(:turn AS uuid))::text`,
+        { name, data, chat: chatId, turn: turnId });
+      if (raw === null || raw === undefined || raw === false) return false;
+      const seq = typeof raw === "number" ? raw : Number(raw);
+      return Number.isSafeInteger(seq) && seq > 0 ? seq : false;
+    },
+
+    /** Ordered event replay for one owner's accepted turn, after a cursor. */
+    readEvents: async ({ actor, chatId, turnId, after = 0 } = {}) => {
+      if (!validUuid(actor) || !validUuid(chatId) || !validUuid(turnId)) return null;
+      const cursor = after ?? 0;
+      if (!Number.isSafeInteger(cursor) || cursor < 0) return null;
+      try {
+        const rows = parse(await execute(
+          `SELECT cloud_ask.read_events_v1(CAST(:actor AS uuid), CAST(:chat AS uuid),
+             CAST(:turn AS uuid), CAST(:after AS bigint))::text`,
+          { actor, chat: chatId, turn: turnId, after: cursor }));
+        if (rows === null || rows === undefined) return null;
+        if (!Array.isArray(rows)) return null;
+        return rows.map(entry => ({
+          seq: Number(entry.seq),
+          name: entry.name,
+          data: entry.data,
+          chatId: entry.chatId,
+          turnId: entry.turnId,
+          at: Number(entry.at),
+        }));
+      } catch (error) {
+        if (String(error?.message ?? "").includes("conversation_access_denied")) return null;
+        throw error;
+      }
     },
 
     /** Owned-chat listing for the sidebar. */

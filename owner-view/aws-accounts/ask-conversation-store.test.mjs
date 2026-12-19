@@ -28,6 +28,7 @@ test("claimOperation maps identity-scoped claim states and refuses malformed ide
     '"fresh"', '"conflict"',
     JSON.stringify({ state: "prior", saved: false, turn: { turnId, chatId: chat, idempotencyKey: key, actor },
       response: { turnId, chatId: chat, reply: "held" } }),
+    JSON.stringify({ state: "prior", saved: false, generating: true, turnId, chatId: chat, user: "Hello owner" }),
   ]);
   assert.equal(await store.claimOperation({ idempotencyKey: key, actor, chatId: chat }), "fresh");
   assert.equal(await store.claimOperation({ idempotencyKey: key, actor: other, chatId: chat }), "conflict");
@@ -36,11 +37,31 @@ test("claimOperation maps identity-scoped claim states and refuses malformed ide
   assert.equal(prior.saved, false);
   assert.equal(prior.turn.turnId, turnId);
   assert.equal(prior.response.reply, "held");
+  const accepted = await store.claimOperation({ idempotencyKey: key, actor, chatId: chat });
+  assert.deepEqual(accepted, { state: "prior", saved: false, generating: true, turnId, chatId: chat,
+    user: "Hello owner" });
   assert.equal((await store.claimOperation({ idempotencyKey: "bad", actor, chatId: chat })), "unavailable");
   assert.equal((await store.claimOperation({ idempotencyKey: key, actor, chatId: "bad" })), "unavailable");
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   assert.deepEqual(calls[0][1], { key, actor, chat });
 });
+
+test("claimGeneration passes through the exactly-once states and fails closed", async () => {
+  const { store, calls } = recordingStore(["fresh", "already", "uncertain", "conflict", "weird"]);
+  assert.equal(await store.claimGeneration({ turnId, actor }), "fresh");
+  assert.equal(await store.claimGeneration({ turnId, actor }), "already");
+  assert.equal(await store.claimGeneration({ turnId, actor }), "uncertain");
+  assert.equal(await store.claimGeneration({ turnId, actor: other }), "conflict");
+  // An unrecognised state resolves to unavailable rather than dispatching inference.
+  assert.equal(await store.claimGeneration({ turnId, actor }), "unavailable");
+  assert.match(calls[0][0], /claim_generation_v1/);
+  assert.deepEqual(calls[0][1], { turn: turnId, actor });
+  // Malformed identifiers never reach storage.
+  assert.equal(await store.claimGeneration({ turnId: "bad", actor }), "unavailable");
+  assert.equal(await store.claimGeneration({ turnId, actor: "bad" }), "unavailable");
+  assert.equal(calls.length, 5);
+});
+
 
 test("readHistory refuses cross-identity access and returns bounded shape", async () => {
   const denied = recordingStore([new Error("DatabaseErrorException: conversation_access_denied")]);
@@ -94,6 +115,48 @@ test("readAskConversation returns wire rows only for owned chats", async () => {
   assert.equal(await store.readAskConversation(other, chat), null);
   assert.equal(await store.readAskConversation("bad", chat), null);
   assert.equal(calls.length, 2);
+});
+
+test("streaming contract: acceptTurn, row-id recordTurn, appendEvent and readEvents", async () => {
+  const rowId = "55555555-5555-4555-8555-555555555555";
+  const { store, calls } = recordingStore([
+    "true", "true", "42",
+    JSON.stringify([{ seq: 42, name: "ask-delta", data: { text: "Hi" }, chatId: chat,
+      turnId, at: 1_700_000_000_000 }]),
+    new Error("DatabaseErrorException: conversation_access_denied"),
+  ]);
+  assert.equal(await store.acceptTurn({ turnId, idempotencyKey: key, actor, chatId: chat,
+    user: "Hello PAIGE" }), true);
+  assert.match(calls[0][0], /accept_turn_v1/);
+  assert.deepEqual(calls[0][1], { turn: turnId, key, actor, chat, user: "Hello PAIGE" });
+  assert.equal(await store.acceptTurn({ turnId, idempotencyKey: key, actor: "bad", chatId: chat,
+    user: "x" }), false);
+  assert.equal(calls.length, 1);
+
+  assert.equal(await store.recordTurn({ turnId, idempotencyKey: key, actor, chatId: chat,
+    user: "Hello PAIGE", assistant: "Hello owner", served: "openrouter/free", usage: {},
+    rowId }), true);
+  assert.match(calls[1][0], /record_turn_stream_v1/);
+  assert.equal(calls[1][1].row, rowId);
+
+  assert.equal(await store.appendEvent({ name: "ask-delta", data: { text: "Hel" }, chatId: chat,
+    turnId }), 42);
+  assert.match(calls[2][0], /append_event_v1/);
+  assert.deepEqual(calls[2][1], { name: "ask-delta", data: { text: "Hel" }, chat: chat, turn: turnId });
+  assert.equal(await store.appendEvent({ name: "", data: {}, chatId: chat, turnId }), false);
+  assert.equal(await store.appendEvent({ name: "ask-delta", data: {}, chatId: "bad", turnId }), false);
+  assert.equal(await store.appendEvent({ name: "ask-delta", data: [], chatId: chat, turnId }), false);
+  assert.equal(calls.length, 3);
+
+  const events = await store.readEvents({ actor, chatId: chat, turnId, after: 10 });
+  assert.deepEqual(events, [{ seq: 42, name: "ask-delta", data: { text: "Hi" }, chatId: chat,
+    turnId, at: 1_700_000_000_000 }]);
+  assert.match(calls[3][0], /read_events_v1/);
+  assert.deepEqual(calls[3][1], { actor, chat, turn: turnId, after: 10 });
+  // Cross-identity refusal is mapped to null without leaking rows.
+  assert.equal(await store.readEvents({ actor: other, chatId: chat, turnId, after: 0 }), null);
+  assert.equal(await store.readEvents({ actor, chatId: chat, turnId, after: -1 }), null);
+  assert.equal(await store.readEvents({ actor, chatId: "bad", turnId, after: 0 }), null);
 });
 
 test("Data API executor retries only DatabaseResumingException within its bound", async () => {

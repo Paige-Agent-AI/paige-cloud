@@ -1,0 +1,150 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  PAIGE Cloud Ask Conversation response-streaming events function. Serves
+  GET /api/ask/v1/events through a Lambda function URL with RESPONSE_STREAM
+  invoke mode behind CloudFront so incremental SSE reaches the browser. The
+  function performs the Ask owner session verification itself (a function URL
+  supplies no API Gateway authorizer context) and only reads the durable
+  per-turn event log; it never runs inference and never dispatches a worker.
+
+Parameters:
+  ArtifactBucket:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+  ArtifactKey:
+    Type: String
+    AllowedPattern: 'production-conversation-stream/[a-f0-9]{64}\.zip'
+  ArtifactVersion:
+    Type: String
+    MinLength: 1
+    AllowedPattern: '(?!null$)[A-Za-z0-9._=+/-]{1,1024}'
+  ArtifactChecksum:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9+/]{43}='
+    Description: SHA-256 of the deployment ZIP, pinned on the published version.
+  ClusterArn:
+    Type: String
+    AllowedPattern: 'arn:aws:rds:us-east-2:[0-9]{12}:cluster:[a-z0-9-]+'
+  RuntimeSecretArn:
+    Type: String
+    AllowedPattern: 'arn:aws:secretsmanager:us-east-2:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+'
+    Description: The provisioned runtime database login used only by definer functions.
+  ConversationEdgeSecretArn:
+    Type: String
+    AllowedPattern: 'arn:aws:secretsmanager:us-east-2:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+'
+    Description: Shared edge secret injected by CloudFront as X-Paige-Cloud-Conversation-Edge.
+  SessionFingerprintSecretArn:
+    Type: String
+    AllowedPattern: 'arn:aws:secretsmanager:us-east-2:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+'
+    Description: HMAC key for the verified session fingerprint (never a credential value).
+  AskOwnerEmail:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+    Description: The single verified Ask owner mailbox authorised for production Conversation.
+  DistributionArn:
+    Type: String
+    AllowedPattern: 'arn:aws:cloudfront::[0-9]{12}:distribution/[A-Z0-9]+'
+    Description: The exact CloudFront distribution permitted to invoke the function URL.
+  DatabaseName:
+    Type: String
+    Default: paige_cloud
+    AllowedPattern: 'paige_cloud'
+  StreamTimeoutMs:
+    Type: Number
+    Default: 45000
+    MinValue: 1000
+    MaxValue: 55000
+    Description: Bounded SSE window before the function ends the stream for a cursor reconnect.
+
+Metadata:
+  com.aws.cloudformation.Context:
+    why: Deliver genuine incremental streaming that an API Gateway HTTP API proxy cannot.
+    must: >-
+      Invoke only through the named CloudFront distribution, verify the Ask owner session
+      itself, stream only from the durable per-turn event log, fail closed on any identity,
+      ownership or storage uncertainty, and hold no direct table or inference permission.
+
+Resources:
+  EventsLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-events
+      RetentionInDays: 7
+
+  EventsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: scoped-ask-events-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: rds-data:ExecuteStatement
+                Resource: !Ref ClusterArn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref RuntimeSecretArn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt EventsLogs.Arn
+
+  EventsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-events
+      Runtime: nodejs24.x
+      Handler: ask-events-runtime.handler
+      Architectures: [x86_64]
+      Role: !GetAtt EventsRole.Arn
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref ArtifactKey
+        S3ObjectVersion: !Ref ArtifactVersion
+      MemorySize: 256
+      Timeout: 60
+      Environment:
+        Variables:
+          CLOUD_DB_CLUSTER_ARN: !Ref ClusterArn
+          CLOUD_DB_RUNTIME_SECRET_ARN: !Ref RuntimeSecretArn
+          CLOUD_DB_NAME: !Ref DatabaseName
+          ASK_CONVERSATION_EDGE_KEY: !Sub '{{resolve:secretsmanager:${ConversationEdgeSecretArn}:SecretString}}'
+          ASK_OWNER_SESSION_FINGERPRINT_KEY: !Sub '{{resolve:secretsmanager:${SessionFingerprintSecretArn}:SecretString}}'
+          ASK_OWNER_EMAIL: !Ref AskOwnerEmail
+          ASK_EVENTS_STREAM_TIMEOUT_MS: !Ref StreamTimeoutMs
+
+  EventsFunctionVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref EventsFunction
+      CodeSha256: !Ref ArtifactChecksum
+
+  EventsFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      AuthType: NONE
+      InvokeMode: RESPONSE_STREAM
+      Qualifier: !Ref EventsFunctionVersion
+      TargetFunctionArn: !Ref EventsFunctionVersion
+
+  EventsUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunctionUrl
+      FunctionName: !Ref EventsFunctionVersion
+      FunctionUrlAuthType: NONE
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Ref DistributionArn
+
+Outputs:
+  EventsFunctionUrlDomain:
+    Description: Use as production-https-edge.yaml ConversationEventsUrlDomain.
+    Value: !Select [1, !Split ['//', !GetAtt EventsFunctionUrl.FunctionUrl]]
+  EventsFunctionVersionArn:
+    Value: !Ref EventsFunctionVersion

@@ -169,6 +169,15 @@ async function bootstrap(mode) {
   const askConversationWire = previewOnly ? null : await readFile(
     new URL("../sql/cloud-accounts/061-ask-conversation-wire.sql", import.meta.url), "utf8"
   );
+  const askConversationStreaming = previewOnly ? null : await readFile(
+    new URL("../sql/cloud-accounts/062-ask-conversation-streaming.sql", import.meta.url), "utf8"
+  );
+  const askConversationPendingRecovery = previewOnly ? null : await readFile(
+    new URL("../sql/cloud-accounts/063-ask-conversation-pending-recovery.sql", import.meta.url), "utf8"
+  );
+  const askConversationGeneration = previewOnly ? null : await readFile(
+    new URL("../sql/cloud-accounts/064-ask-conversation-generation.sql", import.meta.url), "utf8"
+  );
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
     ["006", configurationHistory], ["007", accountEmailAdmission], ["008", accountEmailCapacity],
@@ -216,6 +225,9 @@ async function bootstrap(mode) {
     if (sourceAdmission) applied = (await applyAdditiveMigration("013", sourceAdmission, execute)) || applied;
     if (askConversationStore) applied = (await applyAdditiveMigration("022", askConversationStore, execute)) || applied;
     if (askConversationWire) applied = (await applyAdditiveMigration("061", askConversationWire, execute)) || applied;
+    if (askConversationStreaming) applied = (await applyAdditiveMigration("062", askConversationStreaming, execute)) || applied;
+    if (askConversationPendingRecovery) applied = (await applyAdditiveMigration("063", askConversationPendingRecovery, execute)) || applied;
+    if (askConversationGeneration) applied = (await applyAdditiveMigration("064", askConversationGeneration, execute)) || applied;
     await data.send(new CommitTransactionCommand(transaction));
   } catch (error) {
     try {
