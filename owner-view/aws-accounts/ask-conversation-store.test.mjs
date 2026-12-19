@@ -75,7 +75,7 @@ test("generation recovery: beginAttempt epoch, renewLease heartbeat and generati
   assert.equal(await store.renewLease({ turnId, actor }), false);
   // generationState projects the durable recovery shape.
   assert.deepEqual(await store.generationState(turnId), { state: "generating", hasProgress: true,
-    attemptStarted: true, terminal: null, rowId, leaseExpires: 1_700_000_000_000 });
+    attemptStarted: true, terminal: null, rowId, leaseExpires: 1_700_000_000_000, cancelRequested: false });
   assert.match(calls[0][0], /begin_attempt_v1/);
   assert.deepEqual(calls[0][1], { turn: turnId, actor, now: null, lease: null });
   assert.match(calls[1][0], /begin_attempt_v1/);
@@ -87,6 +87,18 @@ test("generation recovery: beginAttempt epoch, renewLease heartbeat and generati
   assert.equal(await store.renewLease({ turnId, actor: "bad" }), false);
   assert.equal(await store.generationState("bad"), null);
   assert.equal(calls.length, 5);
+});
+
+test("requestCancel returns the atomic cancel result and fails closed on bad input", async () => {
+  const { store, calls } = recordingStore(["true", "false"]);
+  assert.equal(await store.requestCancel({ turnId, actor }), true);
+  assert.match(calls[0][0], /request_cancel_v1/);
+  assert.deepEqual(calls[0][1], { turn: turnId, actor });
+  assert.equal(await store.requestCancel({ turnId, actor: other }), false); // too late / foreign
+  // Malformed identifiers never reach storage.
+  assert.equal(await store.requestCancel({ turnId: "bad", actor }), false);
+  assert.equal(await store.requestCancel({ turnId, actor: "bad" }), false);
+  assert.equal(calls.length, 2);
 });
 
 
