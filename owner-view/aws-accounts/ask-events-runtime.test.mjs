@@ -5,6 +5,7 @@ import {
   askEventsOrigin, askEventsPath, askTerminalStates, createAskEventsIdentity, createAskEventsRuntime,
   formatAskSseFrame, parseAskEventsRequest,
 } from "./ask-events-runtime.mjs";
+import { askIdentityConfig, askProductionOrigin, askOwnerCognito, askProductionScope } from "./ask-owner-session.mjs";
 
 const edgeKey = "local-only-ask-events-edge-key-0123456789abcdef";
 const fingerprintKey = "local-only-ask-events-session-key-0123456789";
@@ -404,4 +405,52 @@ test("runtime configuration fails closed without required dependencies", () => {
     streamTimeoutMs: 60_000,
   }), /bounded Ask events stream intervals/);
   assert.throws(() => createAskEventsIdentity({ env: {}, dependencies: {} }), /configuration is incomplete/);
+});
+
+test("identity configuration defaults to the exact production constants and honours isolated staging overrides", async () => {
+  // Defaults: byte-identical to the accepted production identity.
+  assert.equal(askProductionOrigin, "https://ask.paigeagent.ai");
+  assert.deepEqual(askOwnerCognito, { userPoolId: "us-east-2_7GELbwTCI", clientId: "nckqtkqnsqs6p8dq4p344990p" });
+  const def = askIdentityConfig({});
+  assert.equal(def.poolId, askOwnerCognito.userPoolId);
+  assert.equal(def.clientId, askOwnerCognito.clientId);
+  assert.equal(def.origin, askProductionOrigin);
+  assert.equal(def.scope, askProductionScope);
+  // Overrides: staging pool/client/origin; production scope projection is never changed.
+  const staged = askIdentityConfig({ ASK_OWNER_POOL_ID: "us-east-2_jXAjAdTj5", ASK_OWNER_CLIENT_ID: "staging-client",
+    ASK_CONVERSATION_ORIGIN: "https://staging.ask.paigeagent.ai" });
+  assert.equal(staged.poolId, "us-east-2_jXAjAdTj5");
+  assert.equal(staged.clientId, "staging-client");
+  assert.equal(staged.origin, "https://staging.ask.paigeagent.ai");
+  assert.deepEqual(staged.scope, askProductionScope);
+});
+
+test("the events identity verifies the configured staging origin, not the production one", async () => {
+  const stagingOrigin = "https://staging.ask.paigeagent.ai";
+  const makeIdentity = () => createAskEventsIdentity({
+    env: { ASK_CONVERSATION_EDGE_KEY: edgeKey, ASK_OWNER_SESSION_FINGERPRINT_KEY: fingerprintKey,
+      ASK_OWNER_EMAIL: ownerEmail, ASK_CONVERSATION_ORIGIN: stagingOrigin },
+    dependencies: {
+      identity: { verify: async value => value === token ? { issuer, subject, email: ownerEmail } : null },
+      records: {
+        findIdentity: async ({ issuer: iss, subject: sub }) => { assert.equal(iss, issuer); assert.equal(sub, subject); return actor; },
+        readApplications: async () => [{ id: askProductionScope.application, environments: ["production"] }],
+      },
+    },
+  });
+  const base = (originValue) => ({
+    version: "2.0", rawPath: askEventsPath, rawQueryString: `chat_id=${chatId}&intent_id=${turnId}`,
+    headers: { origin: stagingOrigin, "x-paige-cloud-hosted-origin": originValue,
+      "x-paige-cloud-conversation-edge": edgeKey, cookie: `__Host-ask-owner-session=${token}` },
+    requestContext: { http: { method: "GET" } },
+  });
+  assert.equal(makeIdentity().origin, stagingOrigin);
+  // Staging hosted origin accepted with a fully verified session.
+  const ok = await makeIdentity().authorize(base(stagingOrigin));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.authority.productionActor, actor);
+  // The production hosted-origin header is rejected on a staging-pinned identity.
+  const rejected = await makeIdentity().authorize(base("https://ask.paigeagent.ai"));
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.status, 403);
 });

@@ -41,6 +41,21 @@ Parameters:
     Type: String
     AllowedPattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
     Description: The single verified Ask owner mailbox authorised for production Conversation.
+  AskOwnerPoolId:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|us-east-2_[A-Za-z0-9]+)'
+    Description: Optional staging Cognito pool override. Blank preserves the production pool.
+  AskOwnerClientId:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[A-Za-z0-9]+)'
+    Description: Optional staging Cognito client override. Blank preserves the production client.
+  AskConversationOrigin:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|https://[a-z0-9-]+(\.[a-z0-9-]+)+)'
+    Description: Optional verified staging origin. Blank preserves https://ask.paigeagent.ai.
   DistributionArn:
     Type: String
     AllowedPattern: 'arn:aws:cloudfront::[0-9]{12}:distribution/[A-Z0-9]+'
@@ -118,6 +133,9 @@ Resources:
           ASK_OWNER_SESSION_FINGERPRINT_KEY: !Sub '{{resolve:secretsmanager:${SessionFingerprintSecretArn}:SecretString}}'
           ASK_OWNER_EMAIL: !Ref AskOwnerEmail
           ASK_EVENTS_STREAM_TIMEOUT_MS: !Ref StreamTimeoutMs
+          ASK_OWNER_POOL_ID: !Ref AskOwnerPoolId
+          ASK_OWNER_CLIENT_ID: !Ref AskOwnerClientId
+          ASK_CONVERSATION_ORIGIN: !Ref AskConversationOrigin
 
   EventsFunctionVersion:
     Type: AWS::Lambda::Version

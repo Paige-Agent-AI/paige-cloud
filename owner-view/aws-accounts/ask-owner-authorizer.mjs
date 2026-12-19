@@ -12,7 +12,7 @@ import {
 } from "@aws-sdk/client-cognito-identity-provider";
 import { ExecuteStatementCommand, RDSDataClient } from "@aws-sdk/client-rds-data";
 import {
-  askOwnerCognito, askProductionScope, askOwnerSessionCookieName,
+  askOwnerCognito, askProductionScope, askOwnerSessionCookieName, askIdentityConfig, askProductionOrigin,
   createAskProductionConversationAuthorizer,
 } from "./ask-owner-session.mjs";
 
@@ -111,7 +111,8 @@ export function createAskOwnerIdentity({
 export function createAskOwnerAuthorizer({ env = process.env, dependencies = {} } = {}) {
   const apiId = env.ASK_OWNER_API_ID;
   const functionArn = env.ASK_OWNER_FUNCTION_ARN;
-  const origin = env.ASK_OWNER_ORIGIN || "https://ask.paigeagent.ai";
+  const cfg = askIdentityConfig(env);
+  const origin = env.ASK_OWNER_ORIGIN || cfg.origin || askProductionOrigin;
   const edgeKey = env.ASK_OWNER_EDGE_KEY;
   const sessionFingerprintKey = env.ASK_OWNER_SESSION_FINGERPRINT_KEY;
   const ownerEmail = typeof env.ASK_OWNER_EMAIL === "string" ? env.ASK_OWNER_EMAIL.trim().toLowerCase() : "";
@@ -132,6 +133,7 @@ export function createAskOwnerAuthorizer({ env = process.env, dependencies = {} 
     throw new TypeError("Expected Ask authorizer identity and membership records");
   }
   const verifier = dependencies.identity ?? createAskOwnerIdentity({
+    poolId: cfg.poolId, clientId: cfg.clientId,
     ...(dependencies.identityDependencies ?? {}),
   });
   if (!verifier || typeof verifier.verify !== "function") {
@@ -141,7 +143,7 @@ export function createAskOwnerAuthorizer({ env = process.env, dependencies = {} 
     console.warn(JSON.stringify({ event: "ask_conversation_authorizer_denied", reason }));
   });
   return createAskProductionConversationAuthorizer({
-    conversation: { apiId, functionArn, origin, scope: askProductionScope, edgeKey },
+    conversation: { apiId, functionArn, origin, scope: cfg.scope, edgeKey },
     identity: { verify: verifier.verify, findIdentity: records.findIdentity },
     isEligible: email => email === ownerEmail,
     sessionFingerprintKey,

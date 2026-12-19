@@ -19,7 +19,7 @@ import {
   createAskAuthorizerRecords, createAskOwnerIdentity,
 } from "./ask-owner-authorizer.mjs";
 import {
-  askProductionScope, createAskOwnerSessionPorts,
+  askProductionScope, createAskOwnerSessionPorts, askIdentityConfig,
 } from "./ask-owner-session.mjs";
 import { normalizeRequestCookies } from "./production-conversation-subject.mjs";
 import { createAskConversationStore } from "./ask-conversation-store.mjs";
@@ -125,6 +125,8 @@ export function parseAskEventsRequest(event, { origin = askEventsOrigin, edgeKey
 // Function URL identity verifier: same Ask owner session proof as the API
 // Gateway REQUEST authorizer, applied to the function URL event shape.
 export function createAskEventsIdentity({ env = process.env, dependencies = {} } = {}) {
+  const cfg = askIdentityConfig(env);
+  const origin = cfg.origin;
   const edgeKey = dependencies.edgeKey ??
     (env.ASK_CONVERSATION_EDGE_KEY ?? env.ASK_OWNER_EDGE_KEY);
   const sessionFingerprintKey = env.ASK_OWNER_SESSION_FINGERPRINT_KEY;
@@ -145,6 +147,7 @@ export function createAskEventsIdentity({ env = process.env, dependencies = {} }
     throw new TypeError("Expected Ask events identity and membership records");
   }
   const identity = dependencies.identity ?? createAskOwnerIdentity({
+    poolId: cfg.poolId, clientId: cfg.clientId,
     ...(dependencies.identityDependencies ?? {}),
   });
   if (!identity || typeof identity.verify !== "function") {
@@ -158,13 +161,13 @@ export function createAskEventsIdentity({ env = process.env, dependencies = {} }
     console.warn(JSON.stringify({ event: "ask_events_identity_denied", reason }));
   });
   const edge = Buffer.from(edgeKey);
-  const { organization, project, application, environment } = askEventsScope;
+  const { organization, project, application, environment } = cfg.scope;
   const projection = [organization, project, application, environment].join("/");
 
   return Object.freeze({
-    origin: askEventsOrigin,
+    origin,
     async authorize(event) {
-      const parsed = parseAskEventsRequest(event, { origin: askEventsOrigin, edgeKey });
+      const parsed = parseAskEventsRequest(event, { origin, edgeKey });
       if (!parsed.ok) {
         reportDenial(parsed.reason);
         return { ok: false, status: parsed.status, error: parsed.error };
@@ -207,7 +210,7 @@ export function createAskEventsIdentity({ env = process.env, dependencies = {} }
         return { ok: false, status: 403, error: "conversation_access_denied" };
       }
       const productionBrowserScope = createHmac("sha256", edge)
-        .update(JSON.stringify(["paige-cloud.conversation.browser-scope.v1", askEventsOrigin, projection, actor]))
+        .update(JSON.stringify(["paige-cloud.conversation.browser-scope.v1", origin, projection, actor]))
         .digest("hex");
       return {
         ok: true,

@@ -60,6 +60,23 @@ test("the streaming function is bounded and holds only durable-read authority", 
   assert.doesNotMatch(rolePolicy, /Action: \*/);
 });
 
+test("staging identity overrides are optional and preserve production defaults when blank", () => {
+  // Blank defaults + runtime `env || production` semantics mean an unset override is byte-identical
+  // to today's production identity; the code never hardcodes the override values here.
+  for (const [name, pattern] of [
+    ["AskOwnerPoolId", /Default: ''[\s\S]*?\|us-east-2_\[A-Za-z0-9\]\+/],
+    ["AskOwnerClientId", /Default: ''/],
+    ["AskConversationOrigin", /Default: ''[\s\S]*?\|https:\/\/\[a-z0-9-\]/],
+  ]) {
+    const block = template.split(`  ${name}:`)[1].split(/\n  \w:/)[0];
+    assert.match(block, new RegExp(pattern.source), `${name} must default blank`);
+  }
+  const envBlock = template.split("Environment:")[1].split("EventsFunctionVersion:")[0];
+  assert.match(envBlock, /ASK_OWNER_POOL_ID: !Ref AskOwnerPoolId/);
+  assert.match(envBlock, /ASK_OWNER_CLIENT_ID: !Ref AskOwnerClientId/);
+  assert.match(envBlock, /ASK_CONVERSATION_ORIGIN: !Ref AskConversationOrigin/);
+});
+
 test("identity is verified at the function and the edge secret is injected, never inlined", () => {
   // The function performs its own Ask owner verification (no authorizer context on a URL).
   assert.match(template, /ASK_OWNER_EMAIL: !Ref AskOwnerEmail/);
