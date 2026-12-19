@@ -7,7 +7,7 @@
 // here, and the verified actor must still hold the current registry
 // membership for the configured production scope on every request.
 import { createHmac } from "node:crypto";
-import { createProductionConversationSubject } from "./production-conversation-subject.mjs";
+import { createProductionConversationSubject, normalizeRequestCookies } from "./production-conversation-subject.mjs";
 
 export const askOwnerSessionCookieName = "__Host-ask-owner-session";
 export const askOwnerCognito = Object.freeze({
@@ -25,12 +25,8 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const jwtShape = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
 export function cookiesFromRequestEvent(event) {
-  const headerCookie = event?.headers?.cookie;
-  if (event?.cookies !== undefined && headerCookie !== undefined) return null;
-  const cookies = event?.cookies ?? (typeof headerCookie === "string" ? [headerCookie] : []);
-  if (!Array.isArray(cookies) || cookies.length > 12 ||
-      cookies.some(cookie => typeof cookie !== "string" || cookie.length > 8_192)) return null;
-  return cookies;
+  const parsed = normalizeRequestCookies(event);
+  return parsed.error ? null : parsed.cookies;
 }
 
 export function createAskOwnerSessionPorts({

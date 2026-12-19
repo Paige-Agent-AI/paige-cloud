@@ -114,5 +114,14 @@ export function createAskConversationStore({ execute }) {
         { actor, chat: chatId }));
       return row ?? null;
     },
+
+    /** Read one owned chat projected to the hosted Ask wire rows (migration 061). */
+    readAskConversation: async (actor, chatId) => {
+      if (!validUuid(actor) || !validUuid(chatId)) return null;
+      const row = parse(await execute(
+        "SELECT cloud_ask.read_conversation_wire_v1(CAST(:actor AS uuid), CAST(:chat AS uuid))::text",
+        { actor, chat: chatId }));
+      return row && typeof row === "object" && Array.isArray(row.messages) ? row : null;
+    },
   });
 }

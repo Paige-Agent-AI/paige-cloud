@@ -96,6 +96,18 @@ test("wrong host, role, credential, API or route denies before looking up identi
   assert.deepEqual(f.calls, []);
 });
 
+test("the live API Gateway v2 dual cookie carrier is accepted only when consistent", async () => {
+  const f = fixture();
+  const dual = f.event();
+  dual.headers.cookie = dual.cookies[0];
+  const result = await f.authorizer(dual, f.execution);
+  assert.equal(result.isAuthorized, true);
+  const mismatch = f.event();
+  mismatch.headers.cookie = "__Host-ask-owner-session=another.session.token";
+  assert.deepEqual(await f.authorizer(mismatch, f.execution), { isAuthorized: false });
+  assert.deepEqual(f.denials, ["ambiguous_session_format"]);
+});
+
 test("trusted failures expose only fixed diagnostic categories", async () => {
   const f = fixture();
   const foreign = f.event();
@@ -104,7 +116,7 @@ test("trusted failures expose only fixed diagnostic categories", async () => {
   assert.deepEqual(f.denials, []);
 
   const duplicate = f.event();
-  duplicate.headers.cookie = "__Host-paige_cloud_session=" + token;
+  duplicate.headers.cookie = "__Host-paige_cloud_session=another.session.token";
   await f.authorizer(duplicate, f.execution);
   f.revoke();
   await f.authorizer(f.event(), f.execution);

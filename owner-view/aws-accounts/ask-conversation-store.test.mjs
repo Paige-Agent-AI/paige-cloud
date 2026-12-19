@@ -82,6 +82,20 @@ test("listConversations and readConversation scope by actor", async () => {
   assert.deepEqual(await store.readConversation(actor, chat), { chatId: chat, created: 1, messages: [] });
 });
 
+test("readAskConversation returns wire rows only for owned chats", async () => {
+  const wire = { chatId: chat, created: 1, messages: [
+    { id: "11111111-2222-4333-8444-555555555555", seq: 1, role: "user", content: "Hello" },
+    { id: "22222222-3333-4444-8555-666666666666", seq: 2, role: "assistant", content: "Hi",
+      interactive_intent_id: turnId, interactive_terminal_state: "FINAL" },
+  ] };
+  const { store, calls } = recordingStore([JSON.stringify(wire), "null"]);
+  assert.deepEqual(await store.readAskConversation(actor, chat), wire);
+  assert.match(calls[0][0], /read_conversation_wire_v1/);
+  assert.equal(await store.readAskConversation(other, chat), null);
+  assert.equal(await store.readAskConversation("bad", chat), null);
+  assert.equal(calls.length, 2);
+});
+
 test("Data API executor retries only DatabaseResumingException within its bound", async () => {
   function resuming() {
     const error = new Error("resuming");

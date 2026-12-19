@@ -5,6 +5,60 @@ const actorPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const slug = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const denied = Object.freeze({ isAuthorized: false });
 const routes = new Set(["POST /api/ask/v1/commands", "GET /api/ask/v1/events"]);
+const maxCookieLines = 12;
+const maxCookieLineBytes = 8_192;
+const maxCookiePairs = 64;
+
+// API Gateway HTTP API v2 REQUEST events send the Cookie header twice:
+// parsed in `cookies` and raw in `headers.cookie`. Accept that standard shape
+// only when both views agree exactly; reject conflicting carriers so a request
+// can never present different sessions to different checks.
+export function normalizeRequestCookies(event) {
+  const hasArray = event?.cookies !== undefined;
+  const headerCookie = event?.headers && typeof event.headers === "object"
+    ? event.headers.cookie : undefined;
+  const hasHeader = headerCookie !== undefined;
+  if (!hasArray && !hasHeader) return { cookies: [] };
+  const collect = (lines, splitCommas) => {
+    if (!Array.isArray(lines) || lines.length === 0 || lines.length > maxCookieLines) return null;
+    const pairs = [];
+    for (const line of lines) {
+      if (typeof line !== "string" || line.length > maxCookieLineBytes) return null;
+      for (const segment of splitCommas ? line.split(",") : [line]) {
+        const trimmedSegment = segment.trim();
+        if (!trimmedSegment) continue;
+        if (trimmedSegment.length > maxCookieLineBytes) return null;
+        for (const part of trimmedSegment.split(";")) {
+          const trimmed = part.trim();
+          if (!trimmed) continue;
+          pairs.push(trimmed);
+          if (pairs.length > maxCookiePairs) return null;
+        }
+      }
+    }
+    return pairs;
+  };
+  let fromArray = null;
+  if (hasArray) {
+    fromArray = collect(event.cookies, false);
+    if (!fromArray) return { error: "invalid" };
+  }
+  let fromHeader = null;
+  if (hasHeader) {
+    if (typeof headerCookie !== "string" || headerCookie.length === 0 ||
+        headerCookie.length > maxCookieLineBytes * maxCookieLines) return { error: "invalid" };
+    fromHeader = collect([headerCookie], true);
+    if (!fromHeader || fromHeader.length === 0) return { error: "invalid" };
+  }
+  if (fromArray && fromHeader) {
+    if (fromArray.length !== fromHeader.length ||
+        fromArray.some((pair, index) => pair !== fromHeader[index])) {
+      return { error: "ambiguous" };
+    }
+    return { cookies: fromArray };
+  }
+  return { cookies: fromArray ?? fromHeader };
+}
 
 export function createProductionConversationSubject({ apiId, functionArn, origin, scope, edgeKey, resolveAccount,
   sessionToken, readApplications, reportDenial = () => {} }) {
@@ -46,11 +100,10 @@ export function createProductionConversationSubject({ apiId, functionArn, origin
       return deny("request_route_or_origin");
     }
 
-    const headerCookie = event.headers?.cookie;
-    if (event.cookies !== undefined && headerCookie !== undefined) return deny("ambiguous_session_format");
-    const cookies = event.cookies ?? (typeof headerCookie === "string" ? [headerCookie] : []);
-    if (!Array.isArray(cookies) || cookies.length > 12 ||
-        cookies.some(cookie => typeof cookie !== "string" || cookie.length > 8_192)) return deny("invalid_session_format");
+    const parsedCookies = normalizeRequestCookies(event);
+    if (parsedCookies.error === "ambiguous") return deny("ambiguous_session_format");
+    if (parsedCookies.error === "invalid") return deny("invalid_session_format");
+    const cookies = parsedCookies.cookies;
     let stage = "session_resolution";
     try {
       const token = sessionToken({ cookies });

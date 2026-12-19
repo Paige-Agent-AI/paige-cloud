@@ -84,8 +84,12 @@ test("Ask session requires an eligible verified identity and current production 
   assert.deepEqual(await unknownAccount.authorizer(unknownAccount.event(), unknownAccount.execution), { isAuthorized: false });
 });
 
-test("Ask cookie parsing refuses ambiguous or oversized session carriers", () => {
-  assert.equal(cookiesFromRequestEvent({ cookies: ["a=b"], headers: { cookie: "a=b" } }), null);
+test("Ask cookie parsing accepts consistent API Gateway carriers and refuses conflicting ones", () => {
+  assert.deepEqual(cookiesFromRequestEvent({ cookies: ["a=b"], headers: { cookie: "a=b" } }), ["a=b"]);
+  assert.deepEqual(cookiesFromRequestEvent({ cookies: ["a=b", "c=d"], headers: { cookie: "a=b; c=d" } }), ["a=b", "c=d"]);
+  assert.deepEqual(cookiesFromRequestEvent({ cookies: ["a=b", "c=d"], headers: { cookie: "a=b, c=d" } }), ["a=b", "c=d"]);
+  assert.equal(cookiesFromRequestEvent({ cookies: ["a=b"], headers: { cookie: "a=c" } }), null);
+  assert.equal(cookiesFromRequestEvent({ cookies: ["a=b", "c=d"], headers: { cookie: "a=b" } }), null);
   assert.equal(cookiesFromRequestEvent({ cookies: new Array(13).fill("a=b") }), null);
   assert.equal(cookiesFromRequestEvent({ cookies: ["a=" + "x".repeat(8193)] }), null);
   assert.deepEqual(cookiesFromRequestEvent({ headers: { cookie: "a=b" } }), ["a=b"]);
