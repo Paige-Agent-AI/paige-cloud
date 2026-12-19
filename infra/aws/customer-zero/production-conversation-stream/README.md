@@ -24,13 +24,17 @@ migrations applied after the wire projection:
 - `owner-view/sql/cloud-accounts/062-ask-conversation-streaming.sql`
 - `owner-view/sql/cloud-accounts/063-ask-conversation-pending-recovery.sql`
 - `owner-view/sql/cloud-accounts/064-ask-conversation-generation.sql`
+- `owner-view/sql/cloud-accounts/065-ask-conversation-recovery.sql`
 
 Apply them in numeric order with `node owner-view/aws-accounts/bootstrap.mjs`
 (operator cluster ARN, admin secret ARN and provisioned runtime secret ARN in the
 operator environment). 064 adds `claim_generation_v1`, the `generating:true`
-replay receipt and generation tracking on `cloud_ask.operations`; it never
-rewrites the 062/063 checksums. Ask's authoritative `verifyConversationAdapter`
-(ask-paige `25ee31d`) must return `null` against the deployed adapter.
+replay receipt and generation tracking; 065 adds `begin_attempt_v1`,
+`renew_lease_v1`, `generation_state_v1`, the attempt epoch/terminal columns and
+the atomic single-terminal + closed-stream + read-path-recovery semantics on
+`append_event_v1`/`read_events_v1`. Neither rewrites an installed 061-063
+checksum. Ask's authoritative 13-function `verifyConversationAdapter`
+(ask-paige `badc382`) must return `null` against the deployed adapter.
 
 ## Deploy order (exact, reversible)
 
@@ -45,12 +49,17 @@ rewrites the 062/063 checksums. Ask's authoritative `verifyConversationAdapter`
 3. Deploy this stack. Pass the existing production `DistributionArn`, the
    staging/production `ClusterArn`, the runtime login secret, the Conversation
    edge secret and a dedicated session-fingerprint secret (32+ bytes, never a
-   database credential). Outputs: the function URL domain and the pinned version ARN.
+   database credential). The events URL is `AWS_IAM` with a pinned `streaming`
+   alias to the checksum-published version and a lambda-type CloudFront origin
+   access control; it emits the function URL hostname (no scheme, no trailing
+   slash) and the OAC id as outputs.
 4. Update the edge distribution. In `production-https-edge.yaml` set
-   `ConversationEventsUrlDomain` to the events function URL domain output and
-   re-deploy. The `/api/ask/v1/events` behavior then targets `ask-events-stream`
-   with `HostedConversationEventsPolicy`; `POST /api/ask/v1/commands` continues to
-   target `hosted-conversation`. `__Host-ask-owner-session` is forwarded to both.
+   `ConversationEventsUrlDomain` to the events function URL hostname output and
+   `ConversationEventsOacId` to the OAC id output, then re-deploy. The
+   `/api/ask/v1/events` behavior then targets `ask-events-stream` (a signed custom
+   origin using that OAC) with `HostedConversationEventsPolicy`;
+   `POST /api/ask/v1/commands` continues to target `hosted-conversation`.
+   `__Host-ask-owner-session` is forwarded to both.
 5. Ask owns the accept handler, async worker and the concrete
    `acceptTurn`/`claimGeneration`/`appendEvent`/`readEvents` wiring that writes
    this log; confirm their revision, then qualify the live browser journey.

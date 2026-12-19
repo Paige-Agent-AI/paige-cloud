@@ -83,10 +83,18 @@ Parameters:
     Default: ''
     AllowedPattern: '([a-z0-9]{20,40}\.lambda-url\.us-east-2\.on\.aws)?'
     Description: >-
-      Response-streaming Lambda function URL domain for the Ask Conversation events route.
-      API Gateway HTTP API proxy integrations buffer responses and cannot deliver incremental
-      SSE, so a blank value leaves events on the buffered Conversation origin (legacy read
-      only); a supplied domain routes /api/ask/v1/events to the streaming function URL origin.
+      Response-streaming Lambda function URL host (no scheme, no trailing slash) for the
+      Ask Conversation events route. API Gateway HTTP API proxy integrations buffer responses
+      and cannot deliver incremental SSE, so a blank value leaves events on the buffered
+      Conversation origin (legacy read only); a supplied host routes /api/ask/v1/events to the
+      streaming function URL origin.
+  ConversationEventsOacId:
+    Type: String
+    Default: ''
+    AllowedPattern: '([A-Z0-9]{13,32})?'
+    Description: >-
+      CloudFront origin access control (lambda type, SigV4 signing) that lets this distribution
+      invoke the AWS_IAM events function URL. Required together with ConversationEventsUrlDomain.
 
 Rules:
   HostedLinkEnrollmentRequiresAccounts:
@@ -156,7 +164,8 @@ Rules:
       - Assert: !And
           - !Not [!Equals [!Ref ConversationApiHostname, '']]
           - !Not [!Equals [!Ref ConversationEdgeSecretArn, '']]
-        AssertDescription: The streaming events function URL requires the Conversation origin and its edge credential.
+          - !Not [!Equals [!Ref ConversationEventsOacId, '']]
+        AssertDescription: The streaming events function URL requires the Conversation origin, its edge credential and a lambda-type CloudFront origin access control.
   EnrollmentVerificationIsAccountsOnly:
     RuleCondition: !Not [!Equals [!Ref VerificationEnrollmentReleaseRevision, '']]
     Assertions:
@@ -170,7 +179,10 @@ Conditions:
   HasCustomerHostname: !Not [!Equals [!Ref CustomerHostname, '']]
   HasAccountsOrigin: !And [!Condition HasCustomerHostname, !Not [!Equals [!Ref AccountsApiHostname, '']]]
   HasConversationOrigin: !And [!Condition HasAccountsOrigin, !Not [!Equals [!Ref ConversationApiHostname, '']]]
-  HasEventsStream: !And [!Condition HasConversationOrigin, !Not [!Equals [!Ref ConversationEventsUrlDomain, '']]]
+  HasEventsStream: !And
+    - !Condition HasConversationOrigin
+    - !Not [!Equals [!Ref ConversationEventsUrlDomain, '']]
+    - !Not [!Equals [!Ref ConversationEventsOacId, '']]
   HasVerificationEnrollmentRelease: !Not [!Equals [!Ref VerificationEnrollmentReleaseRevision, '']]
   HasLinkEnrollment: !Equals [!Ref HostedLinkEnrollment, 'true']
 
@@ -458,6 +470,7 @@ Resources:
             - HasEventsStream
             - Id: ask-events-stream
               DomainName: !Ref ConversationEventsUrlDomain
+              OriginAccessControlId: !Ref ConversationEventsOacId
               CustomOriginConfig:
                 OriginProtocolPolicy: https-only
                 OriginSSLProtocols: [TLSv1.2]

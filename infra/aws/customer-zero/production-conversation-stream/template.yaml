@@ -125,26 +125,58 @@ Resources:
       FunctionName: !Ref EventsFunction
       CodeSha256: !Ref ArtifactChecksum
 
+  EventsAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref EventsFunction
+      FunctionVersion: !Ref EventsFunctionVersion
+      Name: streaming
+
+  EventsOriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-events-oac'
+        OriginAccessControlOriginType: lambda
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
   EventsFunctionUrl:
     Type: AWS::Lambda::Url
     Properties:
-      AuthType: NONE
+      AuthType: AWS_IAM
       InvokeMode: RESPONSE_STREAM
-      Qualifier: !Ref EventsFunctionVersion
-      TargetFunctionArn: !Ref EventsFunctionVersion
+      Qualifier: !Ref EventsAlias
+      TargetFunctionArn: !GetAtt EventsAlias.Arn
 
-  EventsUrlPermission:
+  # AWS_IAM + CloudFront OAC requires BOTH invoke permissions, each scoped to the
+  # exact distribution. The OAC signs the request with SigV4 as cloudfront.amazonaws.com.
+  EventsUrlInvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
       Action: lambda:InvokeFunctionUrl
-      FunctionName: !Ref EventsFunctionVersion
-      FunctionUrlAuthType: NONE
+      FunctionName: !Ref EventsAlias
+      FunctionUrlAuthType: AWS_IAM
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Ref DistributionArn
+  EventsFunctionInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref EventsAlias
       Principal: cloudfront.amazonaws.com
       SourceArn: !Ref DistributionArn
 
 Outputs:
-  EventsFunctionUrlDomain:
-    Description: Use as production-https-edge.yaml ConversationEventsUrlDomain.
-    Value: !Select [1, !Split ['//', !GetAtt EventsFunctionUrl.FunctionUrl]]
+  EventsFunctionUrlHostname:
+    Description: >-
+      Use as production-https-edge.yaml ConversationEventsUrlDomain (host only, no
+      scheme and no trailing slash). Pair with EventsOriginAccessControlId on the origin.
+    Value: !Select [0, !Split ['/', !Select [1, !Split ['//', !GetAtt EventsFunctionUrl.FunctionUrl]]]]
+  EventsOriginAccessControlId:
+    Description: Attach as the ask-events-stream origin OriginAccessControlId.
+    Value: !Ref EventsOriginAccess
+  EventsAliasArn:
+    Value: !GetAtt EventsAlias.Arn
   EventsFunctionVersionArn:
     Value: !Ref EventsFunctionVersion

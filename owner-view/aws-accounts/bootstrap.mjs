@@ -178,6 +178,9 @@ async function bootstrap(mode) {
   const askConversationGeneration = previewOnly ? null : await readFile(
     new URL("../sql/cloud-accounts/064-ask-conversation-generation.sql", import.meta.url), "utf8"
   );
+  const askConversationRecovery = previewOnly ? null : await readFile(
+    new URL("../sql/cloud-accounts/065-ask-conversation-recovery.sql", import.meta.url), "utf8"
+  );
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
     ["006", configurationHistory], ["007", accountEmailAdmission], ["008", accountEmailCapacity],
@@ -228,6 +231,7 @@ async function bootstrap(mode) {
     if (askConversationStreaming) applied = (await applyAdditiveMigration("062", askConversationStreaming, execute)) || applied;
     if (askConversationPendingRecovery) applied = (await applyAdditiveMigration("063", askConversationPendingRecovery, execute)) || applied;
     if (askConversationGeneration) applied = (await applyAdditiveMigration("064", askConversationGeneration, execute)) || applied;
+    if (askConversationRecovery) applied = (await applyAdditiveMigration("065", askConversationRecovery, execute)) || applied;
     await data.send(new CommitTransactionCommand(transaction));
   } catch (error) {
     try {

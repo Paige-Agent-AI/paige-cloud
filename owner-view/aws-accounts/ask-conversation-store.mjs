@@ -21,6 +21,16 @@ function parse(value) {
   return typeof value === "string" ? JSON.parse(value) : value;
 }
 
+// Deterministic-clock helpers: pass an explicit epoch-ms/lease only from tests;
+// production omits them and the SQL uses authoritative database time.
+function safeEpochMs(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function safeLease(value) {
+  return Number.isSafeInteger(value) && value > 0 && value <= 3_600_000 ? value : null;
+}
+
 export function serializedTurn(turn) {
   return {
     turnId: turn.turnId,
@@ -60,15 +70,56 @@ export function createAskConversationStore({ execute }) {
       return "unavailable";
     },
 
-    /** Atomic accepted -> generating claim: exactly-once worker dispatch. */
-    claimGeneration: async ({ turnId, actor } = {}) => {
+    /** Atomic accepted -> generating claim: exactly-once worker dispatch.
+     *  now/leaseMs are staging-test only (deterministic lease expiry); production
+     *  omits them and uses authoritative database time. */
+    claimGeneration: async ({ turnId, actor, now, leaseMs } = {}) => {
       if (!validUuid(turnId) || !validUuid(actor)) return "unavailable";
       const result = await execute(
-        "SELECT cloud_ask.claim_generation_v1(CAST(:turn AS uuid), CAST(:actor AS uuid))::text",
-        { turn: turnId, actor });
+        `SELECT cloud_ask.claim_generation_v1(CAST(:turn AS uuid), CAST(:actor AS uuid),
+           CAST(:now AS bigint), CAST(:lease AS integer))::text`,
+        { turn: turnId, actor, now: safeEpochMs(now), lease: safeLease(leaseMs) });
       const state = typeof result === "string" ? result : result;
       return ["fresh", "already", "uncertain", "conflict", "unavailable"].includes(state)
         ? state : "unavailable";
+    },
+
+    /** Durably mark the provider attempt BEFORE the external call (stale fence). */
+    beginAttempt: async ({ turnId, actor, now, leaseMs } = {}) => {
+      if (!validUuid(turnId) || !validUuid(actor)) return false;
+      const result = await execute(
+        `SELECT cloud_ask.begin_attempt_v1(CAST(:turn AS uuid), CAST(:actor AS uuid),
+           CAST(:now AS bigint), CAST(:lease AS integer))::text`,
+        { turn: turnId, actor, now: safeEpochMs(now), lease: safeLease(leaseMs) });
+      if (result === null || result === undefined || result === "null") return false;
+      const epoch = typeof result === "number" ? result : Number(result);
+      return Number.isSafeInteger(epoch) && epoch >= 1 ? epoch : false;
+    },
+
+    /** Heartbeat the lease while generating; false once saved or terminal. */
+    renewLease: async ({ turnId, actor, now, leaseMs } = {}) => {
+      if (!validUuid(turnId) || !validUuid(actor)) return false;
+      const result = await execute(
+        `SELECT cloud_ask.renew_lease_v1(CAST(:turn AS uuid), CAST(:actor AS uuid),
+           CAST(:now AS bigint), CAST(:lease AS integer))::text`,
+        { turn: turnId, actor, now: safeEpochMs(now), lease: safeLease(leaseMs) });
+      return result === "true" || result === true;
+    },
+
+    /** Durable generation state for recovery decisions (never re-infers). */
+    generationState: async (turnId) => {
+      if (!validUuid(turnId)) return null;
+      const row = parse(await execute("SELECT cloud_ask.generation_state_v1(CAST(:turn AS uuid))::text",
+        { turn: turnId }));
+      if (!row || typeof row !== "object") return null;
+      return {
+        state: row.state ?? null,
+        hasProgress: row.hasProgress === true,
+        attemptStarted: row.attemptStarted === true,
+        terminal: row.terminal ?? null,
+        rowId: row.rowId ?? null,
+        leaseExpires: Number.isSafeInteger(row.leaseExpires) ? row.leaseExpires : null,
+      };
     },
 
     /** Durably accept the user turn before the 202 receipt (streaming contract). */

@@ -55,12 +55,40 @@ test("claimGeneration passes through the exactly-once states and fails closed", 
   // An unrecognised state resolves to unavailable rather than dispatching inference.
   assert.equal(await store.claimGeneration({ turnId, actor }), "unavailable");
   assert.match(calls[0][0], /claim_generation_v1/);
-  assert.deepEqual(calls[0][1], { turn: turnId, actor });
+  assert.deepEqual(calls[0][1], { turn: turnId, actor, now: null, lease: null });
   // Malformed identifiers never reach storage.
   assert.equal(await store.claimGeneration({ turnId: "bad", actor }), "unavailable");
   assert.equal(await store.claimGeneration({ turnId, actor: "bad" }), "unavailable");
   assert.equal(calls.length, 5);
 });
+
+test("generation recovery: beginAttempt epoch, renewLease heartbeat and generationState", async () => {
+  const rowId = "66666666-6666-4666-8666-666666666666";
+  const { store, calls } = recordingStore(["1", "null", "true", "false",
+    JSON.stringify({ state: "generating", hasProgress: true, attemptStarted: true,
+      terminal: null, rowId, leaseExpires: 1_700_000_000_000 })]);
+  // beginAttempt returns the epoch integer, and false once fenced.
+  assert.equal(await store.beginAttempt({ turnId, actor }), 1);
+  assert.equal(await store.beginAttempt({ turnId, actor, now: 1_700_000_000_000, leaseMs: 30_000 }), false);
+  // renewLease true for a live worker, false once saved/terminal.
+  assert.equal(await store.renewLease({ turnId, actor }), true);
+  assert.equal(await store.renewLease({ turnId, actor }), false);
+  // generationState projects the durable recovery shape.
+  assert.deepEqual(await store.generationState(turnId), { state: "generating", hasProgress: true,
+    attemptStarted: true, terminal: null, rowId, leaseExpires: 1_700_000_000_000 });
+  assert.match(calls[0][0], /begin_attempt_v1/);
+  assert.deepEqual(calls[0][1], { turn: turnId, actor, now: null, lease: null });
+  assert.match(calls[1][0], /begin_attempt_v1/);
+  assert.deepEqual(calls[1][1], { turn: turnId, actor, now: 1_700_000_000_000, lease: 30000 });
+  assert.match(calls[2][0], /renew_lease_v1/);
+  assert.match(calls[4][0], /generation_state_v1/);
+  // Malformed identifiers fail closed without reaching storage.
+  assert.equal(await store.beginAttempt({ turnId: "bad", actor }), false);
+  assert.equal(await store.renewLease({ turnId, actor: "bad" }), false);
+  assert.equal(await store.generationState("bad"), null);
+  assert.equal(calls.length, 5);
+});
+
 
 
 test("readHistory refuses cross-identity access and returns bounded shape", async () => {

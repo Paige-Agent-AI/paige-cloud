@@ -234,9 +234,11 @@ test("Conversation transport requires its own origin and preserves the durable e
   assert.match(eventsBehavior, /TargetOriginId: !If \[HasEventsStream, ask-events-stream, hosted-conversation\]/);
   assert.match(eventsBehavior, /OriginRequestPolicyId: !If \[HasEventsStream, !Ref HostedConversationEventsPolicy, !Ref HostedConversationRequestPolicy\]/);
   assert.match(eventsBehavior, /CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad/);
-  assert.match(template, /Id: ask-events-stream/);
+  const origin = template.split("Id: ask-events-stream")[1].split("CacheBehaviors:")[0];
+  assert.match(origin, /OriginAccessControlId: !Ref ConversationEventsOacId/);
+  assert.match(origin, /DomainName: !Ref ConversationEventsUrlDomain/);
   assert.match(template, /Name: !Sub 'paige-https-\$\{SiteKey\}-conversation-events'/);
-  assert.match(template, /HasEventsStream: !And \[!Condition HasConversationOrigin, !Not \[!Equals \[!Ref ConversationEventsUrlDomain, ''\]\]\]/);
+  assert.match(template, /HasEventsStream: !And[\s\S]*?HasConversationOrigin[\s\S]*?ConversationEventsUrlDomain, ''\][\s\S]*?ConversationEventsOacId, ''\]/);
 });
 
 test("staging serves no traffic and rollback only switches the immutable origin prefix", () => {

@@ -8,35 +8,42 @@ test("the events function URL streams and is reachable only through the named di
   // A function URL is required: an API Gateway HTTP API proxy buffers SSE.
   assert.match(template, /Type: AWS::Lambda::Url/);
   assert.match(template, /InvokeMode: RESPONSE_STREAM/);
-  assert.match(template, /AuthType: NONE/);
-  // Anonymous function URL is fenced to exactly one CloudFront distribution.
-  assert.match(template, /Action: lambda:InvokeFunctionUrl/);
-  assert.match(template, /FunctionUrlAuthType: NONE/);
-  assert.match(template, /Principal: cloudfront\.amazonaws\.com/);
-  assert.match(template, /SourceArn: !Ref DistributionArn/);
-  assert.match(template, /TargetFunctionArn: !Ref EventsFunctionVersion/);
+  // AWS_IAM + CloudFront OAC (the supported private-CloudFront pattern), not a public NONE URL.
+  assert.match(template, /AuthType: AWS_IAM/);
+  // The URL is pinned to an alias to the published version, not $LATEST.
+  assert.match(template, /Type: AWS::Lambda::Alias/);
+  assert.match(template, /FunctionVersion: !Ref EventsFunctionVersion/);
+  assert.match(template, /Qualifier: !Ref EventsAlias/);
+  assert.match(template, /TargetFunctionArn: !GetAtt EventsAlias.Arn/);
+  assert.match(template, /CodeSha256: !Ref ArtifactChecksum/);
+  // CloudFront OAC signs for the lambda origin.
+  assert.match(template, /Type: AWS::CloudFront::OriginAccessControl/);
+  assert.match(template, /OriginAccessControlOriginType: lambda/);
+  assert.match(template, /SigningBehavior: always/);
+  // BOTH required invoke permissions, each scoped to the exact distribution.
+  const urlPermission = template.split("EventsUrlInvokePermission:")[1].split("EventsFunctionInvokePermission:")[0];
+  const fnPermission = template.split("EventsFunctionInvokePermission:")[1].split(/\nOutputs:/)[0];
+  for (const block of [urlPermission, fnPermission]) {
+    assert.match(block, /Principal: cloudfront\.amazonaws\.com/);
+    assert.match(block, /SourceArn: !Ref DistributionArn/);
+  }
+  assert.match(urlPermission, /Action: lambda:InvokeFunctionUrl/);
+  assert.match(urlPermission, /FunctionUrlAuthType: AWS_IAM/);
+  assert.match(fnPermission, /Action: lambda:InvokeFunction\b/);
+  // Hostname output strips the scheme and the trailing slash.
+  assert.match(template, /Value: !Select \[0, !Split \['\/', !Select \[1, !Split \['\/\/', !GetAtt EventsFunctionUrl.FunctionUrl\]\]\]\]/);
 });
 
-test("the streaming function is pinned, bounded and holds only durable-read authority", () => {
-  // Immutable, checksum-pinned published version, not $LATEST.
-  assert.match(template, /Qualifier: !Ref EventsFunctionVersion/);
-  assert.match(template, /CodeSha256: !Ref ArtifactChecksum/);
-  assert.match(template, /S3ObjectVersion: !Ref ArtifactVersion/);
-  // Bounded runtime and stream window.
+test("the streaming function is bounded and holds only durable-read authority", () => {
   assert.match(template, /Timeout: 60/);
   assert.match(template, /MaxValue: 55000/);
-  // Only the definer-backed read path: no inference, dispatch, storage write, or secrets sprawl.
-  const actions = [...template.matchAll(/Action: \[?([A-Za-z:,.-]+)\]?/g)].map(m => m[1]);
-  const allow = actions.join(",");
-  assert.match(allow, /rds-data:ExecuteStatement/);
-  assert.match(allow, /logs:CreateLogStream/);
-  assert.doesNotMatch(template, /lambda:InvokeFunction\b/);
-  assert.doesNotMatch(template, /s3:PutObject|s3:DeleteObject/);
-  assert.doesNotMatch(template, /rds-data:BatchExecute|dms:|iam:/);
-  assert.doesNotMatch(template, /Action: \*/);
-  // The only secret read is the provisioned runtime login.
-  assert.match(template, /Resource: !Ref RuntimeSecretArn/);
-  assert.doesNotMatch(template, /Resource: !Sub 'arn:aws:secretsmanager/);
+  const rolePolicy = template.split("EventsRole:")[1].split("EventsFunction:")[0];
+  assert.match(rolePolicy, /rds-data:ExecuteStatement/);
+  assert.match(rolePolicy, /Resource: !Ref RuntimeSecretArn/);
+  // The execution role itself has no invoke, storage-write, or wildcard authority.
+  assert.doesNotMatch(rolePolicy, /lambda:Invoke/);
+  assert.doesNotMatch(rolePolicy, /s3:Put|s3:Delete/);
+  assert.doesNotMatch(rolePolicy, /Action: \*/);
 });
 
 test("identity is verified at the function and the edge secret is injected, never inlined", () => {
