@@ -119,7 +119,18 @@ export function createAskConversationStore({ execute }) {
         terminal: row.terminal ?? null,
         rowId: row.rowId ?? null,
         leaseExpires: Number.isSafeInteger(row.leaseExpires) ? row.leaseExpires : null,
+        cancelRequested: row.cancelRequested === true,
       };
+    },
+
+    /** Owner-scoped durable cancellation (066): true while accepted/generating and
+     * unsaved; false once saved/terminal (too late) or for a foreign actor. */
+    requestCancel: async ({ turnId, actor } = {}) => {
+      if (!validUuid(turnId) || !validUuid(actor)) return false;
+      const result = parse(await execute(
+        "SELECT cloud_ask.request_cancel_v1(CAST(:turn AS uuid), CAST(:actor AS uuid))::text",
+        { turn: turnId, actor }));
+      return result === true;
     },
 
     /** Durably accept the user turn before the 202 receipt (streaming contract). */
