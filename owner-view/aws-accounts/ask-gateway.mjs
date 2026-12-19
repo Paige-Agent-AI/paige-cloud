@@ -164,6 +164,10 @@ export function createAskConversationService(store) {
       return projectChatList(await store.listConversations(actor));
     },
     readConversation: read,
+    async requestCancel(actor, turnId) {
+      if (typeof store.requestCancel !== "function") return false;
+      return (await store.requestCancel({ turnId, actor })) === true;
+    },
     async findAssistantTurn(actor, chatId, intentId) {
       const turns = await read(actor, chatId);
       if (turns === null) return null;
@@ -213,7 +217,11 @@ function readCommand(event) {
         Buffer.byteLength(args.message, "utf8") > maxMessageBytes) return null;
     return { command, args: { chatId, message: args.message } };
   }
-  if (command === "ask_resume" || command === "ask_cancel" || command === "engineering_work_read") {
+  if (command === "ask_cancel") {
+    return keys.length === 1 && keys[0] === "turnId" && typeof args.turnId === "string" && uuid.test(args.turnId)
+      ? { command, args: { turnId: args.turnId } } : null;
+  }
+  if (command === "ask_resume" || command === "engineering_work_read") {
     return { command, args: {} };
   }
   return null;
@@ -382,6 +390,10 @@ export function createAskConversationGateway({
           if (action.args.id === null) return json(404, { error: "not_found" });
           const turns = await service.readConversation(actor, action.args.id);
           return turns === null ? json(404, { error: "not_found" }) : json(200, turns);
+        }
+        if (action.command === "ask_cancel") {
+          const cancelled = await service.requestCancel(actor, action.args.turnId);
+          return json(200, { cancelled });
         }
         if (action.command === "ask_send") {
           const supplied = event.headers?.[askConversationScopeHeader];
