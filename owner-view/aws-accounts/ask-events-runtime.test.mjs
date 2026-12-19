@@ -415,14 +415,17 @@ test("identity configuration defaults to the exact production constants and hono
   assert.equal(def.poolId, askOwnerCognito.userPoolId);
   assert.equal(def.clientId, askOwnerCognito.clientId);
   assert.equal(def.origin, askProductionOrigin);
-  assert.equal(def.scope, askProductionScope);
-  // Overrides: staging pool/client/origin; production scope projection is never changed.
+  assert.deepEqual(def.scope, askProductionScope);
+  // Overrides: staging pool/client/origin/scope; every unset field falls back to production.
   const staged = askIdentityConfig({ ASK_OWNER_POOL_ID: "us-east-2_jXAjAdTj5", ASK_OWNER_CLIENT_ID: "staging-client",
-    ASK_CONVERSATION_ORIGIN: "https://staging.ask.paigeagent.ai" });
+    ASK_CONVERSATION_ORIGIN: "https://staging.ask.paigeagent.ai", ASK_OWNER_SCOPE_ORGANIZATION: "00000000-0000-4000-8000-0000000000aa" });
   assert.equal(staged.poolId, "us-east-2_jXAjAdTj5");
   assert.equal(staged.clientId, "staging-client");
   assert.equal(staged.origin, "https://staging.ask.paigeagent.ai");
-  assert.deepEqual(staged.scope, askProductionScope);
+  assert.equal(staged.scope.organization, "00000000-0000-4000-8000-0000000000aa");
+  assert.equal(staged.scope.project, askProductionScope.project);
+  assert.equal(staged.scope.application, askProductionScope.application);
+  assert.equal(staged.scope.environment, askProductionScope.environment);
 });
 
 test("the events identity verifies the configured staging origin, not the production one", async () => {

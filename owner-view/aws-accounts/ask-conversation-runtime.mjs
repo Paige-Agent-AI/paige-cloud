@@ -12,6 +12,7 @@ import {
 } from "./ask-gateway.mjs";
 import { createAskConversationStore } from "./ask-conversation-store.mjs";
 import { createDataApiExecutor } from "./ask-conversation-store-aws.mjs";
+import { askIdentityConfig } from "./ask-owner-session.mjs";
 
 export const askConversationRuntimeOrigin = "https://ask.paigeagent.ai";
 export const askConversationRuntimeScope = Object.freeze({
@@ -23,7 +24,8 @@ export const askConversationRuntimeScope = Object.freeze({
 
 export function createAskConversationRuntime({ env = process.env, dependencies = {} } = {}) {
   const apiId = env.ASK_CONVERSATION_API_ID;
-  const origin = env.ASK_CONVERSATION_ORIGIN || askConversationRuntimeOrigin;
+  const cfg = askIdentityConfig(env);
+  const origin = env.ASK_CONVERSATION_ORIGIN || cfg.origin;
   const functionArn = env.ASK_CONVERSATION_FUNCTION_ARN;
   const clusterArn = env.CLOUD_DB_CLUSTER_ARN;
   const secretArn = env.CLOUD_ASK_DB_SECRET_ARN ?? env.CLOUD_DB_RUNTIME_SECRET_ARN;
@@ -62,7 +64,7 @@ export function createAskConversationRuntime({ env = process.env, dependencies =
     });
   }
   return makeGateway({
-    apiId, origin, scope: askConversationRuntimeScope, functionArn, service,
+    apiId, origin, scope: cfg.scope, functionArn, service,
     ...(send === undefined ? {} : { send }),
   });
 }

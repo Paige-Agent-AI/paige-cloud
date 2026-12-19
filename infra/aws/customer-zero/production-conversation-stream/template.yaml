@@ -56,6 +56,11 @@ Parameters:
     Default: ''
     AllowedPattern: '(|https://[a-z0-9-]+(\.[a-z0-9-]+)+)'
     Description: Optional verified staging origin. Blank preserves https://ask.paigeagent.ai.
+  AskOwnerScopeOrganization:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})'
+    Description: Optional staging registry organization UUID. Blank preserves the production ask-paige organization.
   DistributionArn:
     Type: String
     AllowedPattern: 'arn:aws:cloudfront::[0-9]{12}:distribution/[A-Z0-9]+'
@@ -136,6 +141,7 @@ Resources:
           ASK_OWNER_POOL_ID: !Ref AskOwnerPoolId
           ASK_OWNER_CLIENT_ID: !Ref AskOwnerClientId
           ASK_CONVERSATION_ORIGIN: !Ref AskConversationOrigin
+          ASK_OWNER_SCOPE_ORGANIZATION: !Ref AskOwnerScopeOrganization
 
   EventsFunctionVersion:
     Type: AWS::Lambda::Version

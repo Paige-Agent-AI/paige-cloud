@@ -25,15 +25,21 @@ export const askProductionOrigin = "https://ask.paigeagent.ai";
 // Identity configuration. Every value defaults to today's production constants so
 // that omitting the environment is byte-identical to the accepted behaviour; the
 // overrides exist only so an isolated staging deployment can target the staging
-// Cognito pool + verified staging origin without touching production. The scope
-// projection (org/project/application/production) is intentionally NOT overridden:
-// staging qualification reuses the same projection against the staging cluster.
+// Cognito pool + verified staging origin + the staging registry organization while
+// production stays untouched. Each scope field independently falls back to the
+// production constant, so a partially-specified staging scope still resolves safely.
 export function askIdentityConfig(env = process.env) {
+  const scope = Object.freeze({
+    organization: env.ASK_OWNER_SCOPE_ORGANIZATION || askProductionScope.organization,
+    project: env.ASK_OWNER_SCOPE_PROJECT || askProductionScope.project,
+    application: env.ASK_OWNER_SCOPE_APPLICATION || askProductionScope.application,
+    environment: env.ASK_OWNER_SCOPE_ENVIRONMENT || askProductionScope.environment,
+  });
   return Object.freeze({
     poolId: env.ASK_OWNER_POOL_ID || askOwnerCognito.userPoolId,
     clientId: env.ASK_OWNER_CLIENT_ID || askOwnerCognito.clientId,
     origin: env.ASK_CONVERSATION_ORIGIN || askProductionOrigin,
-    scope: askProductionScope,
+    scope,
   });
 }
 
