@@ -163,6 +163,9 @@ async function bootstrap(mode) {
   const sourceAdmission = previewOnly ? null : await readFile(
     new URL("../sql/cloud-accounts/013-repository-source-admission.sql", import.meta.url), "utf8"
   );
+  const askConversationStore = previewOnly ? null : await readFile(
+    new URL("../sql/cloud-accounts/022-ask-conversation-store.sql", import.meta.url), "utf8"
+  );
   const baseline = [
     ["001", raw], ["002", registry], ["003", observation], ["004", organizationName], ["005", workloadConfiguration],
     ["006", configurationHistory], ["007", accountEmailAdmission], ["008", accountEmailCapacity],
@@ -208,6 +211,7 @@ async function bootstrap(mode) {
     }
     applied = (await applyAdditiveMigration("012", privatePreviewSetup, execute)) || applied;
     if (sourceAdmission) applied = (await applyAdditiveMigration("013", sourceAdmission, execute)) || applied;
+    if (askConversationStore) applied = (await applyAdditiveMigration("022", askConversationStore, execute)) || applied;
     await data.send(new CommitTransactionCommand(transaction));
   } catch (error) {
     try {

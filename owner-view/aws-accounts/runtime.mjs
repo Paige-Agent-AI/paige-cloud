@@ -153,12 +153,22 @@ function createAccountRecords({ resourceArn, secretArn, database }) {
   if (!resourceArn || !secretArn || !database) throw new Error("The Cloud accounts database is required");
   const client = new RDSDataClient({});
 
+  // An auto-paused Serverless v2 cluster rejects the first statement with
+  // DatabaseResumingException before executing it. Retry only that error,
+  // bounded with backoff, so the first browser request after a pause does
+  // not fail; identity-scoped reservations remain single-use.
+  const resumeRetryAttempts = 5;
   async function query(sql, values) {
-    const response = await client.send(new ExecuteStatementCommand({
-      resourceArn, secretArn, database, sql,
-      parameters: Object.entries(values).map(([name, value]) => ({ name, value: { stringValue: value } }))
-    }));
-    return response.records ?? [];
+    const parameters = Object.entries(values).map(([name, value]) => ({ name, value: { stringValue: value } }));
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const response = await client.send(new ExecuteStatementCommand({ resourceArn, secretArn, database, sql, parameters }));
+        return response.records ?? [];
+      } catch (error) {
+        if (error?.name !== "DatabaseResumingException" || attempt + 1 >= resumeRetryAttempts) throw error;
+        await delay(Math.min(2_000, 150 * 2 ** attempt));
+      }
+    }
   }
 
   async function call(sql, values, decode = value => value) {
