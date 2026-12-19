@@ -10,11 +10,20 @@ test("the events function URL streams and is reachable only through the named di
   assert.match(template, /InvokeMode: RESPONSE_STREAM/);
   // AWS_IAM + CloudFront OAC (the supported private-CloudFront pattern), not a public NONE URL.
   assert.match(template, /AuthType: AWS_IAM/);
-  // The URL is pinned to an alias to the published version, not $LATEST.
+  // The URL is pinned to a streaming ALIAS resolved from the checksum-published version.
   assert.match(template, /Type: AWS::Lambda::Alias/);
-  assert.match(template, /FunctionVersion: !Ref EventsFunctionVersion/);
-  assert.match(template, /Qualifier: !Ref EventsAlias/);
-  assert.match(template, /TargetFunctionArn: !GetAtt EventsAlias.Arn/);
+  // AWS::Lambda::Alias FunctionVersion must be the numeric version (GetAtt .Version),
+  // never the Version Ref (which resolves to the ARN).
+  assert.match(template, /FunctionVersion: !GetAtt EventsFunctionVersion\.Version/);
+  assert.doesNotMatch(template, /FunctionVersion: !Ref EventsFunctionVersion/);
+  // The URL Qualifier is the alias NAME, and TargetFunctionArn is the UNQUALIFIED
+  // function ARN (not the alias ARN); the URL depends on the alias existing.
+  const urlBlock = template.split("EventsFunctionUrl:")[1].split(/Events\w+Permission:/)[0];
+  assert.match(urlBlock, /DependsOn: EventsAlias/);
+  assert.match(urlBlock, /Qualifier: streaming/);
+  assert.match(urlBlock, /TargetFunctionArn: !GetAtt EventsFunction\.Arn/);
+  assert.doesNotMatch(urlBlock, /Qualifier: !Ref EventsAlias/);
+  assert.doesNotMatch(urlBlock, /TargetFunctionArn: !GetAtt EventsAlias\.Arn/);
   assert.match(template, /CodeSha256: !Ref ArtifactChecksum/);
   // CloudFront OAC signs for the lambda origin.
   assert.match(template, /Type: AWS::CloudFront::OriginAccessControl/);
@@ -26,12 +35,17 @@ test("the events function URL streams and is reachable only through the named di
   for (const block of [urlPermission, fnPermission]) {
     assert.match(block, /Principal: cloudfront\.amazonaws\.com/);
     assert.match(block, /SourceArn: !Ref DistributionArn/);
+    assert.match(block, /FunctionName: !Ref EventsAlias/);
   }
   assert.match(urlPermission, /Action: lambda:InvokeFunctionUrl/);
   assert.match(urlPermission, /FunctionUrlAuthType: AWS_IAM/);
   assert.match(fnPermission, /Action: lambda:InvokeFunction\b/);
-  // Hostname output strips the scheme and the trailing slash.
+  // Outputs: hostname strips scheme and trailing slash; alias output resolves the ARN
+  // via Ref (AWS::Lambda::Alias Ref is the alias ARN, and there is no .Arn GetAtt).
   assert.match(template, /Value: !Select \[0, !Split \['\/', !Select \[1, !Split \['\/\/', !GetAtt EventsFunctionUrl.FunctionUrl\]\]\]\]/);
+  const aliasOutput = template.split("EventsAliasArn:")[1].split(/\n  Events/)[0];
+  assert.match(aliasOutput, /Value: !Ref EventsAlias/);
+  assert.doesNotMatch(aliasOutput, /!GetAtt EventsAlias\.Arn/);
 });
 
 test("the streaming function is bounded and holds only durable-read authority", () => {

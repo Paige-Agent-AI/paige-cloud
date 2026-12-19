@@ -129,7 +129,9 @@ Resources:
     Type: AWS::Lambda::Alias
     Properties:
       FunctionName: !Ref EventsFunction
-      FunctionVersion: !Ref EventsFunctionVersion
+      # AWS::Lambda::Alias FunctionVersion requires the numeric version, and the
+      # Version resource's Ref returns its ARN; only GetAtt .Version is the number.
+      FunctionVersion: !GetAtt EventsFunctionVersion.Version
       Name: streaming
 
   EventsOriginAccess:
@@ -143,11 +145,15 @@ Resources:
 
   EventsFunctionUrl:
     Type: AWS::Lambda::Url
+    # The alias must exist before the function URL is bound to its qualifier.
+    DependsOn: EventsAlias
     Properties:
       AuthType: AWS_IAM
       InvokeMode: RESPONSE_STREAM
-      Qualifier: !Ref EventsAlias
-      TargetFunctionArn: !GetAtt EventsAlias.Arn
+      # A function URL Qualifier is the alias NAME, and TargetFunctionArn is the
+      # unqualified function ARN (the alias name selects the streaming version).
+      Qualifier: streaming
+      TargetFunctionArn: !GetAtt EventsFunction.Arn
 
   # AWS_IAM + CloudFront OAC requires BOTH invoke permissions, each scoped to the
   # exact distribution. The OAC signs the request with SigV4 as cloudfront.amazonaws.com.
@@ -177,6 +183,7 @@ Outputs:
     Description: Attach as the ask-events-stream origin OriginAccessControlId.
     Value: !Ref EventsOriginAccess
   EventsAliasArn:
-    Value: !GetAtt EventsAlias.Arn
+    # Ref to an AWS::Lambda::Alias returns the alias ARN directly.
+    Value: !Ref EventsAlias
   EventsFunctionVersionArn:
     Value: !Ref EventsFunctionVersion
